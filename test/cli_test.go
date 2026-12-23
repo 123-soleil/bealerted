@@ -2,6 +2,7 @@ package test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -28,7 +29,7 @@ func TestCLI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
-			code := cli.Run(tt.args, "1.2.3", &stdout, &stderr)
+			code := cli.Run(context.Background(), tt.args, "1.2.3", &stdout, &stderr)
 
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
@@ -43,6 +44,10 @@ func TestCLI(t *testing.T) {
 	}
 }
 
+func runCLI(ctx context.Context, stderr io.Writer, args ...string) int {
+	return cli.Run(ctx, args, "", io.Discard, stderr)
+}
+
 type failingWriter struct{}
 
 func (failingWriter) Write([]byte) (int, error) {
@@ -50,7 +55,7 @@ func (failingWriter) Write([]byte) (int, error) {
 }
 
 func TestCLIVersionWriteError(t *testing.T) {
-	if code := cli.Run([]string{"version"}, "1.2.3", failingWriter{}, io.Discard); code != 1 {
+	if code := cli.Run(context.Background(), []string{"version"}, "1.2.3", failingWriter{}, io.Discard); code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 }
@@ -62,7 +67,7 @@ func TestCLICheck(t *testing.T) {
 
 	t.Run("valid", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run([]string{"check", good}, "", &stdout, &stderr); code != 0 {
+		if code := cli.Run(context.Background(), []string{"check", good}, "", &stdout, &stderr); code != 0 {
 			t.Errorf("exit code = %d, want 0", code)
 		}
 		if want := good + ": valid, groups: 1, rules: 1\n"; stdout.String() != want {
@@ -74,7 +79,7 @@ func TestCLICheck(t *testing.T) {
 	})
 	t.Run("invalid", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run([]string{"check", good, bad}, "", &stdout, &stderr); code != 1 {
+		if code := cli.Run(context.Background(), []string{"check", good, bad}, "", &stdout, &stderr); code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}
 		if !strings.Contains(stdout.String(), good) || strings.Contains(stdout.String(), bad) {
@@ -86,7 +91,7 @@ func TestCLICheck(t *testing.T) {
 	})
 	t.Run("no file", func(t *testing.T) {
 		var stderr bytes.Buffer
-		if code := cli.Run([]string{"check"}, "", io.Discard, &stderr); code != 2 {
+		if code := cli.Run(context.Background(), []string{"check"}, "", io.Discard, &stderr); code != 2 {
 			t.Errorf("exit code = %d, want 2", code)
 		}
 		if !strings.Contains(stderr.String(), "Usage") {
@@ -96,11 +101,11 @@ func TestCLICheck(t *testing.T) {
 	t.Run("configuration", func(t *testing.T) {
 		config := writeRules(t, dir, "config.yml", inSource())
 		metricsql := writeRules(t, dir, "metricsql.yml", inRule("alert: A", "expr: rate(errors_total) > 0"))
-		if code := cli.Run([]string{"check", metricsql}, "", io.Discard, io.Discard); code != 0 {
+		if code := cli.Run(context.Background(), []string{"check", metricsql}, "", io.Discard, io.Discard); code != 0 {
 			t.Errorf("without a configuration: exit code = %d, want 0", code)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run([]string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
+		if code := cli.Run(context.Background(), []string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
 			t.Errorf("MetricsQL for Prometheus: exit code = %d, want 1", code)
 		}
 		if want := config + ": valid, data sources: 1\n"; stdout.String() != want {
@@ -109,21 +114,21 @@ func TestCLICheck(t *testing.T) {
 		if !strings.Contains(stderr.String(), "invalid expr") {
 			t.Errorf("stderr = %q", stderr.String())
 		}
-		if code := cli.Run([]string{"check", "--config", config}, "", io.Discard, io.Discard); code != 0 {
+		if code := cli.Run(context.Background(), []string{"check", "--config", config}, "", io.Discard, io.Discard); code != 0 {
 			t.Errorf("configuration alone: exit code = %d, want 0", code)
 		}
-		if code := cli.Run([]string{"check", "--config", config}, "", failingWriter{}, io.Discard); code != 1 {
+		if code := cli.Run(context.Background(), []string{"check", "--config", config}, "", failingWriter{}, io.Discard); code != 1 {
 			t.Errorf("write error: exit code = %d, want 1", code)
 		}
-		if code := cli.Run([]string{"check", "--config", bad, good}, "", io.Discard, io.Discard); code != 1 {
+		if code := cli.Run(context.Background(), []string{"check", "--config", bad, good}, "", io.Discard, io.Discard); code != 1 {
 			t.Errorf("invalid configuration: exit code = %d, want 1", code)
 		}
-		if code := cli.Run([]string{"check", "--foo", good}, "", io.Discard, io.Discard); code != 2 {
+		if code := cli.Run(context.Background(), []string{"check", "--foo", good}, "", io.Discard, io.Discard); code != 2 {
 			t.Errorf("unknown option: exit code = %d, want 2", code)
 		}
 	})
 	t.Run("write error", func(t *testing.T) {
-		if code := cli.Run([]string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
+		if code := cli.Run(context.Background(), []string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}
 	})

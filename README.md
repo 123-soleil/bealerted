@@ -12,8 +12,8 @@ an alternative to both
 additional features.
 
 > [!WARNING]
-> **Early development.** bealerted does not evaluate rules or send alerts yet.
-> Do not rely on it for monitoring.
+> **Early development.** bealerted evaluates alerting rules but does not send
+> notifications yet. Do not rely on it for monitoring.
 
 ## Goals
 
@@ -124,6 +124,32 @@ source:
 ```
 
 Without it, metrics are checked as MetricsQL, which accepts nearly all of PromQL.
+
+## Evaluate rules
+
+```sh
+./bin/bealerted run --config bealerted.yml 'rules/*.yml'
+```
+
+This evaluates the alerting rules and logs when an alert becomes pending, firing
+or resolved. It stops on `SIGINT` or `SIGTERM`.
+
+Not supported yet: notifications, templates in labels and annotations, recording
+rules, and keeping the state of the alerts across restarts.
+
+Groups without an `interval` use `evaluation_interval` from the configuration,
+`1m` by default. The defaults of `eval_delay` and `eval_alignment` follow the
+original tools: `30s` and `true` for VictoriaMetrics and VictoriaLogs, `0s` and
+`false` for Prometheus.
+
+Some behaviors to know:
+
+- When a query fails, alerts stay as they are: an unavailable data source never
+  resolves an alert. A partial result can start alerts, but not end them.
+- When a rule exceeds the `limit` of its group, alerts also stay as they are,
+  whereas Prometheus and vmalert drop all of them.
+- As in vmalert, alerts have an `alertgroup` label, and a label of the series
+  that the rule replaces is kept with the prefix `exported_`.
 
 ## Contributing
 

@@ -19,6 +19,8 @@ import (
 
 // Config is the configuration of bealerted.
 type Config struct {
+	// EvaluationInterval is the interval of the groups that do not set one.
+	EvaluationInterval time.Duration
 	// Datasources has at least one element. Names are unique.
 	Datasources []datasource.Config
 }
@@ -111,8 +113,16 @@ type parser struct {
 
 func (p *parser) config(root *yaml.Node) {
 	var sources *yaml.Node
+	interval := document.Duration(defaultInterval)
 	before := p.Count()
-	p.Fields(root, "configuration", map[string]any{"datasources": &sources})
+	found := p.Fields(root, "configuration", map[string]any{
+		"evaluation_interval": &interval,
+		"datasources":         &sources,
+	})
+	if interval <= 0 {
+		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
+	}
+	p.result.EvaluationInterval = time.Duration(interval)
 	items := p.Items(sources, "datasources")
 	if len(items) == 0 && p.Count() == before {
 		p.Errorf(root, "%w", errNoDatasource)
@@ -128,7 +138,10 @@ func (p *parser) config(root *yaml.Node) {
 	}
 }
 
-const defaultTimeout = 30 * time.Second
+const (
+	defaultInterval = time.Minute
+	defaultTimeout  = 30 * time.Second
+)
 
 func (p *parser) datasource(n *yaml.Node) datasource.Config {
 	var (

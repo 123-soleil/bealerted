@@ -1,0 +1,78 @@
+package evaluation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/config"
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/rules"
+)
+
+// victoriaDelay is the default delay of the VictoriaMetrics products, as in
+// vmalert: recent data may not be visible yet.
+const victoriaDelay = 30 * time.Second
+
+// Engine evaluates the rule groups.
+type Engine struct {
+	groups []*Group
+}
+
+// New returns an engine for rules loaded with the resolver of the configuration.
+func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error) {
+	type source struct {
+		client   *datasource.Client
+		defaults Defaults
+	}
+	sources := map[string]source{}
+	for _, d := range c.Datasources {
+		client, err := datasource.New(d)
+		if err != nil {
+			return nil, err
+		}
+		s := source{client: client, defaults: Defaults{Interval: c.EvaluationInterval}}
+		if d.Type != datasource.Prometheus {
+			s.defaults.Delay, s.defaults.Align = victoriaDelay, true
+		}
+		sources[d.Name] = s
+	}
+
+	e := &Engine{}
+	recording := 0
+	for _, file := range files {
+		for _, config := range file.Groups {
+			s, ok := sources[config.Datasource]
+			if !ok {
+				return nil, fmt.Errorf("%s: group %q: unknown data source %q", file.Path, config.Name, config.Datasource)
+			}
+			group := NewGroup(file.Path, config, s.defaults, s.client, log)
+			recording += len(config.Rules) - len(group.rules)
+			if len(group.rules) > 0 {
+				e.groups = append(e.groups, group)
+			}
+		}
+	}
+	if recording > 0 {
+		log.Warn("recording rules are not supported yet, they are ignored", "count", recording)
+	}
+	if len(e.groups) == 0 {
+		return nil, errors.New("no alerting rule to evaluate")
+	}
+	return e, nil
+}
+
+// Groups returns the groups that have alerting rules.
+func (e *Engine) Groups() []*Group { return e.groups }
+
+// Run evaluates the groups until the context is done.
+func (e *Engine) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, group := range e.groups {
+		wg.Go(func() { group.Run(ctx) })
+	}
+	wg.Wait()
+}

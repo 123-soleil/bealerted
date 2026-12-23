@@ -1,0 +1,188 @@
+package evaluation
+
+import (
+	"context"
+	"errors"
+	"hash/fnv"
+	"log/slog"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/rules"
+)
+
+// maxStartDelay limits how long a group with a long interval waits before its
+// first evaluation.
+const maxStartDelay = 5 * time.Minute
+
+// Defaults are the settings of the groups that do not have their own.
+type Defaults struct {
+	Interval time.Duration
+	// Delay is how far in the past the expressions are evaluated.
+	Delay time.Duration
+	// Align rounds the query time down to a multiple of the interval.
+	Align bool
+}
+
+// Group evaluates the alerting rules of a group.
+type Group struct {
+	file     string
+	config   rules.Group
+	interval time.Duration
+	delay    time.Duration
+	align    bool
+	querier  Querier
+	log      *slog.Logger
+	rules    []*AlertingRule
+}
+
+// NewGroup returns a group that is not started. Its recording rules are ignored.
+func NewGroup(file string, config rules.Group, defaults Defaults, querier Querier, log *slog.Logger) *Group {
+	g := &Group{
+		file:     file,
+		config:   config,
+		interval: config.Interval,
+		delay:    defaults.Delay,
+		align:    defaults.Align,
+		querier:  querier,
+		log:      log.With("group", config.Name),
+	}
+	if g.interval == 0 {
+		g.interval = defaults.Interval
+	}
+	if config.EvalDelay != nil {
+		g.delay = *config.EvalDelay
+	}
+	if config.EvalAlignment != nil {
+		g.align = *config.EvalAlignment
+	}
+	if config.EvalOffset != nil {
+		// The evaluation time is chosen by the user: do not change it.
+		g.delay, g.align = 0, false
+	}
+	for _, rule := range config.Rules {
+		if rule.Alert != "" {
+			g.rules = append(g.rules, NewAlertingRule(&config, rule))
+		}
+	}
+	return g
+}
+
+// Rules returns the alerting rules of the group.
+func (g *Group) Rules() []*AlertingRule { return g.rules }
+
+// Run evaluates the group at each interval until the context is done.
+func (g *Group) Run(ctx context.Context) {
+	at := g.next(time.Now())
+	g.log.Debug("group started", "interval", g.interval, "first_evaluation", at)
+	for {
+		timer := time.NewTimer(time.Until(at))
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		g.Eval(ctx, at)
+
+		now := time.Now()
+		next := at.Add(g.interval)
+		if missed := now.Sub(next) / g.interval; missed > 0 {
+			// Only the most recent evaluation is useful.
+			g.log.Warn("evaluations missed, the group takes longer than its interval", "missed", int64(missed), "interval", g.interval)
+			next = next.Add(missed * g.interval)
+		} else if next.Sub(now) > g.interval {
+			// The clock of the system went back.
+			next = g.next(now)
+		}
+		at = next
+	}
+}
+
+// next returns the first evaluation time that is not before t. Without
+// eval_offset, groups are spread over the interval to avoid querying the data
+// source for all of them at the same time.
+func (g *Group) next(t time.Time) time.Time {
+	t = t.Round(0) // Use the wall clock only.
+	period := g.interval
+	var offset time.Duration
+	if g.config.EvalOffset != nil {
+		offset = *g.config.EvalOffset % period
+		if offset < 0 {
+			offset += period
+		}
+	} else {
+		period = min(period, maxStartDelay)
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(g.file + "\x00" + g.config.Name))
+		offset = time.Duration(h.Sum64() % uint64(period)) //nolint:gosec // Both are positive.
+	}
+	at := t.Truncate(period).Add(offset)
+	if at.Before(t) {
+		at = at.Add(period)
+	}
+	return at
+}
+
+// Eval evaluates the rules once.
+func (g *Group) Eval(ctx context.Context, at time.Time) {
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, max(g.config.Concurrency, 1))
+	for _, rule := range g.rules {
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			g.evalRule(ctx, rule, at)
+		})
+	}
+	wg.Wait()
+}
+
+func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) {
+	log := g.log.With("rule", rule.Name())
+	queryTime := at.Add(-g.delay)
+	if g.align {
+		queryTime = queryTime.Truncate(g.interval)
+	}
+	start := time.Now()
+	result, err := g.querier.Query(ctx, datasource.Query{
+		Expr:     rule.rule.Expr,
+		Time:     queryTime,
+		Interval: g.interval,
+		Headers:  g.config.Headers,
+		Params:   url.Values(g.config.Params),
+	})
+	if err != nil {
+		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+			log.Error("evaluation failed, alerts are unchanged", "error", err)
+		}
+		return
+	}
+	for _, warning := range result.Warnings {
+		log.Warn("warning from the data source", "warning", warning)
+	}
+	if result.Partial {
+		log.Warn("partial result, alerts that are missing from it are unchanged")
+	}
+	changes, err := rule.Eval(at, result)
+	if err != nil {
+		log.Error("evaluation failed, alerts are unchanged", "error", err)
+		return
+	}
+	debug := g.config.Debug
+	if rule.rule.Debug != nil {
+		debug = *rule.rule.Debug
+	}
+	if debug {
+		log.Info("rule evaluated", "series", len(result.Samples), "query_time", queryTime, "duration", time.Since(start))
+	}
+	for _, change := range changes {
+		message := "alert " + string(change.To)
+		if change.To == "" {
+			message = "pending alert ended before firing"
+		}
+		log.Info(message, "labels", change.Alert.Labels, "value", change.Alert.Value, "active_at", change.Alert.ActiveAt)
+	}
+}
