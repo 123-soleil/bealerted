@@ -110,8 +110,17 @@ jobs:
         run: make build
 
   cross-build:
-    name: Cross build (release platforms)
+    name: Cross build (${{ matrix.goos }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, targets: "386 amd64 arm64 arm/5 arm/6 arm/7" }
+          - { goos: darwin, targets: "amd64 arm64" }
+          - { goos: freebsd, targets: "386 amd64 arm64 arm/5 arm/6 arm/7" }
+          - { goos: netbsd, targets: "386 amd64 arm64 arm/5 arm/6 arm/7" }
+          - { goos: openbsd, targets: "386 amd64 arm64 arm/5 arm/6 arm/7" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,14 +135,12 @@ jobs:
       - name: Build for every release platform
         env:
           CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          TARGETS: ${{ matrix.targets }}
         run: |
           set -e
-          for target in linux/386 linux/amd64 linux/arm64 linux/arm/5 linux/arm/6 linux/arm/7 \
-            darwin/amd64 darwin/arm64 \
-            freebsd/386 freebsd/amd64 freebsd/arm64 freebsd/arm/5 freebsd/arm/6 freebsd/arm/7 \
-            netbsd/386 netbsd/amd64 netbsd/arm64 netbsd/arm/5 netbsd/arm/6 netbsd/arm/7 \
-            openbsd/386 openbsd/amd64 openbsd/arm64 openbsd/arm/5 openbsd/arm/6 openbsd/arm/7; do
-            IFS=/ read -r os arch arm <<< "$target"
-            echo "== $target"
-            GOOS=$os GOARCH=$arch GOARM=$arm go build -o /dev/null ./cmd/bealerted
+          for target in $TARGETS; do
+            IFS=/ read -r arch arm <<< "$target"
+            echo "== $GOOS/$target"
+            GOARCH=$arch GOARM=$arm go build -o /dev/null ./cmd/bealerted
           done
