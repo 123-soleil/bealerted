@@ -21,8 +21,8 @@ Commands:
            'rules/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source.
   run --config <file> <rule file>...
-           Evaluate the alerting rules, log the changes of the alerts and
-           send them to the Alertmanagers of the configuration.
+           Evaluate the rules, log the changes of the alerts and send
+           them to the Alertmanagers of the configuration.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -56,7 +56,10 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 }
 
 func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
-	var resolve rules.Resolver
+	var (
+		resolve       rules.Resolver
+		configuration *config.Config
+	)
 	if configFile != "" {
 		// Rules cannot be checked without their data sources.
 		c, err := config.Load(configFile)
@@ -64,7 +67,7 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, err)
 			return 1
 		}
-		resolve = c.Resolve
+		configuration, resolve = c, c.Resolve
 		if _, err := fmt.Fprintf(stdout, "%s: valid, data sources: %d, Alertmanagers: %d\n", configFile, len(c.Datasources), len(c.Alertmanagers)); err != nil {
 			return 1
 		}
@@ -74,6 +77,12 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		code = 1
+	}
+	if configuration != nil {
+		if err := evaluation.Check(configuration, files); err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+			code = 1
+		}
 	}
 	for _, file := range files {
 		count := 0

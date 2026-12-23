@@ -12,6 +12,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/notify"
+	"github.com/bealerted/bealerted/internal/remotewrite"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
 )
@@ -23,6 +24,11 @@ const maxStartDelay = 5 * time.Minute
 // Notifier sends alerts without waiting. *notify.Manager implements it.
 type Notifier interface {
 	Send(alerts ...notify.Alert)
+}
+
+// Writer stores series without waiting. *remotewrite.Writer implements it.
+type Writer interface {
+	Write(series ...remotewrite.Series)
 }
 
 // Options are the settings of the program for a group. The interval, the delay
@@ -40,9 +46,15 @@ type Options struct {
 	// ResendDelay is how often an alert that does not change is sent again. It is
 	// required with a notifier.
 	ResendDelay time.Duration
+	// Writer receives the series of the recording rules and the state of the
+	// alerts. Without it, recording rules are not evaluated.
+	Writer Writer
+	// Restorer reads the state of the alerts of a previous run, in PromQL. Nil if
+	// it is not possible.
+	Restorer Querier
 }
 
-// Group evaluates the alerting rules of a group.
+// Group evaluates the rules of a group.
 type Group struct {
 	file     string
 	config   rules.Group
@@ -53,11 +65,22 @@ type Group struct {
 	notifier Notifier
 	resend   time.Duration
 	log      *slog.Logger
-	rules    []*AlertingRule
-	sending  sync.Mutex
+	writer   Writer
+	restorer Querier
+	// entries has the rules in the order of the file, rules the alerting ones.
+	entries []entry
+	rules   []*AlertingRule
+	sending sync.Mutex
 }
 
-// NewGroup returns a group that is not started. Its recording rules are ignored.
+// entry is a rule: either alerting or recording is set.
+type entry struct {
+	config    rules.Rule
+	alerting  *AlertingRule
+	recording *RecordingRule
+}
+
+// NewGroup returns a group that is not started.
 // It fails if a template is invalid.
 func NewGroup(file string, config rules.Group, options Options, querier Querier, log *slog.Logger) (*Group, error) {
 	g := &Group{
@@ -69,6 +92,8 @@ func NewGroup(file string, config rules.Group, options Options, querier Querier,
 		querier:  querier,
 		notifier: options.Notifier,
 		resend:   options.ResendDelay,
+		writer:   options.Writer,
+		restorer: options.Restorer,
 		log:      log.With("group", config.Name),
 	}
 	if g.interval == 0 {
@@ -85,13 +110,21 @@ func NewGroup(file string, config rules.Group, options Options, querier Querier,
 		g.delay, g.align = 0, false
 	}
 	for _, rule := range config.Rules {
-		if rule.Alert != "" {
-			alerting, err := NewAlertingRule(&config, rule, options.External)
-			if err != nil {
-				return nil, fmt.Errorf("%s: group %q: %w", file, config.Name, err)
+		if rule.Record != "" {
+			if g.writer != nil {
+				g.entries = append(g.entries, entry{config: rule, recording: NewRecordingRule(&config, rule)})
 			}
-			g.rules = append(g.rules, alerting)
+			continue
 		}
+		alerting, err := NewAlertingRule(&config, rule, options.External)
+		if err != nil {
+			return nil, fmt.Errorf("%s: group %q: %w", file, config.Name, err)
+		}
+		if g.writer != nil && g.restorer != nil {
+			alerting.EnableRestore()
+		}
+		g.rules = append(g.rules, alerting)
+		g.entries = append(g.entries, entry{config: rule, alerting: alerting})
 	}
 	return g, nil
 }
@@ -161,7 +194,7 @@ func (g *Group) next(t time.Time) time.Time {
 func (g *Group) Eval(ctx context.Context, at time.Time) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(g.config.Concurrency, 1))
-	for _, rule := range g.rules {
+	for _, rule := range g.entries {
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
@@ -204,8 +237,8 @@ func (g *Group) send(rule *AlertingRule) {
 	g.notifier.Send(alerts...)
 }
 
-func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) {
-	log := g.log.With("rule", rule.Name())
+func (g *Group) evalRule(ctx context.Context, rule entry, at time.Time) {
+	log := g.log.With("rule", rule.config.Name())
 	queryTime := at.Add(-g.delay)
 	if g.align {
 		queryTime = queryTime.Truncate(g.interval)
@@ -219,43 +252,66 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 			Params:   url.Values(g.config.Params),
 		})
 	}
-	failed := func(err error) {
-		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
-			log.Error("evaluation failed, alerts are unchanged", "error", err)
+	start := time.Now()
+	result, err := query(ctx, rule.config.Expr)
+	if err == nil {
+		for _, warning := range result.Warnings {
+			log.Warn("warning from the data source", "warning", warning)
+		}
+		if result.Partial {
+			log.Warn("partial result, what is missing from it is unchanged")
+		}
+		if rule.recording != nil {
+			err = g.record(rule.recording, queryTime, result)
+		} else {
+			err = g.alert(ctx, rule.alerting, at, result, query, log)
 		}
 	}
-	start := time.Now()
-	result, err := query(ctx, rule.rule.Expr)
+	if rule.alerting != nil && g.writer != nil {
+		// Even after a failure, as the alerts are still active.
+		g.writer.Write(rule.alerting.Series(queryTime)...)
+	}
 	if err != nil {
-		failed(err)
+		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
+			log.Error("evaluation failed, nothing is changed", "error", err)
+		}
 		return
 	}
-	for _, warning := range result.Warnings {
-		log.Warn("warning from the data source", "warning", warning)
+	debug := g.config.Debug
+	if rule.config.Debug != nil {
+		debug = *rule.config.Debug
 	}
-	if result.Partial {
-		log.Warn("partial result, alerts that are missing from it are unchanged")
+	if debug {
+		log.Info("rule evaluated", "series", len(result.Samples), "query_time", queryTime, "duration", time.Since(start))
+	}
+}
+
+func (g *Group) record(rule *RecordingRule, at time.Time, result datasource.Result) error {
+	series, err := rule.Eval(at, result)
+	if err == nil {
+		g.writer.Write(series...)
+	}
+	return err
+}
+
+type queryFunc func(ctx context.Context, expr string) (datasource.Result, error)
+
+func (g *Group) alert(ctx context.Context, rule *AlertingRule, at time.Time, result datasource.Result, query queryFunc, log *slog.Logger) error {
+	if rule.NeedsRestore() {
+		g.restore(ctx, rule, at, log)
 	}
 	// Many alerts with slow queries must not block the group forever.
 	templateCtx, cancel := context.WithTimeout(ctx, g.interval)
 	defer cancel()
 	outcome, err := rule.Eval(templateCtx, at, result, templateQuery(query))
 	if err != nil {
-		failed(err)
-		return
+		return err
 	}
 	if count := len(outcome.TemplateErrors); count > 0 {
 		// The same error is likely to happen for every alert.
 		log.Error("template failed, its error replaces the text", "count", count, "first_error", outcome.TemplateErrors[0])
 	}
 	g.send(rule)
-	debug := g.config.Debug
-	if rule.rule.Debug != nil {
-		debug = *rule.rule.Debug
-	}
-	if debug {
-		log.Info("rule evaluated", "series", len(result.Samples), "query_time", queryTime, "duration", time.Since(start))
-	}
 	for _, change := range outcome.Changes {
 		message := "alert " + string(change.To)
 		if change.To == "" {
@@ -263,11 +319,28 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 		}
 		log.Info(message, "labels", change.Alert.Labels, "annotations", change.Alert.Annotations, "value", change.Alert.Value, "active_at", change.Alert.ActiveAt)
 	}
+	return nil
+}
+
+// restore reads the state of a previous run. After a failure, the rule is evaluated
+// without it and the next evaluation tries again.
+func (g *Group) restore(ctx context.Context, rule *AlertingRule, at time.Time, log *slog.Logger) {
+	previous, err := g.restorer.Query(ctx, datasource.Query{Expr: rule.restoreQuery(), Time: at, Interval: g.interval})
+	if err == nil && previous.Partial {
+		err = errors.New("the result is partial")
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Error("the previous state of the alerts is not restored yet", "error", err)
+		}
+		return
+	}
+	rule.Restore(previous.Samples)
 }
 
 // templateQuery returns the query function of the templates of a rule for one
 // evaluation. Alerts often need the same query: it is only sent once.
-func templateQuery(query func(ctx context.Context, expr string) (datasource.Result, error)) template.QueryFunc {
+func templateQuery(query queryFunc) template.QueryFunc {
 	type answer struct {
 		samples []datasource.Sample
 		err     error

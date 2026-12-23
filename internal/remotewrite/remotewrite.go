@@ -1,0 +1,194 @@
+// Package remotewrite sends series to servers that support the remote write
+// protocol of Prometheus, version 1.
+package remotewrite
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/klauspost/compress/snappy"
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
+)
+
+const (
+	maxBatch = 5000
+	// maxQueue limits the memory used while a server is down.
+	maxQueue    = 200_000
+	maxResponse = 1 << 20
+)
+
+// Stale is the value that marks the end of a series.
+var Stale = math.Float64frombits(0x7ff0000000000002)
+
+// Config describes a server.
+type Config struct {
+	// Name identifies the server in the logs.
+	Name string
+	// The URL has the full path of the API.
+	httpclient.Config
+}
+
+// Series is a series and its new samples, in the order of time. Its name is the
+// label __name__.
+type Series struct {
+	Labels  map[string]string
+	Samples []Sample
+}
+
+// Sample is a value at a given time.
+type Sample struct {
+	Time  time.Time
+	Value float64
+}
+
+// Writer sends the series to every server.
+type Writer struct {
+	labels  map[string]string
+	senders []*sender
+}
+
+// New returns a writer that is not started. The external labels are added to the
+// series that do not have them.
+func New(configs []Config, externalLabels map[string]string, log *slog.Logger) (*Writer, error) {
+	w := &Writer{labels: externalLabels}
+	for _, config := range configs {
+		client, err := httpclient.New(config.Config)
+		if err != nil {
+			return nil, fmt.Errorf("remote write %q: %w", config.Name, err)
+		}
+		s := &sender{client: client, log: log.With("remote_write", config.Name)}
+		s.loop = delivery.New("samples", s.log, s.send)
+		w.senders = append(w.senders, s)
+	}
+	return w, nil
+}
+
+// Write plans the sending of series and returns at once.
+func (w *Writer) Write(series ...Series) {
+	if len(series) == 0 {
+		return
+	}
+	encoded := make([][]byte, len(series))
+	for i, s := range series {
+		labels := maps.Clone(w.labels)
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		maps.Copy(labels, s.Labels)
+		encoded[i] = encode(labels, s.Samples)
+	}
+	for _, s := range w.senders {
+		s.add(encoded)
+	}
+}
+
+// Run sends the series until the context is done, then tries once to send those
+// that remain.
+func (w *Writer) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	for _, s := range w.senders {
+		wg.Go(func() { s.loop.Run(ctx) })
+	}
+	wg.Wait()
+}
+
+type sender struct {
+	client *httpclient.Client
+	log    *slog.Logger
+	loop   *delivery.Loop
+	// batch is being sent. Only the loop uses it.
+	batch [][]byte
+
+	mu    sync.Mutex
+	queue [][]byte
+}
+
+func (s *sender) add(series [][]byte) {
+	s.mu.Lock()
+	s.queue = append(s.queue, series...)
+	dropped := len(s.queue) - maxQueue
+	if dropped > 0 {
+		s.queue = slices.Clone(s.queue[dropped:])
+	}
+	s.mu.Unlock()
+	if dropped > 0 {
+		s.log.Error("too many samples wait, the oldest are lost", "count", dropped)
+	}
+	s.loop.Wake()
+}
+
+func (s *sender) send(ctx context.Context) (bool, error) {
+	if len(s.batch) == 0 {
+		s.mu.Lock()
+		count := min(len(s.queue), maxBatch)
+		s.batch = s.queue[:count:count]
+		s.queue = s.queue[count:]
+		s.mu.Unlock()
+	}
+	if len(s.batch) == 0 {
+		return false, nil
+	}
+	var body []byte
+	for _, series := range s.batch {
+		body = protowire.AppendTag(body, 1, protowire.BytesType)
+		body = protowire.AppendBytes(body, series)
+	}
+	response, err := s.client.Post(ctx, httpclient.Request{
+		ContentType: "application/x-protobuf",
+		Body:        snappy.Encode(nil, body),
+		Headers: []document.Header{
+			{Name: "Content-Encoding", Value: "snappy"},
+			{Name: "X-Prometheus-Remote-Write-Version", Value: "0.1.0"},
+		},
+		MaxResponse: maxResponse,
+	})
+	if err != nil {
+		return false, err
+	}
+	if response.StatusCode/100 != 2 {
+		if delivery.Temporary(response.StatusCode) {
+			return false, response.Error()
+		}
+		// The same request would fail again.
+		s.log.Error("samples refused", "count", len(s.batch), "error", response.Error())
+	}
+	s.batch = nil
+	return true, nil
+}
+
+// encode returns a TimeSeries message.
+func encode(labels map[string]string, samples []Sample) []byte {
+	var series []byte
+	for _, name := range slices.Sorted(maps.Keys(labels)) {
+		if labels[name] == "" {
+			continue
+		}
+		var label []byte
+		label = protowire.AppendTag(label, 1, protowire.BytesType)
+		label = protowire.AppendString(label, name)
+		label = protowire.AppendTag(label, 2, protowire.BytesType)
+		label = protowire.AppendString(label, labels[name])
+		series = protowire.AppendTag(series, 1, protowire.BytesType)
+		series = protowire.AppendBytes(series, label)
+	}
+	for _, sample := range samples {
+		var b []byte
+		b = protowire.AppendTag(b, 1, protowire.Fixed64Type)
+		b = protowire.AppendFixed64(b, math.Float64bits(sample.Value))
+		b = protowire.AppendTag(b, 2, protowire.VarintType)
+		b = protowire.AppendVarint(b, uint64(sample.Time.UnixMilli())) //nolint:gosec // Encoding of an int64.
+		series = protowire.AppendTag(series, 2, protowire.BytesType)
+		series = protowire.AppendBytes(series, b)
+	}
+	return series
+}

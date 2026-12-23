@@ -17,6 +17,7 @@ import (
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/query"
+	"github.com/bealerted/bealerted/internal/remotewrite"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
 )
@@ -33,6 +34,12 @@ type Config struct {
 	Alertmanagers []notify.Config
 	// ResendDelay is how often an alert that does not change is sent again.
 	ResendDelay time.Duration
+	// RemoteWrite receives the series of the recording rules and the state of the
+	// alerts. There may be none. Names are unique.
+	RemoteWrite []remotewrite.Config
+	// RestoreFrom is the name of the data source that holds the state of the alerts.
+	// It is empty if there is none.
+	RestoreFrom string
 }
 
 // Load reads a configuration file.
@@ -123,8 +130,8 @@ type parser struct {
 
 func (p *parser) config(root *yaml.Node) {
 	var (
-		sources, alertmanagers, externalLabels *yaml.Node
-		externalURL                            string
+		sources, alertmanagers, remoteWrite, externalLabels *yaml.Node
+		externalURL                                         string
 	)
 	interval := document.Duration(defaultInterval)
 	resend := document.Duration(defaultResendDelay)
@@ -136,6 +143,8 @@ func (p *parser) config(root *yaml.Node) {
 		"datasources":         &sources,
 		"alertmanagers":       &alertmanagers,
 		"resend_delay":        &resend,
+		"remote_write":        &remoteWrite,
+		"restore_from":        &p.result.RestoreFrom,
 	})
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
@@ -176,6 +185,16 @@ func (p *parser) config(root *yaml.Node) {
 		names[a.Name] = true
 		p.result.Alertmanagers = append(p.result.Alertmanagers, a)
 	}
+	names = map[string]bool{}
+	for _, n := range p.Items(remoteWrite, "remote_write") {
+		w := p.remoteWrite(n)
+		if w.Name != "" && names[w.Name] {
+			p.Errorf(n, "remote write %q is defined twice", w.Name)
+		}
+		names[w.Name] = true
+		p.result.RemoteWrite = append(p.result.RemoteWrite, w)
+	}
+	p.restoreFrom(found["restore_from"], remoteWrite)
 }
 
 const (
@@ -208,6 +227,45 @@ func (p *parser) alertmanager(n *yaml.Node) notify.Config {
 	defer func() { p.Context = "" }()
 	p.server(n, "Alertmanager", &a.Name, &a.Config, defaultNotifyTimeout, nil)
 	return a
+}
+
+func (p *parser) remoteWrite(n *yaml.Node) remotewrite.Config {
+	var w remotewrite.Config
+	defer func() { p.Context = "" }()
+	found := p.server(n, "remote write", &w.Name, &w.Config, defaultTimeout, nil)
+	if w.URL != nil && strings.Trim(w.URL.Path, "/") == "" {
+		p.Errorf(found["url"], "the url must have the path of the remote write API, such as /api/v1/write")
+	}
+	return w
+}
+
+// restoreFrom checks or chooses the data source that holds the state of the alerts.
+func (p *parser) restoreFrom(n, remoteWrite *yaml.Node) {
+	name := &p.result.RestoreFrom
+	if len(p.result.RemoteWrite) == 0 {
+		if *name != "" {
+			p.Errorf(n, "restore_from requires remote_write")
+		}
+		return
+	}
+	var metrics []string
+	for _, d := range p.result.Datasources {
+		if d.Type.Logs() {
+			continue
+		}
+		if d.Name == *name {
+			return
+		}
+		metrics = append(metrics, d.Name)
+	}
+	switch {
+	case *name != "":
+		p.Errorf(n, "restore_from: no data source named %q holds metrics", *name)
+	case len(metrics) == 1:
+		*name = metrics[0]
+	case len(metrics) > 1:
+		p.Errorf(remoteWrite, "restore_from is required, to choose where the state of the alerts is read: %s", strings.Join(metrics, ", "))
+	}
 }
 
 // server reads the settings common to every server. It returns the fields found,

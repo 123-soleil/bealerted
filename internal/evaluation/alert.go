@@ -76,6 +76,12 @@ type AlertingRule struct {
 	external    template.External
 	limit       int
 
+	// These fields are only used between evaluations and by them.
+	toRestore bool
+	restored  map[string]restored
+	// written are the labels of the series that are not ended.
+	written map[string]map[string]string
+
 	mu     sync.Mutex
 	alerts map[string]Alert
 	// sent is the last state sent for each alert.
@@ -99,6 +105,7 @@ func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.Exte
 		external:    external,
 		alerts:      map[string]Alert{},
 		sent:        map[string]sending{},
+		written:     map[string]map[string]string{},
 	}
 	for _, labels := range []map[string]string{group.Labels, rule.Labels} {
 		for name, text := range labels {
@@ -167,7 +174,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		if err != nil {
 			return Outcome{}, err
 		}
-		labels := alertLabels(sample.Labels, replaced)
+		labels := mergeLabels(sample.Labels, replaced)
 		key := labelsKey(labels)
 		if _, ok := active[key]; ok {
 			return Outcome{}, fmt.Errorf("several series give the same alert %v: they only differ by a label that is removed or replaced", labels)
@@ -175,6 +182,9 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		activeAt := at
 		if alert, ok := next[key]; ok && alert.State != Resolved {
 			activeAt = alert.ActiveAt
+		}
+		if previous, ok := r.previousStart(labels); ok && previous.Before(activeAt) {
+			activeAt = previous
 		}
 		annotations := r.expandAnnotations(ctx, env, template.AnnotationData{
 			Labels:    annotationLabels(sample.Labels, replaced),
@@ -189,7 +199,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 			// The program stops: the queries of the templates did not end.
 			return Outcome{}, ctx.Err()
 		}
-		active[key] = Alert{Labels: labels, Annotations: annotations, State: Pending, Value: sample.Value, ActiveAt: at}
+		active[key] = Alert{Labels: labels, Annotations: annotations, State: Pending, Value: sample.Value, ActiveAt: activeAt}
 	}
 
 	var changes []Change
@@ -200,6 +210,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 			alert, from = seen, ""
 		}
 		alert.Value, alert.Annotations = seen.Value, seen.Annotations
+		alert.ActiveAt = seen.ActiveAt
 		alert.KeepFiringSince = time.Time{}
 		if alert.State == Pending && at.Sub(alert.ActiveAt) >= r.rule.For {
 			alert.State, alert.FiredAt = Firing, at
@@ -243,6 +254,9 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 	r.mu.Lock()
 	r.alerts = next
 	r.mu.Unlock()
+	if r.restored != nil && !result.Partial {
+		r.endRestore()
+	}
 	slices.SortFunc(changes, func(a, b Change) int {
 		return cmp.Compare(labelsKey(a.Alert.Labels), labelsKey(b.Alert.Labels))
 	})
@@ -345,10 +359,10 @@ func annotationLabels(series, replaced map[string]string) map[string]string {
 	return labels
 }
 
-// alertLabels returns the labels of the alert for a series. As in vmalert, a
-// label of the series that the rule replaces is kept with the prefix exported_,
+// mergeLabels returns the labels of a series with those of the rule. As in vmalert,
+// a label of the series that the rule replaces is kept with the prefix exported_,
 // and an empty label of the rule removes the one of the series.
-func alertLabels(series, replaced map[string]string) map[string]string {
+func mergeLabels(series, replaced map[string]string) map[string]string {
 	labels := maps.Clone(series)
 	if labels == nil {
 		labels = map[string]string{}
