@@ -40,6 +40,30 @@ make build
 
 Run `make` to list the available targets.
 
+## Check rule files
+
+`bealerted check` reads rule files written for Prometheus or vmalert and reports
+every problem with its position:
+
+```console
+$ ./bin/bealerted check 'rules/*.yml'
+rules/db.yml:7:15: group "db": rule "HighLoad": invalid expr: ...
+rules/api.yml: valid, groups: 2, rules: 14
+```
+
+It exits with 1 if a file is invalid, so that it can run in CI.
+
+Current limits:
+
+- Expressions are checked as [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/),
+  which accepts nearly all of PromQL, but not its experimental syntax.
+- Templates in labels and annotations are not checked yet.
+- Groups of type `graphite` and `vlogs` are not supported.
+
+When Prometheus and vmalert disagree, bealerted refuses what would be ignored:
+`for`, `keep_firing_for` and `annotations` in a recording rule, and a rule
+defined twice in a group.
+
 ## Contributing
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the
