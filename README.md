@@ -13,8 +13,8 @@ additional features.
 
 > [!WARNING]
 > **Early development.** bealerted evaluates alerting rules and sends the alerts
-> to an Alertmanager, but forgets their state when it restarts. Do not rely on it
-> for monitoring yet.
+> to an Alertmanager, but it is young and has no release yet. Do not rely on it
+> alone for monitoring.
 
 ## Status
 
@@ -25,7 +25,8 @@ additional features.
 | Evaluate alerting rules | Available |
 | Templates in labels and annotations | Available |
 | Send alerts to an existing Alertmanager | Available |
-| Recording rules, and alert state kept across restarts | Planned |
+| Recording rules, and alert state kept across restarts | Available |
+| Configuration reload, metrics and API | Planned |
 | Routing, grouping, silences, inhibition and notifications | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
@@ -57,6 +58,9 @@ datasources:
 alertmanagers: # optional
   - name: main
     url: http://localhost:9093
+remote_write: # for recording rules, and to keep the state of the alerts
+  - name: metrics
+    url: http://localhost:8428/api/v1/write
 ```
 
 Use your existing rule files, or write `rules.yml`:
@@ -92,7 +96,8 @@ or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
   stay as they are, and Alertmanager keeps them active.
 - An Alertmanager that is down receives the last state of each alert when it is
   back.
-- Recording rules are checked, but `run` ignores them for now, with a warning.
+- With `remote_write`, alerts keep their state after a restart: those that were
+  firing fire again at the first evaluation.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
@@ -102,7 +107,7 @@ or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 
 - [Get started](https://bealerted.github.io/docs/)
 - [Configuration](https://bealerted.github.io/docs/configuration.html): data
-  sources, Alertmanagers, authentication, TLS and secrets
+  sources, Alertmanagers, remote write, authentication, TLS and secrets
 - [Rules](https://bealerted.github.io/docs/rules.html): settings of the groups and
   rules, rules on logs
 - [Templates](https://bealerted.github.io/docs/templates.html): variables and

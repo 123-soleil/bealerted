@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 )
@@ -20,11 +20,6 @@ const (
 	// maxBatch is the number of alerts in a request, as in Prometheus.
 	maxBatch    = 256
 	maxResponse = 1 << 20
-	// After a failure, the wait doubles from the first to the last value.
-	firstRetry = time.Second
-	lastRetry  = 30 * time.Second
-	// stopTimeout limits how long the last alerts delay the end of the program.
-	stopTimeout = 5 * time.Second
 )
 
 // Config describes an Alertmanager.
@@ -65,12 +60,9 @@ func New(configs []Config, externalLabels map[string]string, source string, log 
 		if err != nil {
 			return nil, fmt.Errorf("Alertmanager %q: %w", config.Name, err) //nolint:staticcheck // It is a name.
 		}
-		m.senders = append(m.senders, &sender{
-			client:  client,
-			log:     log.With("alertmanager", config.Name),
-			wake:    make(chan struct{}, 1),
-			pending: map[string]*item{},
-		})
+		s := &sender{client: client, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
+		s.loop = delivery.New("alerts", s.log, s.sendBatch)
+		m.senders = append(m.senders, s)
 	}
 	return m, nil
 }
@@ -109,7 +101,7 @@ func (m *Manager) Send(alerts ...Alert) {
 func (m *Manager) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range m.senders {
-		wg.Go(func() { s.run(ctx) })
+		wg.Go(func() { s.loop.Run(ctx) })
 	}
 	wg.Wait()
 }
@@ -136,7 +128,7 @@ type item struct {
 type sender struct {
 	client *httpclient.Client
 	log    *slog.Logger
-	wake   chan struct{}
+	loop   *delivery.Loop
 
 	mu      sync.Mutex
 	pending map[string]*item
@@ -146,59 +138,7 @@ func (s *sender) add(items map[string]*item) {
 	s.mu.Lock()
 	maps.Copy(s.pending, items)
 	s.mu.Unlock()
-	select {
-	case s.wake <- struct{}{}:
-	default:
-	}
-}
-
-func (s *sender) run(ctx context.Context) {
-	wait := firstRetry
-	failing := false
-	for {
-		sent, err := s.sendBatch(ctx)
-		switch {
-		case sent:
-			if failing {
-				s.log.Info("alerts are sent again")
-			}
-			failing, wait = false, firstRetry
-		case ctx.Err() != nil:
-			s.flush()
-			return
-		case err != nil:
-			s.log.Error("alerts not sent, they will be sent again", "error", err, "retry_in", wait)
-			failing = true
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-			}
-			wait = min(2*wait, lastRetry)
-		default:
-			select {
-			case <-s.wake:
-			case <-ctx.Done():
-			}
-		}
-	}
-}
-
-// flush sends the remaining alerts before the program stops.
-func (s *sender) flush() {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-	defer cancel()
-	for {
-		sent, err := s.sendBatch(ctx)
-		if err != nil {
-			s.log.Error("the last alerts are not sent", "error", err)
-			return
-		}
-		if !sent {
-			return
-		}
-	}
+	s.loop.Wake()
 }
 
 // sendBatch sends a part of the pending alerts. It returns false if there is
@@ -224,8 +164,8 @@ func (s *sender) sendBatch(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if code := response.StatusCode; code/100 != 2 {
-		if code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout {
+	if response.StatusCode/100 != 2 {
+		if delivery.Temporary(response.StatusCode) {
 			return false, response.Error()
 		}
 		// The same request would fail again. Alertmanager keeps the valid alerts of

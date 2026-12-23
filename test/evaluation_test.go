@@ -443,23 +443,29 @@ func TestEngineNew(t *testing.T) {
 	if c.EvaluationInterval != 10*time.Second {
 		t.Errorf("evaluation interval = %s", c.EvaluationInterval)
 	}
-	alert := rules.Group{Name: "alerts", Datasource: "a", Rules: []rules.Rule{{Alert: "A"}, {Record: "r"}}}
+	alert := rules.Group{Name: "alerts", Datasource: "a", Rules: []rules.Rule{{Alert: "A"}}}
 	record := rules.Group{Name: "records", Datasource: "a", Rules: []rules.Rule{{Record: "r"}}}
+	empty := rules.Group{Name: "empty", Datasource: "a"}
 
 	var logs bytes.Buffer
-	engine, err := evaluation.New(c, []rules.File{{Groups: []rules.Group{alert, record}}}, slog.New(slog.NewTextHandler(&logs, nil)))
+	engine, err := evaluation.New(c, []rules.File{{Groups: []rules.Group{alert, empty}}}, slog.New(slog.NewTextHandler(&logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if groups := engine.Groups(); len(groups) != 1 || len(groups[0].Rules()) != 1 || groups[0].Rules()[0].Name() != "A" {
 		t.Errorf("groups = %+v, want the one with an alert", groups)
 	}
-	if !strings.Contains(logs.String(), "recording rules are not supported yet") || !strings.Contains(logs.String(), "count=2") {
-		t.Errorf("logs = %s", &logs)
+	for _, want := range []string{"no Alertmanager", "no remote_write"} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("no %q in the logs: %s", want, &logs)
+		}
 	}
 
 	discard := slog.New(slog.DiscardHandler)
-	if _, err := evaluation.New(c, []rules.File{{Groups: []rules.Group{record}}}, discard); err == nil || !strings.Contains(err.Error(), "no alerting rule") {
+	if _, err := evaluation.New(c, []rules.File{{Path: "f", Groups: []rules.Group{alert, record}}}, discard); err == nil || !strings.Contains(err.Error(), "f: recording rules require remote_write") {
+		t.Errorf("error = %v", err)
+	}
+	if _, err := evaluation.New(c, []rules.File{{Groups: []rules.Group{empty}}}, discard); err == nil || !strings.Contains(err.Error(), "no rule to evaluate") {
 		t.Errorf("error = %v", err)
 	}
 	if _, err := evaluation.New(c, []rules.File{{Path: "f", Groups: []rules.Group{{Name: "g"}}}}, discard); err == nil || !strings.Contains(err.Error(), "unknown data source") {
