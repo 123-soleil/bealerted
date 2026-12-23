@@ -93,6 +93,35 @@ func TestCLICheck(t *testing.T) {
 			t.Errorf("stderr = %q, want the usage", stderr.String())
 		}
 	})
+	t.Run("configuration", func(t *testing.T) {
+		config := writeRules(t, dir, "config.yml", inSource())
+		metricsql := writeRules(t, dir, "metricsql.yml", inRule("alert: A", "expr: rate(errors_total) > 0"))
+		if code := cli.Run([]string{"check", metricsql}, "", io.Discard, io.Discard); code != 0 {
+			t.Errorf("without a configuration: exit code = %d, want 0", code)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := cli.Run([]string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
+			t.Errorf("MetricsQL for Prometheus: exit code = %d, want 1", code)
+		}
+		if want := config + ": valid, data sources: 1\n"; stdout.String() != want {
+			t.Errorf("stdout = %q, want %q", stdout.String(), want)
+		}
+		if !strings.Contains(stderr.String(), "invalid expr") {
+			t.Errorf("stderr = %q", stderr.String())
+		}
+		if code := cli.Run([]string{"check", "--config", config}, "", io.Discard, io.Discard); code != 0 {
+			t.Errorf("configuration alone: exit code = %d, want 0", code)
+		}
+		if code := cli.Run([]string{"check", "--config", config}, "", failingWriter{}, io.Discard); code != 1 {
+			t.Errorf("write error: exit code = %d, want 1", code)
+		}
+		if code := cli.Run([]string{"check", "--config", bad, good}, "", io.Discard, io.Discard); code != 1 {
+			t.Errorf("invalid configuration: exit code = %d, want 1", code)
+		}
+		if code := cli.Run([]string{"check", "--foo", good}, "", io.Discard, io.Discard); code != 2 {
+			t.Errorf("unknown option: exit code = %d, want 2", code)
+		}
+	})
 	t.Run("write error", func(t *testing.T) {
 		if code := cli.Run([]string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
 			t.Errorf("exit code = %d, want 1", code)

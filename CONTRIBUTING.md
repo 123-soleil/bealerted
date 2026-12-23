@@ -41,6 +41,16 @@ Every feature comes with its test suite in `test/<feature>_test.go`, covering
 normal use, errors and edge cases. A bug fix comes with a test that fails
 without the fix. Tests use the exported API of the packages.
 
+The integration tests need empty servers that are not used for anything else.
+Each one is skipped unless its variable is set:
+
+```sh
+BEALERTED_TEST_VICTORIAMETRICS_URL=http://localhost:8428 \
+BEALERTED_TEST_VICTORIALOGS_URL=http://localhost:9428 \
+BEALERTED_TEST_PROMETHEUS_URL=http://localhost:9090 \
+go test ./test -run Integration -v
+```
+
 ## Use of AI
 
 AI tools are explicitly allowed for any contribution: code, tests,

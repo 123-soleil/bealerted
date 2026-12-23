@@ -55,14 +55,75 @@ It exits with 1 if a file is invalid, so that it can run in CI.
 
 Current limits:
 
-- Expressions are checked as [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/),
-  which accepts nearly all of PromQL, but not its experimental syntax.
 - Templates in labels and annotations are not checked yet.
-- Groups of type `graphite` and `vlogs` are not supported.
+- Groups of type `graphite` are not supported.
 
 When Prometheus and vmalert disagree, bealerted refuses what would be ignored:
 `for`, `keep_firing_for` and `annotations` in a recording rule, and a rule
 defined twice in a group.
+
+## Data sources
+
+The configuration file lists the servers to query. At least one is required, and
+each one has a unique name and a type:
+
+| Type              | Server          | Query language |
+| ----------------- | --------------- | -------------- |
+| `victoriametrics` | VictoriaMetrics | [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/) |
+| `victorialogs`    | VictoriaLogs    | [LogsQL](https://docs.victoriametrics.com/victorialogs/logsql/), with a `stats` pipe |
+| `prometheus`      | Prometheus      | [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) |
+
+```yaml
+datasources:
+  - name: metrics
+    type: victoriametrics
+    url: https://metrics.example.com:8428
+    basic_auth:
+      username: bealerted
+      password_file: /etc/bealerted/metrics-password
+  - name: logs
+    type: victorialogs
+    url: http://localhost:9428
+```
+
+Optional settings of a data source:
+
+| Setting | Description |
+| ------- | ----------- |
+| `timeout` | Maximum duration of a query, `30s` by default |
+| `headers` | List of HTTP headers, such as `"AccountID: 1"` |
+| `basic_auth` | `username`, and `password` or `password_file` |
+| `bearer_token` or `bearer_token_file` | Bearer authentication |
+| `tls` | `ca_file`, `cert_file`, `key_file`, `server_name`, `insecure_skip_verify` |
+
+`%{NAME}` is replaced with the environment variable `NAME`, in the configuration
+and in the rules.
+
+A rule group selects its data source by name:
+
+```yaml
+groups:
+  - name: api
+    datasource: logs
+    interval: 1m
+    rules:
+      - alert: TooManyErrors
+        expr: 'error | stats by (host) count() errors | filter errors:>10'
+```
+
+Existing files work without `datasource` if there is no ambiguity: groups with
+`type: vlogs` use the only `victorialogs` source, the others use the only metrics
+source. If several sources match, `datasource` is required. This field is
+specific to bealerted: vmalert and Prometheus refuse it.
+
+With the configuration, expressions are checked in the language of their data
+source:
+
+```sh
+./bin/bealerted check --config bealerted.yml 'rules/*.yml'
+```
+
+Without it, metrics are checked as MetricsQL, which accepts nearly all of PromQL.
 
 ## Contributing
 

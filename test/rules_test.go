@@ -26,7 +26,7 @@ func inRule(lines ...string) string {
 
 func parseOne(t *testing.T, content string) rules.Group {
 	t.Helper()
-	groups, err := rules.Parse("rules.yml", []byte(content))
+	groups, err := rules.Parse("rules.yml", []byte(content), nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -76,6 +76,7 @@ groups:
 `)
 	want := rules.Group{
 		Name:            "api",
+		Type:            "prometheus",
 		Interval:        time.Minute,
 		EvalDelay:       ptr(30 * time.Second),
 		EvalAlignment:   ptr(false),
@@ -161,12 +162,13 @@ func TestRulesParseAccepted(t *testing.T) {
 		{"UTF-8 names", inRule("record: métrique.été", "expr: up", "labels: {équipe: web}"), 1},
 		{"negative update_entries_limit, as in vmalert", inRule("alert: A", "expr: up", "update_entries_limit: -1"), 1},
 		{"MetricsQL", inRule("alert: A", "expr: rate(errors_total) default 0 > 0"), 1},
+		{"LogsQL", inGroup("type: vlogs", "rules: [{alert: A, expr: 'error | stats count() n | filter n:>5'}]"), 1},
 		{"same name, other expression", inGroup("rules:", "  - {alert: A, expr: up == 0}", "  - {alert: A, expr: up == 1}"), 1},
 		{"same name, other labels", inGroup("rules:", "  - {alert: A, expr: up}", "  - {alert: A, expr: up, labels: {a: b}}"), 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			groups, err := rules.Parse("rules.yml", []byte(tt.content))
+			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -232,8 +234,8 @@ func TestRulesParseErrors(t *testing.T) {
 		{"duplicate group", "groups:\n  - name: a\n  - name: a\n", `rules.yml:3:5: group "a" is defined twice in the file`},
 		{"duplicate group in another document", "groups:\n  - name: a\n---\ngroups:\n  - name: a\n", `group "a" is defined twice in the file`},
 		{"unknown group field", inGroup("intervall: 1m"), `rules.yml:3:5: group "g": unknown field "intervall" in group`},
-		{"unsupported type", inGroup("type: vlogs", "rules: [{alert: A, expr: '* | stats count()'}]"), `the group type "vlogs" is not supported yet`},
-		{"unknown type", inGroup("type: sql"), `unknown group type "sql"`},
+		{"unsupported type", inGroup("type: graphite", "rules: [{alert: A, expr: 'a b c'}]"), `rules.yml:3:11: group "g": unsupported group type "graphite", want prometheus or vlogs`},
+		{"LogsQL without stats", inGroup("type: vlogs", "rules: [{alert: A, expr: error}]"), "missing `| stats ...` pipe"},
 		{"invalid duration", inGroup("interval: 5x"), `rules.yml:3:15: group "g": invalid "interval": invalid duration "5x"`},
 		{"duration in steps", inGroup("interval: 5i"), `invalid duration "5i"`},
 		{"duration not a text", inGroup("interval: [5m]"), `invalid "interval": a duration such as`},
@@ -271,11 +273,11 @@ func TestRulesParseErrors(t *testing.T) {
 		{"metadata in an alert", inRule("alert: A", "expr: up", "metadata: {help: a}"), "metadata is not allowed in an alerting rule"},
 		{"metric type", inRule("record: a", "expr: up", "metadata: {type: number}"), `unknown metric type "number"`},
 		{"unknown metadata field", inRule("record: a", "expr: up", "metadata: {name: a}"), `unknown field "name" in metadata`},
-		{"duplicate rule", inGroup("rules:", "  - {alert: A, expr: up}", "  - {alert: A, expr: up, for: 5m}"), `rules.yml:5:9: group "g": rule "A": the rule is defined twice`},
+		{"duplicate rule", inGroup("rules:", "  - {alert: A, expr: up}", "  - {alert: A, expr: up, for: 5m}"), `rules.yml:5:9: group "g": rule "A" is defined twice`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			groups, err := rules.Parse("rules.yml", []byte(tt.content))
+			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil)
 			if err == nil {
 				t.Fatalf("no error, want %q", tt.want)
 			}
@@ -297,7 +299,7 @@ func TestRulesParseErrors(t *testing.T) {
 }
 
 func TestRulesParseReportsEveryError(t *testing.T) {
-	_, err := rules.Parse("r", []byte(inGroup("interval: 5x", "foo: 1", "rules:", "  - {alert: A, expr: 'sum('}", "  - {alert: B}")))
+	_, err := rules.Parse("r", []byte(inGroup("interval: 5x", "foo: 1", "rules:", "  - {alert: A, expr: 'sum('}", "  - {alert: B}")), nil)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -314,7 +316,7 @@ func TestRulesParseReportsEveryError(t *testing.T) {
 }
 
 func TestRulesParseHidesHeaders(t *testing.T) {
-	_, err := rules.Parse("r", []byte(inGroup("headers: [s3cret]", "notifier_headers: [': s3cret', {s3cret: a}]")))
+	_, err := rules.Parse("r", []byte(inGroup("headers: [s3cret]", "notifier_headers: [': s3cret', {s3cret: a}]")), nil)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -338,7 +340,7 @@ func TestRulesLoad(t *testing.T) {
 	a := writeRules(t, dir, "a.yml", "groups:\n  - name: a\n")
 	special := writeRules(t, dir, "[c].yaml", "groups:\n  - name: c\n")
 
-	files, err := rules.Load(filepath.Join(dir, "*.yml"), b, special)
+	files, err := rules.Load(nil, filepath.Join(dir, "*.yml"), b, special)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -356,7 +358,7 @@ func TestRulesLoadErrors(t *testing.T) {
 	good := writeRules(t, dir, "good.yml", "groups:\n  - name: a\n")
 	bad := writeRules(t, dir, "bad.yml", "foo: 1\n")
 
-	files, err := rules.Load(filepath.Join(dir, "*.yml"), filepath.Join(dir, "none*"), "[", dir)
+	files, err := rules.Load(nil, filepath.Join(dir, "*.yml"), filepath.Join(dir, "none*"), "[", dir)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -377,7 +379,7 @@ func FuzzRulesParse(f *testing.F) {
 	f.Add([]byte("groups:\n  - <<: [a, [b]]\n    name: ~\n"))
 	f.Add([]byte("<<: a\n? [b]\n: c\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		groups, err := rules.Parse("fuzz", data)
+		groups, err := rules.Parse("fuzz", data, nil)
 		if err != nil && groups != nil {
 			t.Error("groups returned with an error")
 		}

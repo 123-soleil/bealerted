@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
+
+	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/query"
 )
 
 // File is a rule file.
@@ -21,6 +23,12 @@ type File struct {
 // Group is a set of rules evaluated together, at the same interval.
 type Group struct {
 	Name string
+	// Type is the type of the group in vmalert: prometheus for metrics, vlogs for
+	// logs. It may be empty.
+	Type string
+	// Datasource is the name of the data source to query. It is only empty when
+	// the rules are loaded without a Resolver.
+	Datasource string
 	// Interval is the evaluation interval. Zero means the global default.
 	Interval time.Duration
 	// EvalOffset aligns the evaluations on this offset within the interval.
@@ -50,11 +58,11 @@ type Group struct {
 	Rules           []Rule
 }
 
-// Header is an HTTP header. Its value may be a secret: never print it.
-type Header struct {
-	Name  string
-	Value string
-}
+// Header is an HTTP header.
+type Header = document.Header
+
+// Error is a problem found in a rule file.
+type Error = document.Error
 
 // Rule is either an alerting rule (Alert is set) or a recording rule (Record is
 // set).
@@ -94,50 +102,31 @@ type Metadata struct {
 	Unit string
 }
 
-// Error is a problem found in a rule file.
-type Error struct {
-	File string
-	// Line and Column start at 1. Zero means that the position is unknown.
-	Line   int
-	Column int
-	// Group and Rule tell where the problem is. They are empty outside of a
-	// group or of a rule.
-	Group string
-	Rule  string
-	Err   error
+// Types of groups, as named by vmalert.
+const (
+	TypeMetrics = "prometheus"
+	TypeLogs    = "vlogs"
+)
+
+// UnknownType returns the error for a group type that is not supported.
+func UnknownType(groupType string) error {
+	return fmt.Errorf("unsupported group type %q, want %s or %s", groupType, TypeMetrics, TypeLogs)
 }
 
-// Error returns the position, the context and the description of the problem.
-func (e *Error) Error() string {
-	var b strings.Builder
-	b.WriteString(e.File)
-	if e.Line > 0 {
-		fmt.Fprintf(&b, ":%d", e.Line)
-		if e.Column > 0 {
-			fmt.Fprintf(&b, ":%d", e.Column)
-		}
-	}
-	b.WriteString(": ")
-	if e.Group != "" {
-		fmt.Fprintf(&b, "group %q: ", e.Group)
-	}
-	if e.Rule != "" {
-		fmt.Fprintf(&b, "rule %q: ", e.Rule)
-	}
-	b.WriteString(e.Err.Error())
-	return b.String()
-}
-
-// Unwrap returns the underlying error.
-func (e *Error) Unwrap() error { return e.Err }
+// Resolver chooses the data source of a group from the name and the type set in
+// its file, which may both be empty. It returns the name of the data source and
+// its query language.
+type Resolver func(datasource, groupType string) (string, query.Language, error)
 
 // Load reads the rule files that match the patterns, in the syntax of
 // filepath.Match. A pattern that matches no file is an error.
 //
+// See Parse for the resolver.
+//
 // It reports every problem at once, joined in a single error. The files
 // returned with an error are the valid ones: they are only meant for a report,
 // not to be evaluated.
-func Load(patterns ...string) ([]File, error) {
+func Load(resolve Resolver, patterns ...string) ([]File, error) {
 	var (
 		paths []string
 		errs  []error
@@ -160,7 +149,7 @@ func Load(patterns ...string) ([]File, error) {
 			errs = append(errs, err)
 			continue
 		}
-		groups, err := Parse(path, data)
+		groups, err := Parse(path, data, resolve)
 		if err != nil {
 			errs = append(errs, err)
 			continue
