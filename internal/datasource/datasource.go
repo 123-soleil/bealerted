@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/query"
 )
 
@@ -41,33 +42,7 @@ type Config struct {
 	// Name identifies the data source in the rules.
 	Name string
 	Type Type
-	// URL is the address of the server, with a path if it is behind a prefix.
-	URL *url.URL
-	// Timeout is the maximum duration of a query.
-	Timeout time.Duration
-	// Headers are added to every query.
-	Headers []document.Header
-
-	// Username enables basic authentication. The password comes from Password or
-	// PasswordFile.
-	Username     string
-	Password     string
-	PasswordFile string
-	// BearerToken or BearerTokenFile enables bearer authentication.
-	BearerToken     string
-	BearerTokenFile string
-
-	TLS TLS
-}
-
-// TLS holds the TLS settings. The zero value uses the system certificates.
-type TLS struct {
-	CAFile string
-	// CertFile and KeyFile are the client certificate.
-	CertFile           string
-	KeyFile            string
-	ServerName         string
-	InsecureSkipVerify bool
+	httpclient.Config
 }
 
 // Query is an expression to evaluate.

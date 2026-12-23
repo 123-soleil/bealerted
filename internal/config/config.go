@@ -4,6 +4,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"strings"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/query"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
@@ -26,6 +29,10 @@ type Config struct {
 	External template.External
 	// Datasources has at least one element. Names are unique.
 	Datasources []datasource.Config
+	// Alertmanagers receive the alerts. There may be none. Names are unique.
+	Alertmanagers []notify.Config
+	// ResendDelay is how often an alert that does not change is sent again.
+	ResendDelay time.Duration
 }
 
 // Load reads a configuration file.
@@ -116,20 +123,27 @@ type parser struct {
 
 func (p *parser) config(root *yaml.Node) {
 	var (
-		sources, externalLabels *yaml.Node
-		externalURL             string
+		sources, alertmanagers, externalLabels *yaml.Node
+		externalURL                            string
 	)
 	interval := document.Duration(defaultInterval)
+	resend := document.Duration(defaultResendDelay)
 	before := p.Count()
 	found := p.Fields(root, "configuration", map[string]any{
 		"evaluation_interval": &interval,
 		"external_url":        &externalURL,
 		"external_labels":     &externalLabels,
 		"datasources":         &sources,
+		"alertmanagers":       &alertmanagers,
+		"resend_delay":        &resend,
 	})
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
 	}
+	if time.Duration(resend) < time.Second {
+		p.Errorf(found["resend_delay"], "resend_delay must be at least 1s")
+	}
+	p.result.ResendDelay = time.Duration(resend)
 	p.result.EvaluationInterval = time.Duration(interval)
 	p.result.External = template.External{Labels: p.Names(externalLabels, "label", nil)}
 	if externalURL != "" {
@@ -153,50 +167,80 @@ func (p *parser) config(root *yaml.Node) {
 		names[d.Name] = true
 		p.result.Datasources = append(p.result.Datasources, d)
 	}
+	names = map[string]bool{}
+	for _, n := range p.Items(alertmanagers, "alertmanagers") {
+		a := p.alertmanager(n)
+		if a.Name != "" && names[a.Name] {
+			p.Errorf(n, "Alertmanager %q is defined twice", a.Name)
+		}
+		names[a.Name] = true
+		p.result.Alertmanagers = append(p.result.Alertmanagers, a)
+	}
 }
 
 const (
 	defaultInterval = time.Minute
 	defaultTimeout  = 30 * time.Second
+	// Same values as Prometheus.
+	defaultNotifyTimeout = 10 * time.Second
+	defaultResendDelay   = time.Minute
 )
 
 func (p *parser) datasource(n *yaml.Node) datasource.Config {
 	var (
-		d                       datasource.Config
-		kind, address           string
-		timeout                 = document.Duration(defaultTimeout)
-		headers, basicAuth, tls *yaml.Node
+		d    datasource.Config
+		kind string
 	)
 	defer func() { p.Context = "" }()
-	if name := p.Peek(n, "name"); name != "" {
-		p.Context = fmt.Sprintf("data source %q", name)
-	}
-	found := p.Fields(n, "data source", map[string]any{
-		"name":              &d.Name,
-		"type":              &kind,
-		"url":               &address,
-		"timeout":           &timeout,
-		"headers":           &headers,
-		"basic_auth":        &basicAuth,
-		"bearer_token":      &d.BearerToken,
-		"bearer_token_file": &d.BearerTokenFile,
-		"tls":               &tls,
-	})
-	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
-		return d
-	}
-	p.required(n, found, "name", d.Name)
-	if p.required(n, found, "type", kind) {
+	found := p.server(n, "data source", &d.Name, &d.Config, defaultTimeout, map[string]any{"type": &kind})
+	if found != nil && p.required(n, found, "type", kind) {
 		d.Type = datasource.Type(kind)
 		if d.Type.Language() == "" {
 			p.Errorf(found["type"], "unknown type %q, want %s, %s or %s", kind,
 				datasource.VictoriaMetrics, datasource.VictoriaLogs, datasource.Prometheus)
 		}
 	}
+	return d
+}
+
+func (p *parser) alertmanager(n *yaml.Node) notify.Config {
+	var a notify.Config
+	defer func() { p.Context = "" }()
+	p.server(n, "Alertmanager", &a.Name, &a.Config, defaultNotifyTimeout, nil)
+	return a
+}
+
+// server reads the settings common to every server. It returns the fields found,
+// or nil if n is not a mapping. The context of the errors remains set.
+func (p *parser) server(n *yaml.Node, what string, name *string, c *httpclient.Config, defaultTimeout time.Duration, more map[string]any) map[string]*yaml.Node {
+	var (
+		address                 string
+		timeout                 = document.Duration(defaultTimeout)
+		headers, basicAuth, tls *yaml.Node
+	)
+	if name := p.Peek(n, "name"); name != "" {
+		p.Context = fmt.Sprintf("%s %q", what, name)
+	}
+	targets := map[string]any{
+		"name":              name,
+		"url":               &address,
+		"timeout":           &timeout,
+		"headers":           &headers,
+		"basic_auth":        &basicAuth,
+		"bearer_token":      &c.BearerToken,
+		"bearer_token_file": &c.BearerTokenFile,
+		"tls":               &tls,
+	}
+	maps.Copy(targets, more)
+	found := p.Fields(n, what, targets)
+	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
+		return nil
+	}
+	p.required(n, found, "name", *name)
 	if p.required(n, found, "url", address) {
 		u, err := url.Parse(address)
 		switch {
-		// Do not show the URL nor the error: they may hold a password.
+		// Do not show the URL nor the error: they may hold a passworc.
 		case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
 			p.Errorf(found["url"], "invalid url, want http://host:port or https://host:port")
 		case u.User != nil:
@@ -204,43 +248,43 @@ func (p *parser) datasource(n *yaml.Node) datasource.Config {
 		case u.Fragment != "":
 			p.Errorf(found["url"], "the url must not have a fragment (#)")
 		default:
-			d.URL = u
+			c.URL = u
 		}
 	}
 	if timeout <= 0 {
 		p.Errorf(found["timeout"], "timeout must be positive")
 	}
-	d.Timeout = time.Duration(timeout)
-	d.Headers = p.Headers(headers, "headers")
+	c.Timeout = time.Duration(timeout)
+	c.Headers = p.Headers(headers, "headers")
 
 	if !document.IsNull(basicAuth) {
 		auth := p.Fields(basicAuth, "basic_auth", map[string]any{
-			"username":      &d.Username,
-			"password":      &d.Password,
-			"password_file": &d.PasswordFile,
+			"username":      &c.Username,
+			"password":      &c.Password,
+			"password_file": &c.PasswordFile,
 		})
-		p.required(basicAuth, auth, "username", d.Username)
+		p.required(basicAuth, auth, "username", c.Username)
 		p.exclusive(auth, "password", "password_file")
 		p.exclusive(found, "basic_auth", "bearer_token")
 		p.exclusive(found, "basic_auth", "bearer_token_file")
 	}
 	p.exclusive(found, "bearer_token", "bearer_token_file")
 	if !document.IsNull(tls) {
-		if d.URL != nil && d.URL.Scheme != "https" {
+		if c.URL != nil && c.URL.Scheme != "https" {
 			p.Errorf(tls, "tls requires an https url")
 		}
 		fields := p.Fields(tls, "tls", map[string]any{
-			"ca_file":              &d.TLS.CAFile,
-			"cert_file":            &d.TLS.CertFile,
-			"key_file":             &d.TLS.KeyFile,
-			"server_name":          &d.TLS.ServerName,
-			"insecure_skip_verify": &d.TLS.InsecureSkipVerify,
+			"ca_file":              &c.TLS.CAFile,
+			"cert_file":            &c.TLS.CertFile,
+			"key_file":             &c.TLS.KeyFile,
+			"server_name":          &c.TLS.ServerName,
+			"insecure_skip_verify": &c.TLS.InsecureSkipVerify,
 		})
 		if (fields["cert_file"] == nil) != (fields["key_file"] == nil) {
 			p.Errorf(tls, "cert_file and key_file must be set together")
 		}
 	}
-	return d
+	return found
 }
 
 // required reports a field that is missing or empty. It returns false if the

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
 )
@@ -77,6 +78,13 @@ type AlertingRule struct {
 
 	mu     sync.Mutex
 	alerts map[string]Alert
+	// sent is the last state sent for each alert.
+	sent map[string]sending
+}
+
+type sending struct {
+	at    time.Time
+	state State
 }
 
 // NewAlertingRule returns a rule of a group, without any alert. It fails if a
@@ -90,6 +98,7 @@ func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.Exte
 		annotations: map[string]*template.Template{},
 		external:    external,
 		alerts:      map[string]Alert{},
+		sent:        map[string]sending{},
 	}
 	for _, labels := range []map[string]string{group.Labels, rule.Labels} {
 		for name, text := range labels {
@@ -239,6 +248,43 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 	})
 	outcome.Changes = changes
 	return outcome, nil
+}
+
+// Due returns the alerts to send now, and considers that they are sent: those
+// whose state changed, and the others when the delay has passed.
+//
+// Without news of a firing alert, Alertmanager resolves it after the given
+// validity.
+func (r *AlertingRule) Due(now time.Time, delay, validity time.Duration) []notify.Alert {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	maps.DeleteFunc(r.sent, func(key string, _ sending) bool {
+		_, ok := r.alerts[key]
+		return !ok
+	})
+	var due []notify.Alert
+	for key, alert := range r.alerts {
+		if alert.State == Pending {
+			continue
+		}
+		last, ok := r.sent[key]
+		// The clock of the system may go back.
+		recent := now.Sub(last.at) < delay && !now.Before(last.at)
+		if ok && recent && last.state == alert.State {
+			continue
+		}
+		r.sent[key] = sending{at: now, state: alert.State}
+		a := notify.Alert{Labels: alert.Labels, Annotations: alert.Annotations, StartsAt: alert.FiredAt}
+		if alert.State == Resolved {
+			// After the validity, Alertmanager has resolved the alert by itself.
+			a.EndsAt, a.ExpiresAt = alert.ResolvedAt, alert.ResolvedAt.Add(max(validity, resolvedRetention))
+		} else {
+			a.EndsAt = now.Add(validity)
+			a.ExpiresAt = a.EndsAt
+		}
+		due = append(due, a)
+	}
+	return due
 }
 
 func countActive(alerts map[string]Alert) int {

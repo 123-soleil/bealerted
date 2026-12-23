@@ -171,7 +171,7 @@ func TestTemplateCheck(t *testing.T) {
 		}
 	}
 	for _, rule := range []rules.Rule{{Alert: "A", Labels: labels{"a": "{{"}}, {Alert: "A", Annotations: labels{"a": "{{"}}} {
-		if _, err := evaluation.NewGroup("f", rules.Group{Name: "g", Rules: []rules.Rule{rule}}, evaluation.Defaults{}, nil, slog.New(slog.DiscardHandler)); err == nil {
+		if _, err := evaluation.NewGroup("f", rules.Group{Name: "g", Rules: []rules.Rule{rule}}, evaluation.Options{}, nil, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("no error for %+v", rule)
 		}
 	}
@@ -275,7 +275,7 @@ func TestGroupTemplateQueries(t *testing.T) {
 			f := &fakeQuerier{answer: func(context.Context, datasource.Query) (datasource.Result, error) { return two, nil }}
 			g := group(`{{ query "x" | first | value }}`)
 			g.Headers = []rules.Header{{Name: "A", Value: "b"}}
-			_, logs := runGroup(t, g, evaluation.Defaults{Delay: 30 * time.Second}, f, 2*time.Minute)
+			_, logs := runGroup(t, g, evaluation.Options{Delay: 30 * time.Second}, f, 2*time.Minute)
 			if len(f.queries) != 4 {
 				t.Fatalf("got %d queries in 2 evaluations, want 4", len(f.queries))
 			}
@@ -294,7 +294,7 @@ func TestGroupTemplateQueries(t *testing.T) {
 			f := &fakeQuerier{answer: func(_ context.Context, q datasource.Query) (datasource.Result, error) {
 				return datasource.Result{Samples: two.Samples, Partial: q.Expr == "x"}, nil
 			}}
-			_, logs := runGroup(t, group(`{{ query "x" }}`), evaluation.Defaults{}, f, time.Minute)
+			_, logs := runGroup(t, group(`{{ query "x" }}`), evaluation.Options{}, f, time.Minute)
 			if !strings.Contains(logs, "count=2") || !strings.Contains(logs, "the result is partial") {
 				t.Errorf("logs = %s", logs)
 			}
@@ -309,7 +309,7 @@ func TestGroupTemplateQueries(t *testing.T) {
 				<-ctx.Done()
 				return none, ctx.Err()
 			}}
-			g, _ := runGroup(t, group(`{{ query $labels.host }}`), evaluation.Defaults{}, f, 150*time.Second)
+			g, _ := runGroup(t, group(`{{ query $labels.host }}`), evaluation.Options{}, f, 150*time.Second)
 			if alerts := g.Rules()[0].Alerts(); len(alerts) != 2 || alerts[0].State != evaluation.Firing {
 				t.Errorf("alerts = %+v, want two firing", alerts)
 			}
