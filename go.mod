@@ -1,3 +1,3 @@
-module github.com/123-soleil/bealerted
+module github.com/bealerted/bealerted
 
 go 1.25.4

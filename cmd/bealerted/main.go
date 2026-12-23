@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/123-soleil/bealerted/internal/cli"
+	"github.com/bealerted/bealerted/internal/cli"
 )
 
 // version is set at build time by the Makefile (-ldflags).

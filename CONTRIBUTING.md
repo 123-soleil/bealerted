@@ -5,7 +5,7 @@ Thank you for your help. By taking part, you agree to follow the
 
 ## Reporting a bug or proposing a feature
 
-Search the [existing issues](https://github.com/123-soleil/bealerted/issues)
+Search the [existing issues](https://github.com/bealerted/bealerted/issues)
 first, then open a new one in English.
 
 - **Bug:** give the output of `bealerted version`, your operating system, the

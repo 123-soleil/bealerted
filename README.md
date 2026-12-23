@@ -1,7 +1,9 @@
 # bealerted
 
-[![CI](https://github.com/123-soleil/bealerted/actions/workflows/ci.yml/badge.svg)](https://github.com/123-soleil/bealerted/actions/workflows/ci.yml)
+[![CI](https://github.com/bealerted/bealerted/actions/workflows/ci.yml/badge.svg)](https://github.com/bealerted/bealerted/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
+
+[Website](https://bealerted.github.io)
 
 Open source alerting for Prometheus and VictoriaMetrics. bealerted aims to be
 an alternative to both
@@ -18,7 +20,7 @@ additional features.
 - Evaluate alerting rules against Prometheus and VictoriaMetrics.
 - Group, deduplicate, route and silence alerts, then send notifications.
 - Go beyond what vmalert and Alertmanager offer. The list is still open:
-  [share your ideas](https://github.com/123-soleil/bealerted/issues).
+  [share your ideas](https://github.com/bealerted/bealerted/issues).
 
 ## Fully open source
 
@@ -30,7 +32,7 @@ feature is held back for one.
 Requires Go 1.26 or later, `make` and `git`.
 
 ```sh
-git clone https://github.com/123-soleil/bealerted.git
+git clone https://github.com/bealerted/bealerted.git
 cd bealerted
 make build
 ./bin/bealerted version
