@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Wait a few days before proposing a new release: a compromised version
+    # is usually found and withdrawn within that time.
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 7
+    # init and analyze must run the same version: update them in one pull
+    # request, otherwise the CodeQL workflow fails on each of them.
+    groups:
+      codeql-action:
+        patterns:
+          - "github/codeql-action/*"

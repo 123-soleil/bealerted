@@ -1,0 +1,38 @@
+# Claude Code (local only)
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+
+# Go
+/bin/
+*.test
+*.out
+go.work
+go.work.sum
+
+# Dependencies and builds
+node_modules/
+vendor/
+.venv/
+__pycache__/
+dist/
+build/
+coverage/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

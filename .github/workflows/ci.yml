@@ -1,0 +1,139 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Code checks (gofmt, go vet, golangci-lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+
+      - name: Check gofmt formatting
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "The following files are not gofmt-formatted:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Check go.mod and go.sum are tidy
+        run: |
+          go mod tidy -diff
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+
+  security:
+    name: Dependency checks (go mod verify, govulncheck)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # Latest Go release, used to build the releases: govulncheck also
+          # reports vulnerabilities of its standard library.
+          go-version: stable
+
+      - name: Verify module checksums
+        run: go mod verify
+
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+
+  dependency-review:
+    name: Dependency review (new or updated dependencies)
+    # Compares the dependencies of the pull request with those of main:
+    # refuses one that adds a dependency with a known vulnerability, even
+    # in code not called yet (govulncheck only reports reachable code).
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          fail-on-severity: low
+
+  test:
+    name: Tests (Go ${{ matrix.go-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        go-version: [1.26.x, 1.27.x]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ matrix.go-version }}
+
+      - name: go build
+        run: go build ./...
+
+      - name: go test (race detector)
+        run: go test -race -count=1 ./...
+
+      - name: Build the release binary
+        run: make build
+
+  cross-build:
+    name: Cross build (release platforms)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: stable
+
+      # Every platform release.yml builds: a dependency that does not build
+      # on one of them fails here, not at release time.
+      - name: Build for every release platform
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -e
+          for target in linux/386 linux/amd64 linux/arm64 linux/arm/5 linux/arm/6 linux/arm/7 \
+            darwin/amd64 darwin/arm64 \
+            freebsd/386 freebsd/amd64 freebsd/arm64 freebsd/arm/5 freebsd/arm/6 freebsd/arm/7 \
+            netbsd/386 netbsd/amd64 netbsd/arm64 netbsd/arm/5 netbsd/arm/6 netbsd/arm/7 \
+            openbsd/386 openbsd/amd64 openbsd/arm64 openbsd/arm/5 openbsd/arm/6 openbsd/arm/7; do
+            IFS=/ read -r os arch arm <<< "$target"
+            echo "== $target"
+            GOOS=$os GOARCH=$arch GOARM=$arm go build -o /dev/null ./cmd/bealerted
+          done
