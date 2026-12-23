@@ -119,9 +119,7 @@ func TestIntegrationAlertmanager(t *testing.T) {
 			Labels: labels{"alertname": "Integration", "utf8 é": "x"}, Annotations: labels{"summary": "s"},
 			StartsAt: now.Add(-time.Minute), EndsAt: ends, ExpiresAt: now.Add(time.Hour),
 		})
-		ctx, cancel := context.WithCancel(context.Background())
-		cancel() // The pending alerts are still sent.
-		m.Run(ctx)
+		m.Flush()
 	}
 	active := func() string {
 		response, err := http.Get(address + "/api/v2/alerts?filter=alertname%3D%22Integration%22") //nolint:gosec // Test server.

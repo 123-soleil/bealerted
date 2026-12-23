@@ -116,6 +116,6 @@ func (r *AlertingRule) Series(at time.Time) []remotewrite.Series {
 		}
 		series = append(series, remotewrite.Series{Labels: labels, Samples: append(samples, remotewrite.Sample{Time: end, Value: remotewrite.Stale})})
 	}
-	r.written = current
+	r.written, r.writtenAt = current, at
 	return series
 }

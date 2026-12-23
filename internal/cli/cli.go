@@ -7,10 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/service"
 )
 
 const usage = `Usage: bealerted <command>
@@ -20,9 +25,11 @@ Commands:
            Check the configuration and rule files. Patterns such as
            'rules/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source.
-  run --config <file> <rule file>...
+  run --config <file> [--listen <address>] <rule file>...
            Evaluate the rules, log the changes of the alerts and send
-           them to the Alertmanagers of the configuration.
+           them to the Alertmanagers of the configuration. The API and the
+           metrics are on localhost:8880 by default, or disabled if the address
+           is empty. SIGHUP reloads the configuration and the rules.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -39,13 +46,17 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
+		address := new(string)
+		if args[0] == "run" {
+			address = flags.String("listen", "localhost:8880", "")
+		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			break
 		}
 		patterns := flags.Args()
 		if args[0] == "run" && *configFile != "" && len(patterns) > 0 {
-			return run(ctx, *configFile, patterns, stderr)
+			return run(ctx, *configFile, *address, patterns, version, stderr)
 		}
 		if args[0] == "check" && (*configFile != "" || len(patterns) > 0) {
 			return check(*configFile, patterns, stdout, stderr)
@@ -96,26 +107,25 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func run(ctx context.Context, configFile string, patterns []string, stderr io.Writer) int {
+func run(ctx context.Context, configFile, address string, patterns []string, version string, stderr io.Writer) int {
 	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
-	c, err := config.Load(configFile)
-	if err != nil {
-		return fail(err)
-	}
-	files, err := rules.Load(c.Resolve, patterns...)
-	if err != nil {
-		return fail(err)
-	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	engine, err := evaluation.New(c, files, log)
+	s, err := service.New(configFile, patterns, version, log)
 	if err != nil {
 		return fail(err)
 	}
-	log.Info("started", "groups", len(engine.Groups()))
-	engine.Run(ctx)
-	log.Info("stopped")
+	var listener net.Listener
+	if address != "" {
+		if listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", address); err != nil {
+			return fail(err)
+		}
+	}
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
+	s.Run(ctx, listener, reload)
 	return 0
 }

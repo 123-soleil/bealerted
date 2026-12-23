@@ -1,0 +1,195 @@
+package service
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/evaluation"
+)
+
+// Handler returns the HTTP API. The format of the rules and alerts is the one of
+// Prometheus.
+func (s *Service) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/rules", s.rules)
+	mux.HandleFunc("GET /api/v1/alerts", s.alerts)
+	mux.Handle("GET /metrics", s.metrics())
+	for _, path := range []string{"/-/healthy", "/-/ready", "/health"} {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
+	}
+	mux.HandleFunc("POST /-/reload", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Reload(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.WriteString(w, "OK\n")
+	})
+	// Web pages of other sites must not reload the configuration.
+	return http.NewCrossOriginProtection().Handler(mux)
+}
+
+type apiGroup struct {
+	Name           string    `json:"name"`
+	File           string    `json:"file"`
+	Datasource     string    `json:"datasource"`
+	Interval       float64   `json:"interval"`
+	Limit          int       `json:"limit"`
+	EvaluationTime float64   `json:"evaluationTime"`
+	LastEvaluation time.Time `json:"lastEvaluation"`
+	Rules          []any     `json:"rules"`
+}
+
+type apiRule struct {
+	Name           string            `json:"name"`
+	Query          string            `json:"query"`
+	Labels         map[string]string `json:"labels"`
+	Health         string            `json:"health"`
+	LastError      string            `json:"lastError,omitempty"`
+	EvaluationTime float64           `json:"evaluationTime"`
+	LastEvaluation time.Time         `json:"lastEvaluation"`
+	Type           string            `json:"type"`
+}
+
+type apiAlertingRule struct {
+	apiRule
+	State         string            `json:"state"`
+	Duration      float64           `json:"duration"`
+	KeepFiringFor float64           `json:"keepFiringFor"`
+	Annotations   map[string]string `json:"annotations"`
+	Alerts        []apiAlert        `json:"alerts"`
+}
+
+type apiAlert struct {
+	Labels          map[string]string `json:"labels"`
+	Annotations     map[string]string `json:"annotations"`
+	State           string            `json:"state"`
+	ActiveAt        time.Time         `json:"activeAt"`
+	KeepFiringSince time.Time         `json:"keepFiringSince,omitzero"`
+	Value           string            `json:"value"`
+}
+
+func newAPIAlerts(alerts []evaluation.Alert) []apiAlert {
+	list := make([]apiAlert, len(alerts))
+	for i, a := range alerts {
+		list[i] = apiAlert{
+			Labels: a.Labels, Annotations: a.Annotations, State: string(a.State), ActiveAt: a.ActiveAt,
+			KeepFiringSince: a.KeepFiringSince, Value: strconv.FormatFloat(a.Value, 'e', -1, 64),
+		}
+	}
+	return list
+}
+
+func (s *Service) alerts(w http.ResponseWriter, _ *http.Request) {
+	list := []apiAlert{}
+	for _, group := range s.engine.Status().Groups {
+		for _, rule := range group.Rules {
+			list = append(list, newAPIAlerts(rule.Alerts)...)
+		}
+	}
+	reply(w, map[string]any{"alerts": list})
+}
+
+func (s *Service) rules(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	for _, name := range []string{"match[]", "group_limit", "group_next_token"} {
+		if query.Has(name) {
+			badRequest(w, fmt.Sprintf("the parameter %s is not supported", name))
+			return
+		}
+	}
+	kind := query.Get("type")
+	if kind != "" && kind != "alert" && kind != "record" {
+		badRequest(w, fmt.Sprintf("invalid type %q, want alert or record", kind))
+		return
+	}
+	excludeAlerts := false
+	if text := query.Get("exclude_alerts"); text != "" {
+		var err error
+		if excludeAlerts, err = strconv.ParseBool(text); err != nil {
+			badRequest(w, "invalid exclude_alerts, want true or false")
+			return
+		}
+	}
+	selected := func(name, value string) bool {
+		return !query.Has(name) || slices.Contains(query[name], value)
+	}
+
+	groups := []apiGroup{}
+	for _, g := range s.engine.Status().Groups {
+		if !selected("rule_group[]", g.Config.Name) || !selected("file[]", g.File) {
+			continue
+		}
+		group := apiGroup{
+			Name: g.Config.Name, File: g.File, Datasource: g.Config.Datasource, Interval: g.Interval.Seconds(),
+			EvaluationTime: g.Duration.Seconds(), LastEvaluation: g.LastEvaluation,
+		}
+		if g.Config.Limit != nil {
+			group.Limit = *g.Config.Limit
+		}
+		for _, rule := range g.Rules {
+			alerting := rule.Config.Alert != ""
+			if !selected("rule_name[]", rule.Config.Name()) || kind == "alert" && !alerting || kind == "record" && alerting {
+				continue
+			}
+			group.Rules = append(group.Rules, newAPIRule(rule, alerting, excludeAlerts))
+		}
+		if len(group.Rules) > 0 {
+			groups = append(groups, group)
+		}
+	}
+	reply(w, map[string]any{"groups": groups})
+}
+
+func newAPIRule(rule evaluation.RuleStatus, alerting, excludeAlerts bool) any {
+	common := apiRule{
+		Name: rule.Config.Name(), Query: rule.Config.Expr, Labels: rule.Labels, Health: "ok", LastError: rule.LastError,
+		EvaluationTime: rule.Duration.Seconds(), LastEvaluation: rule.LastEvaluation, Type: "recording",
+	}
+	switch {
+	case rule.LastEvaluation.IsZero():
+		common.Health = "unknown"
+	case rule.LastError != "":
+		common.Health = "err"
+	}
+	if !alerting {
+		return common
+	}
+	common.Type = "alerting"
+	state := "inactive"
+	for _, alert := range rule.Alerts {
+		if alert.State == evaluation.Firing || state == "inactive" {
+			state = string(alert.State)
+		}
+	}
+	annotations := rule.Config.Annotations
+	if annotations == nil {
+		annotations = map[string]string{}
+	}
+	result := apiAlertingRule{
+		apiRule: common, State: state, Duration: rule.Config.For.Seconds(), KeepFiringFor: rule.Config.KeepFiringFor.Seconds(),
+		Annotations: annotations, Alerts: []apiAlert{},
+	}
+	if !excludeAlerts {
+		result.Alerts = newAPIAlerts(rule.Alerts)
+	}
+	return result
+}
+
+func reply(w http.ResponseWriter, data any) {
+	write(w, http.StatusOK, map[string]any{"status": "success", "data": data})
+}
+
+func badRequest(w http.ResponseWriter, message string) {
+	write(w, http.StatusBadRequest, map[string]any{"status": "error", "errorType": "bad_data", "error": message})
+}
+
+func write(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body) // The client may be gone.
+}

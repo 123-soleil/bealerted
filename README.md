@@ -26,7 +26,7 @@ additional features.
 | Templates in labels and annotations | Available |
 | Send alerts to an existing Alertmanager | Available |
 | Recording rules, and alert state kept across restarts | Available |
-| Configuration reload, metrics and API | Planned |
+| Configuration reload, metrics and API | Available |
 | Routing, grouping, silences, inhibition and notifications | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
@@ -90,6 +90,10 @@ Check both files, then evaluate the rules:
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 
+While it runs, <http://localhost:8880/api/v1/alerts> lists the active alerts, and
+<http://localhost:8880/metrics> has the metrics of bealerted. After a change of the
+files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload`.
+
 ## Good to know
 
 - An unavailable data source never resolves an alert: when a query fails, alerts
@@ -98,6 +102,9 @@ or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
   back.
 - With `remote_write`, alerts keep their state after a restart: those that were
   firing fire again at the first evaluation.
+- A reload keeps the state of the alerts. If a file is invalid, bealerted continues
+  with the previous configuration and rules.
+- The API has no authentication, so it only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
@@ -116,6 +123,8 @@ or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
   of an alert, sending, failures, time of the queries
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
+- [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
+  health, reload and metrics
 
 ## Contributing
 

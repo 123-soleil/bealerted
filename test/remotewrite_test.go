@@ -161,6 +161,13 @@ func (f *fakeStorage) count() int {
 	return len(f.requests)
 }
 
+// all returns the requests. The server may still receive some.
+func (f *fakeStorage) all() [][]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.requests)
+}
+
 func newWriter(t *testing.T, log *slog.Logger, addresses ...string) *remotewrite.Writer {
 	t.Helper()
 	var configs []remotewrite.Config
@@ -191,6 +198,7 @@ func runOnce(w *remotewrite.Writer) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	w.Run(ctx)
+	w.Flush()
 }
 
 func TestRemoteWriteRequest(t *testing.T) {
@@ -202,8 +210,8 @@ func TestRemoteWriteRequest(t *testing.T) {
 	w.Write()
 	runOnce(w)
 	want := [][]string{{"up{Zone=é,host=a,region=eu} 1.5@0 -2@1000 stale@2000"}}
-	if !reflect.DeepEqual(storage.requests, want) {
-		t.Errorf("requests = %q, want %q", storage.requests, want)
+	if !reflect.DeepEqual(storage.all(), want) {
+		t.Errorf("requests = %q, want %q", storage.all(), want)
 	}
 	h := storage.header
 	if storage.path != "/prefix/api/v1/write" || h.Get("Content-Encoding") != "snappy" || h.Get("Content-Type") != "application/x-protobuf" ||
@@ -220,8 +228,8 @@ func TestRemoteWriteQueue(t *testing.T) {
 			w.Write(series("m", float64(i)))
 		}
 		runOnce(w)
-		if len(storage.requests) != 2 || len(storage.requests[0]) != 5000 || !strings.Contains(storage.requests[0][1], " 1@0") || !strings.Contains(storage.requests[1][0], " 5000@0") {
-			t.Errorf("got %d requests", len(storage.requests))
+		if len(storage.all()) != 2 || len(storage.all()[0]) != 5000 || !strings.Contains(storage.all()[0][1], " 1@0") || !strings.Contains(storage.all()[1][0], " 5000@0") {
+			t.Errorf("got %d requests", len(storage.all()))
 		}
 	})
 	t.Run("retry", func(t *testing.T) {
@@ -235,15 +243,16 @@ func TestRemoteWriteQueue(t *testing.T) {
 		waitFor(t, "first request", func() bool { return storage.count() == 1 && other.count() == 1 })
 		w.Write(series("b", 2))
 		waitFor(t, "end of the failure", func() bool { return strings.Contains(logs.String(), "samples are sent again") })
+		waitFor(t, "other samples", func() bool { return storage.count() == 3 && other.count() == 2 })
 		cancel()
 		wg.Wait()
 		// The refused batch is sent first, as samples must be in order.
 		a, b := []string{"a{host=external,region=eu} 1@0"}, []string{"b{host=external,region=eu} 2@0"}
-		if want := [][]string{a, a, b}; !reflect.DeepEqual(storage.requests, want) {
-			t.Errorf("requests = %q, want %q", storage.requests, want)
+		if want := [][]string{a, a, b}; !reflect.DeepEqual(storage.all(), want) {
+			t.Errorf("requests = %q, want %q", storage.all(), want)
 		}
-		if want := [][]string{a, b}; !reflect.DeepEqual(other.requests, want) {
-			t.Errorf("requests of the other server = %q, want %q", other.requests, want)
+		if want := [][]string{a, b}; !reflect.DeepEqual(other.all(), want) {
+			t.Errorf("requests of the other server = %q, want %q", other.all(), want)
 		}
 	})
 	t.Run("refused", func(t *testing.T) {
@@ -266,9 +275,17 @@ func TestRemoteWriteQueue(t *testing.T) {
 		}
 		w.Write(series("first", 1), series("second", 2))
 		w.Write(many...)
-		runOnce(w)
-		if storage.count() != 40 || strings.Contains(storage.requests[0][0], "first") || !strings.Contains(logs.String(), "count=2") {
-			t.Errorf("%d requests, first series = %s, logs = %s", storage.count(), storage.requests[0][0], &logs)
+		ctx, cancel := context.WithCancel(context.Background())
+		var wg sync.WaitGroup
+		wg.Go(func() { w.Run(ctx) })
+		// It is longer than the limit of Flush on a slow computer.
+		for start := time.Now(); storage.count() < 40 && time.Since(start) < time.Minute; {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+		wg.Wait()
+		if storage.count() != 40 || strings.Contains(storage.all()[0][0], "first") || !strings.Contains(logs.String(), "count=2") {
+			t.Errorf("%d requests, first series = %s, logs = %s", storage.count(), storage.all()[0][0], &logs)
 		}
 	})
 }
@@ -562,11 +579,11 @@ func TestCLIRecording(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if code := runCLI(ctx, io.Discard, "run", "--config", with, file); code != 0 {
+	if code := runCLI(ctx, io.Discard, "run", "--listen", "", "--config", with, file); code != 0 {
 		t.Errorf("exit code = %d, want 0", code)
 	}
-	if storage.count() == 0 || !strings.HasPrefix(storage.requests[0][0], "a:b{host=a} 3@") {
-		t.Errorf("requests = %q", storage.requests)
+	if storage.count() == 0 || !strings.HasPrefix(storage.all()[0][0], "a:b{host=a} 3@") {
+		t.Errorf("requests = %q", storage.all())
 	}
 }
 

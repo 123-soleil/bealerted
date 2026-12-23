@@ -80,7 +80,8 @@ type AlertingRule struct {
 	toRestore bool
 	restored  map[string]restored
 	// written are the labels of the series that are not ended.
-	written map[string]map[string]string
+	written   map[string]map[string]string
+	writtenAt time.Time
 
 	mu     sync.Mutex
 	alerts map[string]Alert

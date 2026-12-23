@@ -22,6 +22,15 @@ const victoriaDelay = 30 * time.Second
 
 // Engine evaluates the rule groups.
 type Engine struct {
+	log *slog.Logger
+	// updates receives the engines that replace this one.
+	updates chan *Engine
+	applied chan struct{}
+	stopped chan struct{}
+
+	// mu protects the next fields, that only Run changes.
+	mu       sync.RWMutex
+	config   *config.Config
 	groups   []*Group
 	notifier *notify.Manager
 	writer   *remotewrite.Writer
@@ -69,7 +78,10 @@ func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error
 		log.Warn("no remote_write in the configuration, the state of the alerts is lost after a restart")
 	}
 
-	e := &Engine{notifier: notifier, writer: writer}
+	e := &Engine{
+		log: log, config: c, notifier: notifier, writer: writer,
+		updates: make(chan *Engine), applied: make(chan struct{}), stopped: make(chan struct{}),
+	}
 	for _, file := range files {
 		for _, config := range file.Groups {
 			s, ok := sources[config.Datasource]
@@ -117,21 +129,57 @@ func Check(c *config.Config, files []rules.File) error {
 }
 
 // Groups returns the groups that have rules.
-func (e *Engine) Groups() []*Group { return e.groups }
+func (e *Engine) Groups() []*Group {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.groups
+}
 
 // Run evaluates the groups until the context is done.
 func (e *Engine) Run(ctx context.Context) {
-	// They stop last, to send the changes of the last evaluations.
-	outputCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+	defer close(e.stopped)
+	var removed sync.WaitGroup
+	defer removed.Wait()
+	for {
+		next := e.runUntilUpdate(ctx)
+		if next == nil {
+			// The last evaluations may have changed alerts.
+			removed.Go(e.notifier.Flush)
+			removed.Go(e.writer.Flush)
+			return
+		}
+		notifier, writer := e.notifier, e.writer
+		e.apply(next)
+		// The servers that are not in the configuration anymore.
+		removed.Go(notifier.Flush)
+		removed.Go(writer.Flush)
+		close(next.applied)
+	}
+}
+
+// runUntilUpdate returns the engine that must replace this one, or nil if the
+// context is done.
+func (e *Engine) runUntilUpdate(ctx context.Context) *Engine {
+	// What sends the results stops last.
+	outputCtx, stopOutputs := context.WithCancel(context.WithoutCancel(ctx))
 	var outputs sync.WaitGroup
 	outputs.Go(func() { e.notifier.Run(outputCtx) })
 	outputs.Go(func() { e.writer.Run(outputCtx) })
 	defer outputs.Wait()
-	defer stop()
+	defer stopOutputs()
 
-	var wg sync.WaitGroup
+	groupCtx, stopGroups := context.WithCancel(ctx)
+	var groups sync.WaitGroup
 	for _, group := range e.groups {
-		wg.Go(func() { group.Run(ctx) })
+		groups.Go(func() { group.Run(groupCtx) })
 	}
-	wg.Wait()
+	defer groups.Wait()
+	defer stopGroups()
+
+	select {
+	case <-ctx.Done():
+		return nil
+	case next := <-e.updates:
+		return next
+	}
 }
