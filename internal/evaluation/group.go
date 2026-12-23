@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
 )
@@ -19,8 +20,14 @@ import (
 // first evaluation.
 const maxStartDelay = 5 * time.Minute
 
-// Defaults are the settings of the groups that do not have their own.
-type Defaults struct {
+// Notifier sends alerts without waiting. *notify.Manager implements it.
+type Notifier interface {
+	Send(alerts ...notify.Alert)
+}
+
+// Options are the settings of the program for a group. The interval, the delay
+// and the alignment are only options.
+type Options struct {
 	Interval time.Duration
 	// Delay is how far in the past the expressions are evaluated.
 	Delay time.Duration
@@ -28,6 +35,11 @@ type Defaults struct {
 	Align bool
 	// External describes this instance to the templates.
 	External template.External
+	// Notifier receives the alerts. Nil if they are not sent.
+	Notifier Notifier
+	// ResendDelay is how often an alert that does not change is sent again. It is
+	// required with a notifier.
+	ResendDelay time.Duration
 }
 
 // Group evaluates the alerting rules of a group.
@@ -38,24 +50,29 @@ type Group struct {
 	delay    time.Duration
 	align    bool
 	querier  Querier
+	notifier Notifier
+	resend   time.Duration
 	log      *slog.Logger
 	rules    []*AlertingRule
+	sending  sync.Mutex
 }
 
 // NewGroup returns a group that is not started. Its recording rules are ignored.
 // It fails if a template is invalid.
-func NewGroup(file string, config rules.Group, defaults Defaults, querier Querier, log *slog.Logger) (*Group, error) {
+func NewGroup(file string, config rules.Group, options Options, querier Querier, log *slog.Logger) (*Group, error) {
 	g := &Group{
 		file:     file,
 		config:   config,
 		interval: config.Interval,
-		delay:    defaults.Delay,
-		align:    defaults.Align,
+		delay:    options.Delay,
+		align:    options.Align,
 		querier:  querier,
+		notifier: options.Notifier,
+		resend:   options.ResendDelay,
 		log:      log.With("group", config.Name),
 	}
 	if g.interval == 0 {
-		g.interval = defaults.Interval
+		g.interval = options.Interval
 	}
 	if config.EvalDelay != nil {
 		g.delay = *config.EvalDelay
@@ -69,7 +86,7 @@ func NewGroup(file string, config rules.Group, defaults Defaults, querier Querie
 	}
 	for _, rule := range config.Rules {
 		if rule.Alert != "" {
-			alerting, err := NewAlertingRule(&config, rule, defaults.External)
+			alerting, err := NewAlertingRule(&config, rule, options.External)
 			if err != nil {
 				return nil, fmt.Errorf("%s: group %q: %w", file, config.Name, err)
 			}
@@ -84,6 +101,11 @@ func (g *Group) Rules() []*AlertingRule { return g.rules }
 
 // Run evaluates the group at each interval until the context is done.
 func (g *Group) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	if g.notifier != nil {
+		wg.Go(func() { g.resendAlerts(ctx) })
+	}
 	at := g.next(time.Now())
 	g.log.Debug("group started", "interval", g.interval, "first_evaluation", at)
 	for {
@@ -149,6 +171,39 @@ func (g *Group) Eval(ctx context.Context, at time.Time) {
 	wg.Wait()
 }
 
+// resendAlerts sends again the alerts that do not change. It does not depend on
+// the evaluations: if they fail or are slow, Alertmanager must not consider that
+// the alerts are resolved.
+func (g *Group) resendAlerts(ctx context.Context) {
+	ticker := time.NewTicker(g.resend / 4)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			for _, rule := range g.rules {
+				g.send(rule)
+			}
+		}
+	}
+}
+
+func (g *Group) send(rule *AlertingRule) {
+	if g.notifier == nil {
+		return
+	}
+	// Otherwise an older state could be sent after a newer one.
+	g.sending.Lock()
+	defer g.sending.Unlock()
+	// Same validity as Prometheus. It also covers a restart of the program.
+	alerts := rule.Due(time.Now().Round(0), g.resend, 4*max(g.interval, g.resend))
+	for i := range alerts {
+		alerts[i].Headers = g.config.NotifierHeaders
+	}
+	g.notifier.Send(alerts...)
+}
+
 func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) {
 	log := g.log.With("rule", rule.Name())
 	queryTime := at.Add(-g.delay)
@@ -193,6 +248,7 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 		// The same error is likely to happen for every alert.
 		log.Error("template failed, its error replaces the text", "count", count, "first_error", outcome.TemplateErrors[0])
 	}
+	g.send(rule)
 	debug := g.config.Debug
 	if rule.rule.Debug != nil {
 		debug = *rule.rule.Debug

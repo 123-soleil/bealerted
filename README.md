@@ -12,8 +12,9 @@ an alternative to both
 additional features.
 
 > [!WARNING]
-> **Early development.** bealerted evaluates alerting rules but does not send
-> notifications yet. Do not rely on it for monitoring.
+> **Early development.** bealerted evaluates alerting rules and sends the alerts
+> to an Alertmanager, but forgets their state when it restarts. Do not rely on it
+> for monitoring yet.
 
 ## Status
 
@@ -23,7 +24,7 @@ additional features.
 | Query VictoriaMetrics, VictoriaLogs and Prometheus | Available |
 | Evaluate alerting rules | Available |
 | Templates in labels and annotations | Available |
-| Send alerts to an existing Alertmanager | Planned |
+| Send alerts to an existing Alertmanager | Available |
 | Recording rules, and alert state kept across restarts | Planned |
 | Routing, grouping, silences, inhibition and notifications | Planned |
 
@@ -53,6 +54,9 @@ datasources:
   - name: metrics
     type: victoriametrics # or prometheus, victorialogs
     url: http://localhost:8428
+alertmanagers: # optional
+  - name: main
+    url: http://localhost:9093
 ```
 
 Use your existing rule files, or write `rules.yml`:
@@ -80,12 +84,14 @@ Check both files, then evaluate the rules:
 
 `check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
-or resolved, until you stop it with Ctrl+C.
+or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 
 ## Good to know
 
 - An unavailable data source never resolves an alert: when a query fails, alerts
-  stay as they are.
+  stay as they are, and Alertmanager keeps them active.
+- An Alertmanager that is down receives the last state of each alert when it is
+  back.
 - Recording rules are checked, but `run` ignores them for now, with a warning.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
@@ -96,13 +102,13 @@ or resolved, until you stop it with Ctrl+C.
 
 - [Get started](https://bealerted.github.io/docs/)
 - [Configuration](https://bealerted.github.io/docs/configuration.html): data
-  sources, authentication, TLS and secrets
+  sources, Alertmanagers, authentication, TLS and secrets
 - [Rules](https://bealerted.github.io/docs/rules.html): settings of the groups and
   rules, rules on logs
 - [Templates](https://bealerted.github.io/docs/templates.html): variables and
   functions in labels and annotations
 - [Evaluation](https://bealerted.github.io/docs/evaluation.html): states and labels
-  of an alert, failures, time of the queries
+  of an alert, sending, failures, time of the queries
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 

@@ -2,20 +2,16 @@ package datasource
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
-	"os"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/query"
 )
 
@@ -25,55 +21,17 @@ const maxResponse = 256 << 20
 // Client queries a data source. It can be used concurrently.
 type Client struct {
 	config Config
-	http   *http.Client
+	http   *httpclient.Client
 }
 
 // New returns a client for a data source. It fails if the certificates cannot be
-// read. The password, token and client certificate files are read again when
-// they are needed, so that they can be renewed.
+// read.
 func New(config Config) (*Client, error) {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.MaxIdleConnsPerHost = 16
-	tlsConfig, err := config.TLS.load()
+	client, err := httpclient.New(config.Config)
 	if err != nil {
 		return nil, fmt.Errorf("data source %q: %w", config.Name, err)
 	}
-	transport.TLSClientConfig = tlsConfig
-	return &Client{config: config, http: &http.Client{
-		Transport: transport,
-		// A redirection would drop the query and could send secret headers to
-		// another server.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}, nil
-}
-
-func (t TLS) load() (*tls.Config, error) {
-	config := &tls.Config{
-		MinVersion:         tls.VersionTLS12,
-		ServerName:         t.ServerName,
-		InsecureSkipVerify: t.InsecureSkipVerify, //nolint:gosec // Explicit choice of the user.
-	}
-	if t.CAFile != "" {
-		pem, err := os.ReadFile(t.CAFile)
-		if err != nil {
-			return nil, err
-		}
-		config.RootCAs = x509.NewCertPool()
-		if !config.RootCAs.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s: no certificate found", t.CAFile)
-		}
-	}
-	if t.CertFile != "" {
-		load := func() (*tls.Certificate, error) {
-			cert, err := tls.LoadX509KeyPair(t.CertFile, t.KeyFile)
-			return &cert, err
-		}
-		if _, err := load(); err != nil {
-			return nil, err
-		}
-		config.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return load() }
-	}
-	return config, nil
+	return &Client{config: config, http: client}, nil
 }
 
 // Name returns the name of the data source.
@@ -90,43 +48,32 @@ func (c *Client) Query(ctx context.Context, q Query) (Result, error) {
 }
 
 func (c *Client) query(ctx context.Context, q Query) (Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
-	defer cancel()
-	request, err := c.request(ctx, q)
+	path, form, err := c.form(q)
 	if err != nil {
 		return Result{}, err
 	}
-	response, err := c.http.Do(request)
+	answer, err := c.http.Post(ctx, httpclient.Request{
+		Path:        path,
+		ContentType: "application/x-www-form-urlencoded",
+		Body:        []byte(form.Encode()),
+		Headers:     q.Headers,
+		MaxResponse: maxResponse,
+	})
 	if err != nil {
-		return Result{}, c.explain(ctx, err)
+		return Result{}, err
 	}
-	defer func() { _ = response.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxResponse+1))
-	if err != nil {
-		return Result{}, c.explain(ctx, err)
+	if answer.StatusCode != http.StatusOK {
+		var parsed response
+		if json.Unmarshal(answer.Body, &parsed) == nil && parsed.Error != "" {
+			return Result{}, fmt.Errorf("HTTP status %s: %s", answer.Status, parsed.Error)
+		}
+		return Result{}, answer.Error()
 	}
-	if len(body) > maxResponse {
-		return Result{}, fmt.Errorf("the response is larger than %d MiB", maxResponse>>20)
-	}
-	if response.StatusCode != http.StatusOK {
-		return Result{}, statusError(response, body)
-	}
-	return c.parse(body)
+	return c.parse(answer.Body)
 }
 
-// explain makes a network error clear. It drops the URL, which may hold a token.
-func (c *Client) explain(ctx context.Context, err error) error {
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("no response within %s: %w", c.config.Timeout, context.DeadlineExceeded)
-	}
-	var urlError *url.Error
-	if errors.As(err, &urlError) {
-		return urlError.Err
-	}
-	return err
-}
-
-func (c *Client) request(ctx context.Context, q Query) (*http.Request, error) {
+// form returns the path and the parameters of a query.
+func (c *Client) form(q Query) (string, url.Values, error) {
 	form := url.Values{}
 	maps.Copy(form, q.Params)
 	form.Set("query", q.Expr)
@@ -141,76 +88,21 @@ func (c *Client) request(ctx context.Context, q Query) (*http.Request, error) {
 		path = "/select/logsql/stats_query"
 		filtered, err := query.HasTimeFilter(q.Expr)
 		if err != nil {
-			return nil, err
+			return "", nil, err
 		}
 		if !filtered {
 			// Without a range, the query would read all the logs.
 			if q.Interval <= 0 {
-				return nil, errors.New("the query has no time filter and no evaluation interval")
+				return "", nil, errors.New("the query has no time filter and no evaluation interval")
 			}
 			form.Set("start", timestamp(q.Time.Add(-q.Interval)))
 			form.Set("end", timestamp(q.Time))
 		}
 	}
-
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL.JoinPath(path).String(), strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	// Not sent, but tells net/http that the query can be sent again when the
-	// server has closed an idle connection.
-	request.Header["Idempotency-Key"] = []string{}
-	if err := c.authenticate(request); err != nil {
-		return nil, err
-	}
-	for _, header := range c.config.Headers {
-		setHeader(request, header.Name, header.Value)
-	}
-	for _, header := range q.Headers {
-		setHeader(request, header.Name, header.Value)
-	}
-	return request, nil
-}
-
-func setHeader(request *http.Request, name, value string) {
-	if strings.EqualFold(name, "Host") {
-		request.Host = value
-		return
-	}
-	request.Header.Set(name, value)
+	return path, form, nil
 }
 
 func timestamp(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
-
-func (c *Client) authenticate(request *http.Request) error {
-	switch {
-	case c.config.Username != "":
-		password, err := secret(c.config.Password, c.config.PasswordFile)
-		if err != nil {
-			return err
-		}
-		request.SetBasicAuth(c.config.Username, password)
-	case c.config.BearerToken != "" || c.config.BearerTokenFile != "":
-		token, err := secret(c.config.BearerToken, c.config.BearerTokenFile)
-		if err != nil {
-			return err
-		}
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	return nil
-}
-
-func secret(value, file string) (string, error) {
-	if file == "" {
-		return value, nil
-	}
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(string(data)), nil
-}
 
 type response struct {
 	Status    string   `json:"status"`
@@ -221,21 +113,6 @@ type response struct {
 		ResultType string          `json:"resultType"`
 		Result     json.RawMessage `json:"result"`
 	} `json:"data"`
-}
-
-// statusError describes an HTTP error, with the message of the server if there is
-// one.
-func statusError(r *http.Response, body []byte) error {
-	var parsed response
-	if json.Unmarshal(body, &parsed) == nil && parsed.Error != "" {
-		return fmt.Errorf("HTTP status %s: %s", r.Status, parsed.Error)
-	}
-	const limit = 300
-	text := strings.Join(strings.Fields(strings.ToValidUTF8(string(body[:min(len(body), limit)]), "")), " ")
-	if text == "" {
-		return fmt.Errorf("HTTP status %s", r.Status)
-	}
-	return fmt.Errorf("HTTP status %s: %s", r.Status, text)
 }
 
 func (c *Client) parse(body []byte) (Result, error) {

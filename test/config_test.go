@@ -11,6 +11,7 @@ import (
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/query"
 )
 
@@ -58,10 +59,10 @@ datasources:
 	}
 	first.URL = nil
 	want := datasource.Config{
-		Name: "metrics", Type: datasource.VictoriaMetrics, Timeout: 5 * time.Second,
-		Headers:  []document.Header{{Name: "AccountID", Value: "1"}},
-		Username: "user", Password: "from-env",
-		TLS: datasource.TLS{CAFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem", ServerName: "vm.internal", InsecureSkipVerify: true},
+		Name: "metrics", Type: datasource.VictoriaMetrics, Config: httpclient.Config{Timeout: 5 * time.Second,
+			Headers:  []document.Header{{Name: "AccountID", Value: "1"}},
+			Username: "user", Password: "from-env",
+			TLS: httpclient.TLS{CAFile: "ca.pem", CertFile: "cert.pem", KeyFile: "key.pem", ServerName: "vm.internal", InsecureSkipVerify: true}},
 	}
 	if !reflect.DeepEqual(first, want) {
 		t.Errorf("got  %+v\nwant %+v", first, want)

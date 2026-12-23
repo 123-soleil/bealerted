@@ -21,8 +21,8 @@ Commands:
            'rules/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source.
   run --config <file> <rule file>...
-           Evaluate the alerting rules and log the changes of the alerts.
-           Notifications are not sent yet.
+           Evaluate the alerting rules, log the changes of the alerts and
+           send them to the Alertmanagers of the configuration.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -65,7 +65,7 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		resolve = c.Resolve
-		if _, err := fmt.Fprintf(stdout, "%s: valid, data sources: %d\n", configFile, len(c.Datasources)); err != nil {
+		if _, err := fmt.Fprintf(stdout, "%s: valid, data sources: %d, Alertmanagers: %d\n", configFile, len(c.Datasources), len(c.Alertmanagers)); err != nil {
 			return 1
 		}
 	}

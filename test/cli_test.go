@@ -108,7 +108,7 @@ func TestCLICheck(t *testing.T) {
 		if code := cli.Run(context.Background(), []string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
 			t.Errorf("MetricsQL for Prometheus: exit code = %d, want 1", code)
 		}
-		if want := config + ": valid, data sources: 1\n"; stdout.String() != want {
+		if want := config + ": valid, data sources: 1, Alertmanagers: 0\n"; stdout.String() != want {
 			t.Errorf("stdout = %q, want %q", stdout.String(), want)
 		}
 		if !strings.Contains(stderr.String(), "invalid expr") {

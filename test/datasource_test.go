@@ -19,6 +19,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
 )
 
 const emptyVector = `{"status":"success","data":{"resultType":"vector","result":[]}}`
@@ -31,7 +32,7 @@ func newClient(t *testing.T, kind datasource.Type, address string, edit func(*da
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := datasource.Config{Name: "test", Type: kind, URL: u, Timeout: 5 * time.Second}
+	config := datasource.Config{Name: "test", Type: kind, Config: httpclient.Config{URL: u, Timeout: 5 * time.Second}}
 	if edit != nil {
 		edit(&config)
 	}
@@ -332,21 +333,21 @@ func TestDatasourceTLS(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	query := func(settings datasource.TLS) error {
+	query := func(settings httpclient.TLS) error {
 		client := newClient(t, datasource.Prometheus, server.URL, func(c *datasource.Config) { c.TLS = settings })
 		_, err := client.Query(context.Background(), datasource.Query{Expr: "up"})
 		return err
 	}
-	if err := query(datasource.TLS{}); err == nil {
+	if err := query(httpclient.TLS{}); err == nil {
 		t.Error("an unknown certificate was accepted")
 	}
-	if err := query(datasource.TLS{CAFile: ca}); err != nil {
+	if err := query(httpclient.TLS{CAFile: ca}); err != nil {
 		t.Errorf("with the CA: %v", err)
 	}
-	if err := query(datasource.TLS{CAFile: ca, ServerName: "other.test"}); err == nil {
+	if err := query(httpclient.TLS{CAFile: ca, ServerName: "other.test"}); err == nil {
 		t.Error("a certificate for another name was accepted")
 	}
-	if err := query(datasource.TLS{InsecureSkipVerify: true}); err != nil {
+	if err := query(httpclient.TLS{InsecureSkipVerify: true}); err != nil {
 		t.Errorf("without verification: %v", err)
 	}
 
@@ -354,12 +355,12 @@ func TestDatasourceTLS(t *testing.T) {
 	if err := os.WriteFile(empty, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for name, settings := range map[string]datasource.TLS{
+	for name, settings := range map[string]httpclient.TLS{
 		"missing CA":     {CAFile: ca + "x"},
 		"CA without PEM": {CAFile: empty},
 		"missing key":    {CertFile: ca, KeyFile: ca + "x"},
 	} {
-		if _, err := datasource.New(datasource.Config{Name: "a", TLS: settings}); err == nil || !strings.Contains(err.Error(), `data source "a"`) {
+		if _, err := datasource.New(datasource.Config{Name: "a", Config: httpclient.Config{TLS: settings}}); err == nil || !strings.Contains(err.Error(), `data source "a"`) {
 			t.Errorf("%s: error = %v", name, err)
 		}
 	}

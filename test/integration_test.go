@@ -2,6 +2,8 @@ package test
 
 import (
 	"context"
+	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
@@ -10,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/notify"
 )
 
 // These tests run against real servers. Each one is skipped unless its variable
@@ -104,5 +107,40 @@ func TestIntegrationVictoriaLogs(t *testing.T) {
 	got = eventually(t, client, datasource.Query{Expr: "_time:1h error | stats count() n", Time: now, Interval: time.Minute})
 	if len(got) != 1 || got[0].Value != 3 {
 		t.Errorf("got %+v, want 3 logs", got)
+	}
+}
+
+func TestIntegrationAlertmanager(t *testing.T) {
+	address := serverURL(t, "BEALERTED_TEST_ALERTMANAGER_URL")
+	m := newNotifier(t, slog.New(slog.DiscardHandler), nil, address)
+	now := time.Now()
+	send := func(ends time.Time) {
+		m.Send(notify.Alert{
+			Labels: labels{"alertname": "Integration", "utf8 é": "x"}, Annotations: labels{"summary": "s"},
+			StartsAt: now.Add(-time.Minute), EndsAt: ends, ExpiresAt: now.Add(time.Hour),
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // The pending alerts are still sent.
+		m.Run(ctx)
+	}
+	active := func() string {
+		response, err := http.Get(address + "/api/v2/alerts?filter=alertname%3D%22Integration%22") //nolint:gosec // Test server.
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	send(now.Add(time.Minute))
+	if got := active(); !strings.Contains(got, `"summary":"s"`) || !strings.Contains(got, `"region":"eu"`) {
+		t.Errorf("alerts = %s, want the one sent", got)
+	}
+	send(now)
+	if got := strings.TrimSpace(active()); got != "[]" {
+		t.Errorf("alerts = %s, want none once resolved", got)
 	}
 }

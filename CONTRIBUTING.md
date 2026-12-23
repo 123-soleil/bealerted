@@ -48,6 +48,7 @@ Each one is skipped unless its variable is set:
 BEALERTED_TEST_VICTORIAMETRICS_URL=http://localhost:8428 \
 BEALERTED_TEST_VICTORIALOGS_URL=http://localhost:9428 \
 BEALERTED_TEST_PROMETHEUS_URL=http://localhost:9090 \
+BEALERTED_TEST_ALERTMANAGER_URL=http://localhost:9093 \
 go test ./test -run Integration -v
 ```
 
