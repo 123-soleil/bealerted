@@ -13,6 +13,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/query"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // resolveByType is used when no data source is configured.
@@ -97,7 +98,6 @@ func (p *parser) parseGroup(n *yaml.Node) Group {
 		g.EvalDelay = (*time.Duration)(queryOffset)
 	}
 
-	g.Labels = p.names(labels, "label")
 	g.Headers = p.Headers(headers, "headers")
 	g.NotifierHeaders = p.Headers(notifierHeaders, "notifier_headers")
 
@@ -111,6 +111,12 @@ func (p *parser) parseGroup(n *yaml.Node) Group {
 		seen[id] = true
 		g.Rules = append(g.Rules, rule)
 	}
+	// As in Prometheus and vmalert, only alerting rules have templates.
+	var check func(string) error
+	if slices.ContainsFunc(g.Rules, func(r Rule) bool { return r.Alert != "" }) {
+		check = checkLabel
+	}
+	g.Labels = p.Names(labels, "label", check)
 	return g
 }
 
@@ -178,8 +184,12 @@ func (p *parser) parseRule(n *yaml.Node, language query.Language) Rule {
 		}
 	}
 
-	r.Labels = p.names(labels, "label")
-	r.Annotations = p.names(annotations, "annotation")
+	if r.Alert != "" {
+		r.Labels = p.Names(labels, "label", checkLabel)
+	} else {
+		r.Labels = p.Names(labels, "label", nil)
+	}
+	r.Annotations = p.Names(annotations, "annotation", checkAnnotation)
 	if !document.IsNull(metadata) {
 		if r.Alert != "" {
 			p.Errorf(metadata, "metadata is not allowed in an alerting rule")
@@ -196,23 +206,14 @@ func (p *parser) parseRule(n *yaml.Node, language query.Language) Rule {
 	return r
 }
 
-// names decodes labels or annotations and checks their names. Like Prometheus
-// 3, it accepts any UTF-8 name.
-func (p *parser) names(n *yaml.Node, what string) map[string]string {
-	if document.IsNull(n) {
-		return nil
-	}
-	var values map[string]string
-	if err := n.Decode(&values); err != nil {
-		p.FieldError(n, what+"s", err)
-		return nil
-	}
-	for _, name := range slices.Sorted(maps.Keys(values)) {
-		if name == "" || !utf8.ValidString(name) || what == "label" && name == "__name__" {
-			p.Errorf(n, "invalid %s name %q", what, name)
-		}
-	}
-	return values
+func checkLabel(text string) error {
+	_, err := template.ParseLabel(text)
+	return err
+}
+
+func checkAnnotation(text string) error {
+	_, err := template.ParseAnnotation(text)
+	return err
 }
 
 // identity returns what makes a rule unique in its group.

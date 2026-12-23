@@ -22,7 +22,7 @@ additional features.
 | Check rule files written for Prometheus or vmalert | Available |
 | Query VictoriaMetrics, VictoriaLogs and Prometheus | Available |
 | Evaluate alerting rules | Available |
-| Templates in labels and annotations | Planned |
+| Templates in labels and annotations | Available |
 | Send alerts to an existing Alertmanager | Planned |
 | Recording rules, and alert state kept across restarts | Planned |
 | Routing, grouping, silences, inhibition and notifications | Planned |
@@ -37,7 +37,7 @@ feature is held back for one.
 
 ## Quick start
 
-There is no release yet. Building from source requires Go 1.26.10 or later,
+There is no release yet. Building from source requires Go 1.26.12 or later,
 `make` and `git`:
 
 ```sh
@@ -67,6 +67,8 @@ groups:
         for: 5m
         labels:
           severity: page
+        annotations:
+          summary: "{{ $labels.host }} answers in {{ $value | humanizeDuration }}"
 ```
 
 Check both files, then evaluate the rules:
@@ -85,7 +87,7 @@ or resolved, until you stop it with Ctrl+C.
 - An unavailable data source never resolves an alert: when a query fails, alerts
   stay as they are.
 - Recording rules are checked, but `run` ignores them for now, with a warning.
-  Templates are neither checked nor replaced yet.
+- Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
   part of them would be ignored.
@@ -97,6 +99,8 @@ or resolved, until you stop it with Ctrl+C.
   sources, authentication, TLS and secrets
 - [Rules](https://bealerted.github.io/docs/rules.html): settings of the groups and
   rules, rules on logs
+- [Templates](https://bealerted.github.io/docs/templates.html): variables and
+  functions in labels and annotations
 - [Evaluation](https://bealerted.github.io/docs/evaluation.html): states and labels
   of an alert, failures, time of the queries
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and

@@ -18,7 +18,7 @@ first, then open a new one in English.
 
 ## Development
 
-You need Go 1.26 or later, `make`, and a C compiler for the race detector.
+You need Go 1.26.12 or later, `make`, and a C compiler for the race detector.
 
 | Path                  | Content                               |
 | --------------------- | ------------------------------------- |

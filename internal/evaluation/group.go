@@ -3,6 +3,7 @@ package evaluation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // maxStartDelay limits how long a group with a long interval waits before its
@@ -24,6 +26,8 @@ type Defaults struct {
 	Delay time.Duration
 	// Align rounds the query time down to a multiple of the interval.
 	Align bool
+	// External describes this instance to the templates.
+	External template.External
 }
 
 // Group evaluates the alerting rules of a group.
@@ -39,7 +43,8 @@ type Group struct {
 }
 
 // NewGroup returns a group that is not started. Its recording rules are ignored.
-func NewGroup(file string, config rules.Group, defaults Defaults, querier Querier, log *slog.Logger) *Group {
+// It fails if a template is invalid.
+func NewGroup(file string, config rules.Group, defaults Defaults, querier Querier, log *slog.Logger) (*Group, error) {
 	g := &Group{
 		file:     file,
 		config:   config,
@@ -64,10 +69,14 @@ func NewGroup(file string, config rules.Group, defaults Defaults, querier Querie
 	}
 	for _, rule := range config.Rules {
 		if rule.Alert != "" {
-			g.rules = append(g.rules, NewAlertingRule(&config, rule))
+			alerting, err := NewAlertingRule(&config, rule, defaults.External)
+			if err != nil {
+				return nil, fmt.Errorf("%s: group %q: %w", file, config.Name, err)
+			}
+			g.rules = append(g.rules, alerting)
 		}
 	}
-	return g
+	return g, nil
 }
 
 // Rules returns the alerting rules of the group.
@@ -146,18 +155,24 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 	if g.align {
 		queryTime = queryTime.Truncate(g.interval)
 	}
-	start := time.Now()
-	result, err := g.querier.Query(ctx, datasource.Query{
-		Expr:     rule.rule.Expr,
-		Time:     queryTime,
-		Interval: g.interval,
-		Headers:  g.config.Headers,
-		Params:   url.Values(g.config.Params),
-	})
-	if err != nil {
+	query := func(ctx context.Context, expr string) (datasource.Result, error) {
+		return g.querier.Query(ctx, datasource.Query{
+			Expr:     expr,
+			Time:     queryTime,
+			Interval: g.interval,
+			Headers:  g.config.Headers,
+			Params:   url.Values(g.config.Params),
+		})
+	}
+	failed := func(err error) {
 		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
 			log.Error("evaluation failed, alerts are unchanged", "error", err)
 		}
+	}
+	start := time.Now()
+	result, err := query(ctx, rule.rule.Expr)
+	if err != nil {
+		failed(err)
 		return
 	}
 	for _, warning := range result.Warnings {
@@ -166,10 +181,17 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 	if result.Partial {
 		log.Warn("partial result, alerts that are missing from it are unchanged")
 	}
-	changes, err := rule.Eval(at, result)
+	// Many alerts with slow queries must not block the group forever.
+	templateCtx, cancel := context.WithTimeout(ctx, g.interval)
+	defer cancel()
+	outcome, err := rule.Eval(templateCtx, at, result, templateQuery(query))
 	if err != nil {
-		log.Error("evaluation failed, alerts are unchanged", "error", err)
+		failed(err)
 		return
+	}
+	if count := len(outcome.TemplateErrors); count > 0 {
+		// The same error is likely to happen for every alert.
+		log.Error("template failed, its error replaces the text", "count", count, "first_error", outcome.TemplateErrors[0])
 	}
 	debug := g.config.Debug
 	if rule.rule.Debug != nil {
@@ -178,11 +200,33 @@ func (g *Group) evalRule(ctx context.Context, rule *AlertingRule, at time.Time) 
 	if debug {
 		log.Info("rule evaluated", "series", len(result.Samples), "query_time", queryTime, "duration", time.Since(start))
 	}
-	for _, change := range changes {
+	for _, change := range outcome.Changes {
 		message := "alert " + string(change.To)
 		if change.To == "" {
 			message = "pending alert ended before firing"
 		}
-		log.Info(message, "labels", change.Alert.Labels, "value", change.Alert.Value, "active_at", change.Alert.ActiveAt)
+		log.Info(message, "labels", change.Alert.Labels, "annotations", change.Alert.Annotations, "value", change.Alert.Value, "active_at", change.Alert.ActiveAt)
+	}
+}
+
+// templateQuery returns the query function of the templates of a rule for one
+// evaluation. Alerts often need the same query: it is only sent once.
+func templateQuery(query func(ctx context.Context, expr string) (datasource.Result, error)) template.QueryFunc {
+	type answer struct {
+		samples []datasource.Sample
+		err     error
+	}
+	answers := map[string]answer{}
+	return func(ctx context.Context, expr string) ([]datasource.Sample, error) {
+		a, ok := answers[expr]
+		if !ok {
+			result, err := query(ctx, expr)
+			if err == nil && result.Partial {
+				err = errors.New("the result is partial")
+			}
+			a = answer{result.Samples, err}
+			answers[expr] = a
+		}
+		return a.samples, a.err
 	}
 }
