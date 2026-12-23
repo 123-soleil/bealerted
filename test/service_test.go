@@ -308,7 +308,7 @@ func TestServiceRuleFilters(t *testing.T) {
 func TestServiceMetrics(t *testing.T) {
 	m := newMetrics(t, map[string][]string{"up": {"a", "b"}, "slow": {"c"}})
 	am, storage := newAlertmanager(t, 500), newStorage(t, 400)
-	r := startService(t, source(m.URL)+"alertmanagers: [{name: am, url: '"+am.URL+"'}]\nremote_write: [{name: w, url: '"+storage.URL+"/w'}]\n", map[string]string{
+	r := startService(t, strings.Replace(source(m.URL), "resend_delay: 1s", "resend_delay: 1h", 1)+"alertmanagers: [{name: am, url: '"+am.URL+"'}]\nremote_write: [{name: w, url: '"+storage.URL+"/w'}]\n", map[string]string{
 		"r.yml": ruleGroup("g", "alert: A, expr: up", "alert: A, expr: slow, for: 1h", "record: r, expr: error"),
 	})
 	id := `file="` + filepath.Join(r.dir, "r.yml") + `",group="g"`
