@@ -3,15 +3,15 @@ module github.com/bealerted/bealerted
 go 1.26.10
 
 require (
-	github.com/VictoriaMetrics/VictoriaLogs v1.51.1-0.20260624061259-dc94972a8708
+	github.com/VictoriaMetrics/VictoriaLogs v1.121.1-0.20260616132739-c901a1e31cb3
 	github.com/VictoriaMetrics/metricsql v0.87.6
 	github.com/prometheus/prometheus v0.317.0
 	go.yaml.in/yaml/v3 v3.0.6
 )
 
 require (
-	github.com/VictoriaMetrics/VictoriaMetrics v1.145.1-0.20260616130439-5b31a047a5bf // indirect
-	github.com/VictoriaMetrics/metrics v1.43.2 // indirect
+	github.com/VictoriaMetrics/VictoriaMetrics v1.146.0 // indirect
+	github.com/VictoriaMetrics/metrics v1.44.0 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dennwc/varint v1.0.0 // indirect
