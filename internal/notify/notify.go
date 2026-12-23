@@ -60,7 +60,7 @@ func New(configs []Config, externalLabels map[string]string, source string, log 
 		if err != nil {
 			return nil, fmt.Errorf("Alertmanager %q: %w", config.Name, err) //nolint:staticcheck // It is a name.
 		}
-		s := &sender{client: client, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
+		s := &sender{name: config.Name, client: client, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
 		s.loop = delivery.New("alerts", s.log, s.sendBatch)
 		m.senders = append(m.senders, s)
 	}
@@ -96,14 +96,44 @@ func (m *Manager) Send(alerts ...Alert) {
 	}
 }
 
-// Run sends the alerts until the context is done, then tries once to send those
-// that remain.
+// Run sends the alerts until the context is done. Those that remain wait for Flush
+// or Adopt.
 func (m *Manager) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range m.senders {
 		wg.Go(func() { s.loop.Run(ctx) })
 	}
 	wg.Wait()
+}
+
+// Flush tries once to send what remains, after the end of Run.
+func (m *Manager) Flush() {
+	var wg sync.WaitGroup
+	for _, s := range m.senders {
+		wg.Go(s.loop.Flush)
+	}
+	wg.Wait()
+}
+
+// Adopt takes what the servers with the same names did not receive from a previous
+// one, which must be stopped. It must be called before Run.
+func (m *Manager) Adopt(old *Manager) {
+	for _, s := range m.senders {
+		for _, previous := range old.senders {
+			if s.name == previous.name {
+				s.adopt(previous)
+			}
+		}
+	}
+}
+
+// Status returns the state of the deliveries to each server.
+func (m *Manager) Status() []delivery.Status {
+	list := make([]delivery.Status, len(m.senders))
+	for i, s := range m.senders {
+		list[i] = s.status()
+	}
+	return list
 }
 
 type payload struct {
@@ -126,6 +156,7 @@ type item struct {
 // until it is sent: a server that is down does not lose alerts, and receives each
 // one only once when it is back.
 type sender struct {
+	name   string
 	client *httpclient.Client
 	log    *slog.Logger
 	loop   *delivery.Loop
@@ -139,6 +170,21 @@ func (s *sender) add(items map[string]*item) {
 	maps.Copy(s.pending, items)
 	s.mu.Unlock()
 	s.loop.Wake()
+}
+
+func (s *sender) adopt(old *sender) {
+	s.loop.Counters.Adopt(&old.loop.Counters)
+	old.mu.Lock()
+	pending := old.pending
+	old.pending = map[string]*item{}
+	old.mu.Unlock()
+	s.add(pending)
+}
+
+func (s *sender) status() delivery.Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loop.Counters.Status(s.name, len(s.pending))
 }
 
 // sendBatch sends a part of the pending alerts. It returns false if there is
@@ -171,6 +217,9 @@ func (s *sender) sendBatch(ctx context.Context) (bool, error) {
 		// The same request would fail again. Alertmanager keeps the valid alerts of
 		// a request that has invalid ones.
 		s.log.Error("alerts refused", "count", len(batch), "error", response.Error())
+		s.loop.Counters.Refused.Add(uint64(len(batch)))
+	} else {
+		s.loop.Counters.Sent.Add(uint64(len(batch)))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,6 +241,7 @@ func (s *sender) next(now time.Time) map[string]*item {
 	for key, i := range s.pending {
 		if i.expiresAt.Before(now) {
 			delete(s.pending, key)
+			s.loop.Counters.Dropped.Add(1)
 			continue
 		}
 		if len(batch) == 0 {

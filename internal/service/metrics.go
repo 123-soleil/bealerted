@@ -1,0 +1,159 @@
+package service
+
+import (
+	"net/http"
+	"runtime"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/evaluation"
+)
+
+func (s *Service) metrics() http.Handler {
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+		collector{s},
+	)
+	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+}
+
+func desc(name, help string, labels ...string) *prometheus.Desc {
+	return prometheus.NewDesc("bealerted_"+name, help, labels, nil)
+}
+
+var (
+	buildInfo     = desc("build_info", "Version of bealerted.", "version", "goversion")
+	reloadSuccess = desc("config_last_reload_successful", "Whether the last load of the configuration succeeded.")
+	reloadTime    = desc("config_last_reload_success_timestamp_seconds", "When the current configuration was loaded.")
+
+	groupInterval    = desc("group_interval_seconds", "Interval of the group.", "file", "group")
+	groupEvaluations = desc("group_evaluations_total", "Evaluations of the group.", "file", "group")
+	groupMissed      = desc("group_evaluations_missed_total", "Evaluations skipped because the group takes longer than its interval.", "file", "group")
+	groupDuration    = desc("group_last_duration_seconds", "Duration of the last evaluation of the group.", "file", "group")
+	groupLast        = desc("group_last_evaluation_timestamp_seconds", "Start of the last evaluation of the group. Zero before the first one.", "file", "group")
+
+	ruleEvaluations = desc("rule_evaluations_total", "Evaluations of the rule, failures included.", "file", "group", "rule")
+	ruleFailures    = desc("rule_evaluation_failures_total", "Evaluations of the rule that failed.", "file", "group", "rule")
+	ruleSamples     = desc("rule_last_evaluation_samples", "Series given by the last evaluation of the rule.", "file", "group", "rule")
+	ruleAlerts      = desc("alerts", "Current alerts of the rule.", "file", "group", "rule", "state")
+
+	alertDelivery  = newDeliveryDescs("notifications", "alerts", "alertmanager")
+	sampleDelivery = newDeliveryDescs("remote_write", "samples", "remote_write")
+)
+
+type deliveryDescs struct{ sent, refused, dropped, failures, pending *prometheus.Desc }
+
+func newDeliveryDescs(prefix, what, label string) deliveryDescs {
+	return deliveryDescs{
+		sent:     desc(prefix+"_sent_total", "Number of "+what+" accepted by the server.", label),
+		refused:  desc(prefix+"_refused_total", "Number of "+what+" refused by the server.", label),
+		dropped:  desc(prefix+"_dropped_total", "Number of "+what+" lost because they waited too long.", label),
+		failures: desc(prefix+"_failed_requests_total", "Requests that failed and are tried again.", label),
+		pending:  desc(prefix+"_pending", "Number of "+what+" that wait to be sent.", label),
+	}
+}
+
+type collector struct{ service *Service }
+
+// Describe implements prometheus.Collector.
+func (c collector) Describe(ch chan<- *prometheus.Desc) {
+	for _, d := range []*prometheus.Desc{
+		buildInfo, reloadSuccess, reloadTime,
+		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
+		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
+	} {
+		ch <- d
+	}
+	for _, d := range []deliveryDescs{alertDelivery, sampleDelivery} {
+		for _, one := range []*prometheus.Desc{d.sent, d.refused, d.dropped, d.failures, d.pending} {
+			ch <- one
+		}
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (c collector) Collect(ch chan<- prometheus.Metric) {
+	send := func(d *prometheus.Desc, kind prometheus.ValueType, value float64, labels ...string) {
+		ch <- prometheus.MustNewConstMetric(d, kind, value, labels...)
+	}
+	const gauge, counter = prometheus.GaugeValue, prometheus.CounterValue
+
+	send(buildInfo, gauge, 1, c.service.version, runtime.Version())
+	c.service.mu.Lock()
+	failed, at := c.service.reloadFailed, c.service.reloadedAt
+	c.service.mu.Unlock()
+	success := 1.0
+	if failed {
+		success = 0
+	}
+	send(reloadSuccess, gauge, success)
+	send(reloadTime, gauge, float64(at.Unix()))
+
+	status := c.service.engine.Status()
+	for _, group := range status.Groups {
+		id := []string{group.File, group.Config.Name}
+		send(groupInterval, gauge, group.Interval.Seconds(), id...)
+		send(groupEvaluations, counter, float64(group.Evaluations), id...)
+		send(groupMissed, counter, float64(group.Missed), id...)
+		send(groupDuration, gauge, group.Duration.Seconds(), id...)
+		last := 0.0
+		if !group.LastEvaluation.IsZero() {
+			last = float64(group.LastEvaluation.UnixMilli()) / 1000
+		}
+		send(groupLast, gauge, last, id...)
+		for name, total := range sumByName(group.Rules) {
+			id := append(id[:2:2], name)
+			send(ruleEvaluations, counter, total.evaluations, id...)
+			send(ruleFailures, counter, total.failures, id...)
+			send(ruleSamples, gauge, total.samples, id...)
+			if total.alerting {
+				send(ruleAlerts, gauge, total.pending, append(id[:3:3], "pending")...)
+				send(ruleAlerts, gauge, total.firing, append(id[:3:3], "firing")...)
+			}
+		}
+	}
+	deliveries := func(d deliveryDescs, servers []delivery.Status) {
+		for _, s := range servers {
+			send(d.sent, counter, float64(s.Sent), s.Name)
+			send(d.refused, counter, float64(s.Refused), s.Name)
+			send(d.dropped, counter, float64(s.Dropped), s.Name)
+			send(d.failures, counter, float64(s.Failures), s.Name)
+			send(d.pending, gauge, float64(s.Pending), s.Name)
+		}
+	}
+	deliveries(alertDelivery, status.Alertmanagers)
+	deliveries(sampleDelivery, status.RemoteWrite)
+}
+
+type ruleTotal struct {
+	alerting                                        bool
+	evaluations, failures, samples, pending, firing float64
+}
+
+// sumByName adds up the rules of a group that have the same name, such as an alert
+// with several thresholds: a metric must be unique.
+func sumByName(list []evaluation.RuleStatus) map[string]ruleTotal {
+	totals := map[string]ruleTotal{}
+	for _, rule := range list {
+		name := rule.Config.Name()
+		t := totals[name]
+		t.alerting = t.alerting || rule.Config.Alert != ""
+		t.evaluations += float64(rule.Evaluations)
+		t.failures += float64(rule.Failures)
+		t.samples += float64(rule.Samples)
+		for _, alert := range rule.Alerts {
+			if alert.State == evaluation.Firing {
+				t.firing++
+			} else {
+				t.pending++
+			}
+		}
+		totals[name] = t
+	}
+	return totals
+}

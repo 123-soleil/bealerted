@@ -68,9 +68,15 @@ type Group struct {
 	writer   Writer
 	restorer Querier
 	// entries has the rules in the order of the file, rules the alerting ones.
-	entries []entry
+	entries []*entry
 	rules   []*AlertingRule
 	sending sync.Mutex
+	// at is the time of the next evaluation, or of the current one. Only Run uses
+	// it.
+	at time.Time
+
+	mu     sync.Mutex
+	status counters
 }
 
 // entry is a rule: either alerting or recording is set.
@@ -78,6 +84,22 @@ type entry struct {
 	config    rules.Rule
 	alerting  *AlertingRule
 	recording *RecordingRule
+
+	mu     sync.Mutex
+	status counters
+}
+
+// counters describe the evaluations of a group or a rule.
+type counters struct {
+	Evaluations uint64
+	// Missed is only used for groups, the next fields for rules.
+	Missed    uint64
+	Failures  uint64
+	Samples   int
+	LastError string
+	// LastEvaluation is zero before the first one.
+	LastEvaluation time.Time
+	Duration       time.Duration
 }
 
 // NewGroup returns a group that is not started.
@@ -112,7 +134,7 @@ func NewGroup(file string, config rules.Group, options Options, querier Querier,
 	for _, rule := range config.Rules {
 		if rule.Record != "" {
 			if g.writer != nil {
-				g.entries = append(g.entries, entry{config: rule, recording: NewRecordingRule(&config, rule)})
+				g.entries = append(g.entries, &entry{config: rule, recording: NewRecordingRule(&config, rule)})
 			}
 			continue
 		}
@@ -124,7 +146,7 @@ func NewGroup(file string, config rules.Group, options Options, querier Querier,
 			alerting.EnableRestore()
 		}
 		g.rules = append(g.rules, alerting)
-		g.entries = append(g.entries, entry{config: rule, alerting: alerting})
+		g.entries = append(g.entries, &entry{config: rule, alerting: alerting})
 	}
 	return g, nil
 }
@@ -139,29 +161,38 @@ func (g *Group) Run(ctx context.Context) {
 	if g.notifier != nil {
 		wg.Go(func() { g.resendAlerts(ctx) })
 	}
-	at := g.next(time.Now())
-	g.log.Debug("group started", "interval", g.interval, "first_evaluation", at)
+	if g.at.IsZero() {
+		g.at = g.next(time.Now())
+	}
+	g.log.Debug("group started", "interval", g.interval, "first_evaluation", g.at)
 	for {
-		timer := time.NewTimer(time.Until(at))
+		timer := time.NewTimer(time.Until(g.at))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		g.Eval(ctx, at)
+		g.Eval(ctx, g.at)
+		if ctx.Err() != nil {
+			// It may be incomplete: after a reload, it starts again.
+			return
+		}
 
 		now := time.Now()
-		next := at.Add(g.interval)
+		next := g.at.Add(g.interval)
 		if missed := now.Sub(next) / g.interval; missed > 0 {
 			// Only the most recent evaluation is useful.
 			g.log.Warn("evaluations missed, the group takes longer than its interval", "missed", int64(missed), "interval", g.interval)
 			next = next.Add(missed * g.interval)
+			g.mu.Lock()
+			g.status.Missed += uint64(missed) //nolint:gosec // It is positive.
+			g.mu.Unlock()
 		} else if next.Sub(now) > g.interval {
 			// The clock of the system went back.
 			next = g.next(now)
 		}
-		at = next
+		g.at = next
 	}
 }
 
@@ -192,6 +223,7 @@ func (g *Group) next(t time.Time) time.Time {
 
 // Eval evaluates the rules once.
 func (g *Group) Eval(ctx context.Context, at time.Time) {
+	start := time.Now()
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(g.config.Concurrency, 1))
 	for _, rule := range g.entries {
@@ -202,6 +234,10 @@ func (g *Group) Eval(ctx context.Context, at time.Time) {
 		})
 	}
 	wg.Wait()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.status.Evaluations++
+	g.status.LastEvaluation, g.status.Duration = start, time.Since(start)
 }
 
 // resendAlerts sends again the alerts that do not change. It does not depend on
@@ -237,7 +273,7 @@ func (g *Group) send(rule *AlertingRule) {
 	g.notifier.Send(alerts...)
 }
 
-func (g *Group) evalRule(ctx context.Context, rule entry, at time.Time) {
+func (g *Group) evalRule(ctx context.Context, rule *entry, at time.Time) {
 	log := g.log.With("rule", rule.config.Name())
 	queryTime := at.Add(-g.delay)
 	if g.align {
@@ -271,10 +307,12 @@ func (g *Group) evalRule(ctx context.Context, rule entry, at time.Time) {
 		// Even after a failure, as the alerts are still active.
 		g.writer.Write(rule.alerting.Series(queryTime)...)
 	}
+	if err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return
+	}
+	rule.done(start, len(result.Samples), err)
 	if err != nil {
-		if ctx.Err() == nil || !errors.Is(err, context.Canceled) {
-			log.Error("evaluation failed, nothing is changed", "error", err)
-		}
+		log.Error("evaluation failed, nothing is changed", "error", err)
 		return
 	}
 	debug := g.config.Debug
@@ -283,6 +321,18 @@ func (g *Group) evalRule(ctx context.Context, rule entry, at time.Time) {
 	}
 	if debug {
 		log.Info("rule evaluated", "series", len(result.Samples), "query_time", queryTime, "duration", time.Since(start))
+	}
+}
+
+func (e *entry) done(start time.Time, samples int, err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.status.Evaluations++
+	e.status.LastEvaluation, e.status.Duration = start, time.Since(start)
+	e.status.Samples, e.status.LastError = samples, ""
+	if err != nil {
+		e.status.Failures++
+		e.status.LastError = err.Error()
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 )
 
@@ -26,7 +27,43 @@ type Loop struct {
 	// an error if the same items must be sent again.
 	Send func(ctx context.Context) (bool, error)
 
+	// Counters are updated by the loop and by the sender.
+	Counters Counters
+
 	wake chan struct{}
+}
+
+// Counters count items since the start of the program, except failures.
+type Counters struct {
+	Sent    atomic.Uint64
+	Refused atomic.Uint64
+	Dropped atomic.Uint64
+	// Failures counts the requests that failed and are tried again.
+	Failures atomic.Uint64
+}
+
+// Adopt adds the values of the counters of a previous loop.
+func (c *Counters) Adopt(old *Counters) {
+	c.Sent.Add(old.Sent.Load())
+	c.Refused.Add(old.Refused.Load())
+	c.Dropped.Add(old.Dropped.Load())
+	c.Failures.Add(old.Failures.Load())
+}
+
+// Status describes the deliveries to a server.
+type Status struct {
+	Name                             string
+	Sent, Refused, Dropped, Failures uint64
+	// Pending is the number of items that wait.
+	Pending int
+}
+
+// Status returns the values of the counters.
+func (c *Counters) Status(name string, pending int) Status {
+	return Status{
+		Name: name, Pending: pending,
+		Sent: c.Sent.Load(), Refused: c.Refused.Load(), Dropped: c.Dropped.Load(), Failures: c.Failures.Load(),
+	}
 }
 
 // New returns a loop that is not started.
@@ -42,8 +79,8 @@ func (l *Loop) Wake() {
 	}
 }
 
-// Run sends the items until the context is done, then tries once to send those
-// that remain.
+// Run sends the items until the context is done. Those that remain stay in the
+// queue.
 func (l *Loop) Run(ctx context.Context) {
 	wait := firstRetry
 	failing := false
@@ -56,11 +93,11 @@ func (l *Loop) Run(ctx context.Context) {
 			}
 			failing, wait = false, firstRetry
 		case ctx.Err() != nil:
-			l.flush()
 			return
 		case err != nil:
 			l.Log.Error(l.What+" not sent, they will be sent again", "error", err, "retry_in", wait)
 			failing = true
+			l.Counters.Failures.Add(1)
 			timer := time.NewTimer(wait)
 			select {
 			case <-timer.C:
@@ -77,8 +114,9 @@ func (l *Loop) Run(ctx context.Context) {
 	}
 }
 
-// flush sends the remaining items before the program stops.
-func (l *Loop) flush() {
+// Flush tries once to send the items that remain, for a limited time. The loop
+// must be stopped.
+func (l *Loop) Flush() {
 	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 	defer cancel()
 	for {

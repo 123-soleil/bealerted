@@ -66,7 +66,7 @@ func New(configs []Config, externalLabels map[string]string, log *slog.Logger) (
 		if err != nil {
 			return nil, fmt.Errorf("remote write %q: %w", config.Name, err)
 		}
-		s := &sender{client: client, log: log.With("remote_write", config.Name)}
+		s := &sender{name: config.Name, client: client, log: log.With("remote_write", config.Name)}
 		s.loop = delivery.New("samples", s.log, s.send)
 		w.senders = append(w.senders, s)
 	}
@@ -92,8 +92,8 @@ func (w *Writer) Write(series ...Series) {
 	}
 }
 
-// Run sends the series until the context is done, then tries once to send those
-// that remain.
+// Run sends the series until the context is done. Those that remain wait for Flush
+// or Adopt.
 func (w *Writer) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, s := range w.senders {
@@ -102,15 +102,46 @@ func (w *Writer) Run(ctx context.Context) {
 	wg.Wait()
 }
 
+// Flush tries once to send what remains, after the end of Run.
+func (w *Writer) Flush() {
+	var wg sync.WaitGroup
+	for _, s := range w.senders {
+		wg.Go(s.loop.Flush)
+	}
+	wg.Wait()
+}
+
+// Adopt takes what the servers with the same names did not receive from a previous
+// one, which must be stopped. It must be called before Run.
+func (w *Writer) Adopt(old *Writer) {
+	for _, s := range w.senders {
+		for _, previous := range old.senders {
+			if s.name == previous.name {
+				s.adopt(previous)
+			}
+		}
+	}
+}
+
+// Status returns the state of the deliveries to each server.
+func (w *Writer) Status() []delivery.Status {
+	list := make([]delivery.Status, len(w.senders))
+	for i, s := range w.senders {
+		list[i] = s.status()
+	}
+	return list
+}
+
 type sender struct {
+	name   string
 	client *httpclient.Client
 	log    *slog.Logger
 	loop   *delivery.Loop
-	// batch is being sent. Only the loop uses it.
-	batch [][]byte
 
 	mu    sync.Mutex
 	queue [][]byte
+	// batch is being sent. Only the loop changes it.
+	batch [][]byte
 }
 
 func (s *sender) add(series [][]byte) {
@@ -123,8 +154,24 @@ func (s *sender) add(series [][]byte) {
 	s.mu.Unlock()
 	if dropped > 0 {
 		s.log.Error("too many samples wait, the oldest are lost", "count", dropped)
+		s.loop.Counters.Dropped.Add(uint64(dropped))
 	}
 	s.loop.Wake()
+}
+
+func (s *sender) adopt(old *sender) {
+	s.loop.Counters.Adopt(&old.loop.Counters)
+	old.mu.Lock()
+	queue := slices.Concat(old.batch, old.queue)
+	old.batch, old.queue = nil, nil
+	old.mu.Unlock()
+	s.add(queue)
+}
+
+func (s *sender) status() delivery.Status {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loop.Counters.Status(s.name, len(s.batch)+len(s.queue))
 }
 
 func (s *sender) send(ctx context.Context) (bool, error) {
@@ -161,8 +208,13 @@ func (s *sender) send(ctx context.Context) (bool, error) {
 		}
 		// The same request would fail again.
 		s.log.Error("samples refused", "count", len(s.batch), "error", response.Error())
+		s.loop.Counters.Refused.Add(uint64(len(s.batch)))
+	} else {
+		s.loop.Counters.Sent.Add(uint64(len(s.batch)))
 	}
+	s.mu.Lock()
 	s.batch = nil
+	s.mu.Unlock()
 	return true, nil
 }
 

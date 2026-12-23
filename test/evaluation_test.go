@@ -488,7 +488,7 @@ func TestCLIRun(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	var stderr bytes.Buffer
-	if code := runCLI(ctx, &stderr, "run", "--config", conf, file); code != 0 {
+	if code := runCLI(ctx, &stderr, "run", "--listen", "", "--config", conf, file); code != 0 {
 		t.Errorf("exit code = %d, want 0", code)
 	}
 	for _, want := range []string{"started", `msg="alert firing"`, "host:a", "stopped"} {
@@ -501,10 +501,10 @@ func TestCLIRun(t *testing.T) {
 		args []string
 	}{
 		"no configuration": {2, []string{"run", file}},
-		"no rule":          {2, []string{"run", "--config", conf}},
-		"invalid config":   {1, []string{"run", "--config", bad, file}},
-		"invalid rules":    {1, []string{"run", "--config", conf, bad}},
-		"no alert":         {1, []string{"run", "--config", conf, record}},
+		"no rule":          {2, []string{"run", "--listen", "", "--config", conf}},
+		"invalid config":   {1, []string{"run", "--listen", "", "--config", bad, file}},
+		"invalid rules":    {1, []string{"run", "--listen", "", "--config", conf, bad}},
+		"no alert":         {1, []string{"run", "--listen", "", "--config", conf, record}},
 	} {
 		if code := runCLI(context.Background(), io.Discard, tt.args...); code != tt.code {
 			t.Errorf("%s: exit code = %d, want %d", name, code, tt.code)

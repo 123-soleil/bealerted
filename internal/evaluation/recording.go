@@ -16,7 +16,8 @@ type RecordingRule struct {
 	labels map[string]string
 	limit  int
 	// last are the labels of the series of the last evaluation.
-	last map[string]map[string]string
+	last   map[string]map[string]string
+	lastAt time.Time
 }
 
 // NewRecordingRule returns a rule of a group.
@@ -59,6 +60,19 @@ func (r *RecordingRule) Eval(at time.Time, result datasource.Result) ([]remotewr
 		}
 		series = append(series, remotewrite.Series{Labels: labels, Samples: []remotewrite.Sample{{Time: at, Value: remotewrite.Stale}}})
 	}
-	r.last = current
+	r.last, r.lastAt = current, at
 	return series, nil
+}
+
+// end returns the end of the series of the last evaluation, for a rule that does not
+// exist anymore.
+func (r *RecordingRule) end() []remotewrite.Series {
+	series := make([]remotewrite.Series, 0, len(r.last))
+	// Just after the last value: another rule may write the same series.
+	at := r.lastAt.Add(time.Millisecond)
+	for _, labels := range r.last {
+		series = append(series, remotewrite.Series{Labels: labels, Samples: []remotewrite.Sample{{Time: at, Value: remotewrite.Stale}}})
+	}
+	r.last = nil
+	return series
 }

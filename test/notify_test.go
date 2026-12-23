@@ -91,6 +91,13 @@ func (am *fakeAlertmanager) count() int {
 	return len(am.requests)
 }
 
+// all returns the requests. The server may still receive some.
+func (am *fakeAlertmanager) all() [][]sentAlert {
+	am.mu.Lock()
+	defer am.mu.Unlock()
+	return slices.Clone(am.requests)
+}
+
 func newNotifier(t *testing.T, log *slog.Logger, edit func(*notify.Config), addresses ...string) *notify.Manager {
 	t.Helper()
 	var configs []notify.Config
@@ -135,6 +142,7 @@ func start(m *notify.Manager) func() {
 	done := make(chan struct{})
 	go func() {
 		m.Run(ctx)
+		m.Flush()
 		close(done)
 	}()
 	return func() {
@@ -153,10 +161,10 @@ func TestNotifyRequest(t *testing.T) {
 	alert.Headers = []rules.Header{{Name: "X-Tenant", Value: "1"}}
 	m.Send(alert)
 	start(m)()
-	if am.path != "POST /prefix/api/v2/alerts" || len(am.requests) != 1 {
-		t.Fatalf("got %d requests, last one: %s", len(am.requests), am.path)
+	if am.path != "POST /prefix/api/v2/alerts" || len(am.all()) != 1 {
+		t.Fatalf("got %d requests, last one: %s", len(am.all()), am.path)
 	}
-	got := am.requests[0][0]
+	got := am.all()[0][0]
 	if !got.StartsAt.Equal(alert.StartsAt) || !got.EndsAt.Equal(alert.EndsAt) {
 		t.Errorf("times = %s, %s", got.StartsAt, got.EndsAt)
 	}
@@ -192,7 +200,7 @@ func TestNotifyBatches(t *testing.T) {
 
 	var sizes []int
 	hosts := map[string]bool{}
-	for i, request := range am.requests {
+	for i, request := range am.all() {
 		sizes = append(sizes, len(request))
 		for _, alert := range request {
 			hosts[alert.Labels["host"]] = true
@@ -223,12 +231,12 @@ func TestNotifyRetry(t *testing.T) {
 	waitFor(t, "retries", func() bool { return down.count() == 3 && up.count() == 2 })
 	waitFor(t, "end of the failure", func() bool { return strings.Contains(logs.String(), "alerts are sent again") })
 	stop()
-	last := down.requests[2]
+	last := down.all()[2]
 	if len(last) != 2 || !last[0].EndsAt.Equal(resolved.EndsAt) || last[0].Labels["host"] != "a" {
 		t.Errorf("last request = %+v, want the resolved alert and the other one", last)
 	}
-	if len(up.requests[1]) != 1 {
-		t.Errorf("second request = %+v, want only the alert that changed", up.requests[1])
+	if len(up.all()[1]) != 1 {
+		t.Errorf("second request = %+v, want only the alert that changed", up.all()[1])
 	}
 	for _, want := range []string{"alertmanager=am0", "HTTP status 503", "retry_in=1s", "HTTP status 429", "retry_in=2s", "alerts are sent again"} {
 		if !strings.Contains(logs.String(), want) {
@@ -403,11 +411,11 @@ func TestCLIRunSends(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
 	var stderr bytes.Buffer
-	if code := runCLI(ctx, &stderr, "run", "--config", conf, file); code != 0 {
+	if code := runCLI(ctx, &stderr, "run", "--listen", "", "--config", conf, file); code != 0 {
 		t.Errorf("exit code = %d, want 0", code)
 	}
-	if am.count() != 1 || am.requests[0][0].Labels["region"] != "eu" {
-		t.Errorf("requests = %+v, want one alert, logs:\n%s", am.requests, &stderr)
+	if am.count() != 1 || am.all()[0][0].Labels["region"] != "eu" {
+		t.Errorf("requests = %+v, want one alert, logs:\n%s", am.all(), &stderr)
 	}
 	if strings.Contains(stderr.String(), "no Alertmanager") {
 		t.Errorf("logs = %s", &stderr)
@@ -433,7 +441,7 @@ func TestNotifyChangeDuringRequest(t *testing.T) {
 	close(release)
 	waitFor(t, "second request", func() bool { return am.count() == 2 })
 	stop()
-	if got := am.requests[1]; len(got) != 1 || !got[0].EndsAt.Equal(resolved.EndsAt) {
+	if got := am.all()[1]; len(got) != 1 || !got[0].EndsAt.Equal(resolved.EndsAt) {
 		t.Errorf("second request = %+v, want the resolved alert", got)
 	}
 }
