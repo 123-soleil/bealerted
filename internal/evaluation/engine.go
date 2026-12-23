@@ -26,6 +26,7 @@ type Engine struct {
 func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error) {
 	type source struct {
 		client   *datasource.Client
+		logs     bool
 		defaults Defaults
 	}
 	sources := map[string]source{}
@@ -34,7 +35,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error
 		if err != nil {
 			return nil, err
 		}
-		s := source{client: client, defaults: Defaults{Interval: c.EvaluationInterval}}
+		s := source{client: client, logs: d.Type.Logs(), defaults: Defaults{Interval: c.EvaluationInterval, External: c.External}}
 		if d.Type != datasource.Prometheus {
 			s.defaults.Delay, s.defaults.Align = victoriaDelay, true
 		}
@@ -49,7 +50,14 @@ func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error
 			if !ok {
 				return nil, fmt.Errorf("%s: group %q: unknown data source %q", file.Path, config.Name, config.Datasource)
 			}
-			group := NewGroup(file.Path, config, s.defaults, s.client, log)
+			if s.logs {
+				// It may be chosen by the name of the data source only.
+				config.Type = rules.TypeLogs
+			}
+			group, err := NewGroup(file.Path, config, s.defaults, s.client, log)
+			if err != nil {
+				return nil, err
+			}
 			recording += len(config.Rules) - len(group.rules)
 			if len(group.rules) > 0 {
 				e.groups = append(e.groups, group)

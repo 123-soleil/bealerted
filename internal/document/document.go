@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/VictoriaMetrics/metricsql"
 	"go.yaml.in/yaml/v3"
@@ -259,20 +261,29 @@ func (d *Duration) UnmarshalYAML(n *yaml.Node) error {
 	if n.Kind != yaml.ScalarNode {
 		return errors.New("a duration such as 30s or 5m is expected")
 	}
-	// The "i" unit is relative to the step of a query, which rules do not have.
-	if strings.ContainsAny(n.Value, "iI") {
-		return fmt.Errorf("invalid duration %q", n.Value)
-	}
-	ms, err := metricsql.DurationValue(n.Value, 0)
+	parsed, err := ParseDuration(n.Value)
 	if err != nil {
-		return fmt.Errorf("invalid duration %q", n.Value)
+		return err
+	}
+	*d = Duration(parsed)
+	return nil
+}
+
+// ParseDuration reads a duration in the format of Duration.
+func ParseDuration(text string) (time.Duration, error) {
+	// The "i" unit is relative to the step of a query, which rules do not have.
+	if strings.ContainsAny(text, "iI") {
+		return 0, fmt.Errorf("invalid duration %q", text)
+	}
+	ms, err := metricsql.DurationValue(text, 0)
+	if err != nil {
+		return 0, fmt.Errorf("invalid duration %q", text)
 	}
 	const limit = math.MaxInt64 / int64(time.Millisecond)
 	if ms > limit || ms < -limit {
-		return fmt.Errorf("duration %q is too long", n.Value)
+		return 0, fmt.Errorf("duration %q is too long", text)
 	}
-	*d = Duration(time.Duration(ms) * time.Millisecond)
-	return nil
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 // Peek returns a text field of a mapping, or an empty string.
@@ -315,4 +326,32 @@ func (p *Parser) Headers(n *yaml.Node, what string) []Header {
 		headers = append(headers, Header{Name: name, Value: strings.TrimSpace(value)})
 	}
 	return headers
+}
+
+// Names decodes a mapping of names to texts: labels or annotations. Like
+// Prometheus 3, it accepts any UTF-8 name. Check, which may be nil, returns the
+// problem of a text.
+func (p *Parser) Names(n *yaml.Node, what string, check func(text string) error) map[string]string {
+	if IsNull(n) {
+		return nil
+	}
+	var values map[string]string
+	if err := n.Decode(&values); err != nil {
+		p.FieldError(n, what+"s", err)
+		return nil
+	}
+	found := map[string]*yaml.Node{}
+	p.collect(Resolve(n), found)
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if name == "" || !utf8.ValidString(name) || what == "label" && name == "__name__" {
+			p.Errorf(n, "invalid %s name %q", what, name)
+			continue
+		}
+		if check != nil {
+			if err := check(values[name]); err != nil {
+				p.Errorf(found[name], "invalid template in %s %q: %w", what, name, err)
+			}
+		}
+	}
+	return values
 }

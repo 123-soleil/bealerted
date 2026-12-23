@@ -18,6 +18,7 @@ import (
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 type labels = map[string]string
@@ -34,6 +35,21 @@ var (
 	up   = result(sample(1, labels{"host": "a"}))
 	none = result()
 )
+
+func newRule(t *testing.T, group *rules.Group, rule rules.Rule) *evaluation.AlertingRule {
+	t.Helper()
+	r, err := evaluation.NewAlertingRule(group, rule, template.External{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// evalRule evaluates a rule whose templates have no query.
+func evalRule(rule *evaluation.AlertingRule, at time.Time, r datasource.Result) ([]evaluation.Change, error) {
+	outcome, err := rule.Eval(context.Background(), at, r, nil)
+	return outcome.Changes, err
+}
 
 // step is an evaluation and the state of the alert after it: the first letter of
 // the state, or a dot if there is no alert.
@@ -64,9 +80,9 @@ func TestAlertStates(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.rule.Alert = "A"
-			rule := evaluation.NewAlertingRule(&rules.Group{Name: "g"}, tt.rule)
+			rule := newRule(t, &rules.Group{Name: "g"}, tt.rule)
 			for _, s := range tt.steps {
-				if _, err := rule.Eval(evalTime.Add(time.Duration(s.minute)*time.Minute), s.result); err != nil {
+				if _, err := evalRule(rule, evalTime.Add(time.Duration(s.minute)*time.Minute), s.result); err != nil {
 					t.Fatal(err)
 				}
 				got := "."
@@ -83,7 +99,7 @@ func TestAlertStates(t *testing.T) {
 
 func TestAlertDetails(t *testing.T) {
 	at := func(minute int) time.Time { return evalTime.Add(time.Duration(minute) * time.Minute) }
-	rule := evaluation.NewAlertingRule(&rules.Group{Name: "g"}, rules.Rule{
+	rule := newRule(t, &rules.Group{Name: "g"}, rules.Rule{
 		Alert: "A", For: time.Minute, KeepFiringFor: time.Minute, Annotations: labels{"summary": "s"},
 	})
 	want := evaluation.Alert{
@@ -93,7 +109,7 @@ func TestAlertDetails(t *testing.T) {
 	}
 	check := func(minute int, r datasource.Result, changes ...evaluation.Change) {
 		t.Helper()
-		got, err := rule.Eval(at(minute), r)
+		got, err := evalRule(rule, at(minute), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +130,7 @@ func TestAlertDetails(t *testing.T) {
 	want = evaluation.Alert{Labels: want.Labels, Annotations: want.Annotations, State: evaluation.Pending, Value: 1, ActiveAt: at(4)}
 	check(4, up, evaluation.Change{Alert: want, To: evaluation.Pending})
 
-	changes, err := rule.Eval(at(5), none)
+	changes, err := evalRule(rule, at(5), none)
 	if err != nil || len(changes) != 1 || changes[0].From != evaluation.Pending || changes[0].To != "" {
 		t.Errorf("end of a pending alert: %+v, %v", changes, err)
 	}
@@ -136,8 +152,8 @@ func TestAlertLabels(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			rule := evaluation.NewAlertingRule(&rules.Group{Name: "g", Labels: tt.group}, rules.Rule{Alert: "A", Labels: tt.rule})
-			if _, err := rule.Eval(evalTime, result(sample(1, tt.series))); err != nil {
+			rule := newRule(t, &rules.Group{Name: "g", Labels: tt.group}, rules.Rule{Alert: "A", Labels: tt.rule})
+			if _, err := evalRule(rule, evalTime, result(sample(1, tt.series))); err != nil {
 				t.Fatal(err)
 			}
 			tt.want["alertname"], tt.want["alertgroup"] = "A", "g"
@@ -150,8 +166,8 @@ func TestAlertLabels(t *testing.T) {
 
 func TestAlertEvalErrorsKeepState(t *testing.T) {
 	a, b, c := sample(1, labels{"host": "a"}), sample(1, labels{"host": "b"}), sample(1, labels{"host": "c"})
-	rule := evaluation.NewAlertingRule(&rules.Group{Name: "g", Limit: ptr(2)}, rules.Rule{Alert: "A"})
-	if _, err := rule.Eval(evalTime, result(a, b)); err != nil {
+	rule := newRule(t, &rules.Group{Name: "g", Limit: ptr(2)}, rules.Rule{Alert: "A"})
+	if _, err := evalRule(rule, evalTime, result(a, b)); err != nil {
 		t.Fatalf("at the limit: %v", err)
 	}
 	before := rule.Alerts()
@@ -159,7 +175,7 @@ func TestAlertEvalErrorsKeepState(t *testing.T) {
 		"more than the limit of 2": result(a, b, c),
 		"same alert":               result(sample(1, labels{"__name__": "x"}), sample(2, labels{"__name__": "y"})),
 	} {
-		changes, err := rule.Eval(evalTime.Add(time.Minute), r)
+		changes, err := evalRule(rule, evalTime.Add(time.Minute), r)
 		if err == nil || !strings.Contains(err.Error(), want) || changes != nil {
 			t.Errorf("changes = %v, error = %v, want %q", changes, err, want)
 		}
@@ -168,7 +184,7 @@ func TestAlertEvalErrorsKeepState(t *testing.T) {
 		}
 	}
 	// Resolved alerts do not count.
-	if _, err := rule.Eval(evalTime.Add(2*time.Minute), result(c)); err != nil {
+	if _, err := evalRule(rule, evalTime.Add(2*time.Minute), result(c)); err != nil {
 		t.Errorf("unexpected error: %v", err)
 	}
 }
@@ -194,7 +210,8 @@ func (f *fakeQuerier) Query(ctx context.Context, q datasource.Query) (datasource
 }
 
 // runGroup runs a group for a duration of simulated time and returns its logs.
-func runGroup(group rules.Group, defaults evaluation.Defaults, querier evaluation.Querier, duration time.Duration) (*evaluation.Group, string) {
+func runGroup(t *testing.T, group rules.Group, defaults evaluation.Defaults, querier evaluation.Querier, duration time.Duration) (*evaluation.Group, string) {
+	t.Helper()
 	var logs bytes.Buffer
 	if group.Rules == nil {
 		group.Rules = []rules.Rule{{Alert: "A", Expr: "up"}}
@@ -202,7 +219,10 @@ func runGroup(group rules.Group, defaults evaluation.Defaults, querier evaluatio
 	if defaults.Interval == 0 {
 		defaults.Interval = time.Minute
 	}
-	g := evaluation.NewGroup("rules.yml", group, defaults, querier, slog.New(slog.NewTextHandler(&logs, nil)))
+	g, err := evaluation.NewGroup("rules.yml", group, defaults, querier, slog.New(slog.NewTextHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), duration)
 	defer cancel()
 	g.Run(ctx)
@@ -213,7 +233,7 @@ func TestGroupSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fakeQuerier{}
 		start := time.Now()
-		runGroup(rules.Group{Name: "g"}, evaluation.Defaults{}, f, 10*time.Minute)
+		runGroup(t, rules.Group{Name: "g"}, evaluation.Defaults{}, f, 10*time.Minute)
 		if len(f.times) != 10 {
 			t.Fatalf("got %d evaluations in 10 minutes, want 10", len(f.times))
 		}
@@ -235,7 +255,7 @@ func TestGroupSpread(t *testing.T) {
 		for _, name := range []string{"a", "b", "c", "d"} {
 			f := &fakeQuerier{}
 			from := time.Now()
-			runGroup(rules.Group{Name: name, Interval: time.Hour}, evaluation.Defaults{}, f, 10*time.Minute)
+			runGroup(t, rules.Group{Name: name, Interval: time.Hour}, evaluation.Defaults{}, f, 10*time.Minute)
 			if len(f.times) != 1 || f.times[0].Sub(from) > 5*time.Minute {
 				t.Fatalf("group %s: evaluations at %v, want one in the first 5 minutes", name, f.times)
 			}
@@ -272,7 +292,7 @@ func TestGroupQueryTime(t *testing.T) {
 				time.Sleep(90 * time.Second)
 				f := &fakeQuerier{}
 				tt.group.Name = "g"
-				runGroup(tt.group, tt.defaults, f, 3*tt.interval)
+				runGroup(t, tt.group, tt.defaults, f, 3*tt.interval)
 				if len(f.times) != 3 {
 					t.Fatalf("got %d evaluations, want 3", len(f.times))
 				}
@@ -293,7 +313,7 @@ func TestGroupQueryOptions(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := &fakeQuerier{}
 		headers := []rules.Header{{Name: "A", Value: "b"}}
-		runGroup(rules.Group{
+		runGroup(t, rules.Group{
 			Name: "g", Interval: 30 * time.Second, Headers: headers, Params: url.Values{"nocache": {"1"}},
 			Rules: []rules.Rule{{Record: "r", Expr: "ignored"}, {Alert: "A", Expr: "up == 0"}},
 		}, evaluation.Defaults{}, f, 30*time.Second)
@@ -316,7 +336,7 @@ func TestGroupSlowEvaluation(t *testing.T) {
 			}
 			return none, nil
 		}
-		_, logs := runGroup(rules.Group{Name: "g"}, evaluation.Defaults{}, f, 6*time.Minute)
+		_, logs := runGroup(t, rules.Group{Name: "g"}, evaluation.Defaults{}, f, 6*time.Minute)
 		var minutes []int
 		for _, q := range f.queries {
 			minutes = append(minutes, int(q.Time.Sub(f.queries[0].Time).Minutes()))
@@ -339,7 +359,10 @@ func TestGroupConcurrency(t *testing.T) {
 				return none, nil
 			}}
 			group := rules.Group{Name: "g", Concurrency: concurrency, Rules: []rules.Rule{{Alert: "A"}, {Alert: "B"}, {Alert: "C"}, {Alert: "D"}}}
-			g := evaluation.NewGroup("f", group, evaluation.Defaults{Interval: time.Minute}, f, slog.New(slog.DiscardHandler))
+			g, err := evaluation.NewGroup("f", group, evaluation.Defaults{Interval: time.Minute}, f, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
 			start := time.Now()
 			g.Eval(context.Background(), start)
 			if got := time.Since(start); got != want {
@@ -363,7 +386,7 @@ func TestGroupErrorsKeepAlerts(t *testing.T) {
 			}
 			return result(sample(1, labels{"__name__": "x"}), sample(1, labels{"__name__": "y"})), nil
 		}
-		g, logs := runGroup(rules.Group{Name: "g", Debug: true}, evaluation.Defaults{}, f, 4*time.Minute)
+		g, logs := runGroup(t, rules.Group{Name: "g", Debug: true}, evaluation.Defaults{}, f, 4*time.Minute)
 		alerts := g.Rules()[0].Alerts()
 		if len(alerts) != 1 || alerts[0].State != evaluation.Firing {
 			t.Errorf("alerts = %+v, want one still firing", alerts)
@@ -385,7 +408,7 @@ func TestGroupLogs(t *testing.T) {
 			}
 			return none, nil
 		}
-		_, logs := runGroup(rules.Group{Name: "g", Debug: true, Rules: []rules.Rule{{Alert: "A", For: time.Hour, Debug: ptr(false)}}}, evaluation.Defaults{}, f, 2*time.Minute)
+		_, logs := runGroup(t, rules.Group{Name: "g", Debug: true, Rules: []rules.Rule{{Alert: "A", For: time.Hour, Debug: ptr(false)}}}, evaluation.Defaults{}, f, 2*time.Minute)
 		if !strings.Contains(logs, `msg="alert pending" group=g rule=A`) || !strings.Contains(logs, "pending alert ended before firing") {
 			t.Errorf("logs = %s", logs)
 		}
@@ -402,7 +425,7 @@ func TestGroupStopsDuringQuery(t *testing.T) {
 			return none, context.Canceled
 		}}
 		start := time.Now()
-		_, logs := runGroup(rules.Group{Name: "g"}, evaluation.Defaults{}, f, 90*time.Second)
+		_, logs := runGroup(t, rules.Group{Name: "g"}, evaluation.Defaults{}, f, 90*time.Second)
 		if got := time.Since(start); got != 90*time.Second {
 			t.Errorf("stopped after %s, want 90s", got)
 		}

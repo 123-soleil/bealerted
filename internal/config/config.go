@@ -15,12 +15,15 @@ import (
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/query"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // Config is the configuration of bealerted.
 type Config struct {
 	// EvaluationInterval is the interval of the groups that do not set one.
 	EvaluationInterval time.Duration
+	// External describes this instance to the templates.
+	External template.External
 	// Datasources has at least one element. Names are unique.
 	Datasources []datasource.Config
 }
@@ -112,17 +115,31 @@ type parser struct {
 }
 
 func (p *parser) config(root *yaml.Node) {
-	var sources *yaml.Node
+	var (
+		sources, externalLabels *yaml.Node
+		externalURL             string
+	)
 	interval := document.Duration(defaultInterval)
 	before := p.Count()
 	found := p.Fields(root, "configuration", map[string]any{
 		"evaluation_interval": &interval,
+		"external_url":        &externalURL,
+		"external_labels":     &externalLabels,
 		"datasources":         &sources,
 	})
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
 	}
 	p.result.EvaluationInterval = time.Duration(interval)
+	p.result.External = template.External{Labels: p.Names(externalLabels, "label", nil)}
+	if externalURL != "" {
+		u, err := url.Parse(strings.TrimRight(externalURL, "/"))
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			p.Errorf(found["external_url"], "invalid external_url, want an address such as https://alerts.example.com/path")
+		} else {
+			p.result.External.URL, p.result.External.Path = u.String(), u.Path
+		}
+	}
 	items := p.Items(sources, "datasources")
 	if len(items) == 0 && p.Count() == before {
 		p.Errorf(root, "%w", errNoDatasource)

@@ -5,6 +5,7 @@ package evaluation
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // State is the state of an alert.
@@ -34,7 +36,7 @@ const resolvedRetention = 15 * time.Minute
 // Alert is an alert produced by a rule. It is identified by its labels.
 type Alert struct {
 	Labels map[string]string
-	// Annotations are those of the rule. Templates are not expanded yet.
+	// Annotations are those of the last evaluation that gave this alert.
 	Annotations map[string]string
 	State       State
 	// Value is the last value of the expression.
@@ -65,29 +67,50 @@ type Querier interface {
 // AlertingRule evaluates an alerting rule. It can be used concurrently, but
 // evaluations must not overlap.
 type AlertingRule struct {
-	rule   rules.Rule
-	labels map[string]string
-	limit  int
+	rule        rules.Rule
+	group       string
+	groupType   string
+	labels      map[string]*template.Template
+	annotations map[string]*template.Template
+	external    template.External
+	limit       int
 
 	mu     sync.Mutex
 	alerts map[string]Alert
 }
 
-// NewAlertingRule returns a rule of a group, without any alert.
-func NewAlertingRule(group *rules.Group, rule rules.Rule) *AlertingRule {
-	labels := maps.Clone(group.Labels)
-	if labels == nil {
-		labels = map[string]string{}
+// NewAlertingRule returns a rule of a group, without any alert. It fails if a
+// template is invalid.
+func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.External) (*AlertingRule, error) {
+	r := &AlertingRule{
+		rule:        rule,
+		group:       group.Name,
+		groupType:   cmp.Or(group.Type, rules.TypeMetrics),
+		labels:      map[string]*template.Template{},
+		annotations: map[string]*template.Template{},
+		external:    external,
+		alerts:      map[string]Alert{},
 	}
-	maps.Copy(labels, rule.Labels)
-	// They identify the rule, so they cannot be changed.
-	labels["alertname"] = rule.Alert
-	labels["alertgroup"] = group.Name
-	r := &AlertingRule{rule: rule, labels: labels, alerts: map[string]Alert{}}
+	for _, labels := range []map[string]string{group.Labels, rule.Labels} {
+		for name, text := range labels {
+			parsed, err := template.ParseLabel(text)
+			if err != nil {
+				return nil, fmt.Errorf("rule %q: label %q: %w", rule.Alert, name, err)
+			}
+			r.labels[name] = parsed
+		}
+	}
+	for name, text := range rule.Annotations {
+		parsed, err := template.ParseAnnotation(text)
+		if err != nil {
+			return nil, fmt.Errorf("rule %q: annotation %q: %w", rule.Alert, name, err)
+		}
+		r.annotations[name] = parsed
+	}
 	if group.Limit != nil {
 		r.limit = *group.Limit
 	}
-	return r
+	return r, nil
 }
 
 // Name returns the name of the alert.
@@ -104,26 +127,61 @@ func (r *AlertingRule) Alerts() []Alert {
 	return alerts
 }
 
+// Outcome is the effect of an evaluation.
+type Outcome struct {
+	Changes []Change
+	// TemplateErrors are the templates that could not be expanded. The label or
+	// annotation holds the error instead.
+	TemplateErrors []error
+}
+
 // Eval updates the alerts with the result of the expression at the given time.
+// The query function is the one of the templates.
 //
 // If it returns an error, the alerts are unchanged: a data source that is not
 // available must not resolve alerts. In the same way, a partial result can start
 // alerts but not end them.
-func (r *AlertingRule) Eval(at time.Time, result datasource.Result) ([]Change, error) {
-	active := make(map[string]Alert, len(result.Samples))
-	for _, sample := range result.Samples {
-		labels := r.alertLabels(sample.Labels)
-		key := labelsKey(labels)
-		if _, ok := active[key]; ok {
-			return nil, fmt.Errorf("several series give the same alert %v: they only differ by a label that is removed or replaced", labels)
-		}
-		active[key] = Alert{Labels: labels, Annotations: r.rule.Annotations, State: Pending, Value: sample.Value, ActiveAt: at}
-	}
-
+//
+// A query that fails in the template of a label is also an error: with another
+// value, the label would give another alert and resolve the current one.
+func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource.Result, query template.QueryFunc) (Outcome, error) {
 	// Only this function changes the alerts, and it does not run concurrently.
 	r.mu.Lock()
 	next := maps.Clone(r.alerts)
 	r.mu.Unlock()
+
+	var outcome Outcome
+	env := template.Env{Query: query, Now: at, External: r.external}
+	active := make(map[string]Alert, len(result.Samples))
+	for _, sample := range result.Samples {
+		replaced, err := r.expandLabels(ctx, env, sample, &outcome)
+		if err != nil {
+			return Outcome{}, err
+		}
+		labels := alertLabels(sample.Labels, replaced)
+		key := labelsKey(labels)
+		if _, ok := active[key]; ok {
+			return Outcome{}, fmt.Errorf("several series give the same alert %v: they only differ by a label that is removed or replaced", labels)
+		}
+		activeAt := at
+		if alert, ok := next[key]; ok && alert.State != Resolved {
+			activeAt = alert.ActiveAt
+		}
+		annotations := r.expandAnnotations(ctx, env, template.AnnotationData{
+			Labels:    annotationLabels(sample.Labels, replaced),
+			Value:     sample.Value,
+			Expr:      r.rule.Expr,
+			Type:      r.groupType,
+			ActiveAt:  activeAt.UTC(),
+			For:       r.rule.For,
+			IsPartial: result.Partial,
+		}, &outcome)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			// The program stops: the queries of the templates did not end.
+			return Outcome{}, ctx.Err()
+		}
+		active[key] = Alert{Labels: labels, Annotations: annotations, State: Pending, Value: sample.Value, ActiveAt: at}
+	}
 
 	var changes []Change
 	for key, seen := range active {
@@ -132,7 +190,7 @@ func (r *AlertingRule) Eval(at time.Time, result datasource.Result) ([]Change, e
 		if !ok || alert.State == Resolved {
 			alert, from = seen, ""
 		}
-		alert.Value = seen.Value
+		alert.Value, alert.Annotations = seen.Value, seen.Annotations
 		alert.KeepFiringSince = time.Time{}
 		if alert.State == Pending && at.Sub(alert.ActiveAt) >= r.rule.For {
 			alert.State, alert.FiredAt = Firing, at
@@ -171,7 +229,7 @@ func (r *AlertingRule) Eval(at time.Time, result datasource.Result) ([]Change, e
 	}
 
 	if count := countActive(next); r.limit > 0 && count > r.limit {
-		return nil, fmt.Errorf("the rule gives %d alerts, more than the limit of %d", count, r.limit)
+		return Outcome{}, fmt.Errorf("the rule gives %d alerts, more than the limit of %d", count, r.limit)
 	}
 	r.mu.Lock()
 	r.alerts = next
@@ -179,7 +237,8 @@ func (r *AlertingRule) Eval(at time.Time, result datasource.Result) ([]Change, e
 	slices.SortFunc(changes, func(a, b Change) int {
 		return cmp.Compare(labelsKey(a.Alert.Labels), labelsKey(b.Alert.Labels))
 	})
-	return changes, nil
+	outcome.Changes = changes
+	return outcome, nil
 }
 
 func countActive(alerts map[string]Alert) int {
@@ -192,10 +251,58 @@ func countActive(alerts map[string]Alert) int {
 	return count
 }
 
+// expandLabels returns the labels that the rule adds to a series.
+func (r *AlertingRule) expandLabels(ctx context.Context, env template.Env, sample datasource.Sample, outcome *Outcome) (map[string]string, error) {
+	data := template.LabelData{Labels: sample.Labels, Value: sample.Value, Expr: r.rule.Expr}
+	labels := make(map[string]string, len(r.labels)+2)
+	for name, text := range r.labels {
+		value, err := text.ExpandLabel(ctx, env, data)
+		if err != nil {
+			value = templateFailure(err)
+			err = fmt.Errorf("label %q: %w", name, err)
+			var queryError *template.QueryError
+			if errors.As(err, &queryError) {
+				return nil, err
+			}
+			outcome.TemplateErrors = append(outcome.TemplateErrors, err)
+		}
+		labels[name] = value
+	}
+	// They identify the rule, so they cannot be changed.
+	labels["alertname"] = r.rule.Alert
+	labels["alertgroup"] = r.group
+	return labels, nil
+}
+
+func (r *AlertingRule) expandAnnotations(ctx context.Context, env template.Env, data template.AnnotationData, outcome *Outcome) map[string]string {
+	annotations := make(map[string]string, len(r.annotations))
+	for name, text := range r.annotations {
+		value, err := text.ExpandAnnotation(ctx, env, data)
+		if err != nil {
+			// An alert without its description is better than no alert.
+			value = templateFailure(err)
+			outcome.TemplateErrors = append(outcome.TemplateErrors, fmt.Errorf("annotation %q: %w", name, err))
+		}
+		annotations[name] = value
+	}
+	return annotations
+}
+
+func templateFailure(err error) string { return fmt.Sprintf("<error expanding template: %s>", err) }
+
+// annotationLabels returns the labels available in annotations: those of the
+// series, then those of the rule, as in vmalert.
+func annotationLabels(series, replaced map[string]string) map[string]string {
+	labels := maps.Clone(replaced)
+	maps.DeleteFunc(labels, func(_, value string) bool { return value == "" })
+	maps.Copy(labels, series)
+	return labels
+}
+
 // alertLabels returns the labels of the alert for a series. As in vmalert, a
 // label of the series that the rule replaces is kept with the prefix exported_,
 // and an empty label of the rule removes the one of the series.
-func (r *AlertingRule) alertLabels(series map[string]string) map[string]string {
+func alertLabels(series, replaced map[string]string) map[string]string {
 	labels := maps.Clone(series)
 	if labels == nil {
 		labels = map[string]string{}
@@ -204,7 +311,7 @@ func (r *AlertingRule) alertLabels(series map[string]string) map[string]string {
 	for _, name := range []string{"__name__", "__type__", "__unit__"} {
 		delete(labels, name)
 	}
-	for name, value := range r.labels {
+	for name, value := range replaced {
 		if value == "" {
 			delete(labels, name)
 			continue
