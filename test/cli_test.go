@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/123-soleil/bealerted/internal/cli"
+	"github.com/bealerted/bealerted/internal/cli"
 )
 
 func TestCLI(t *testing.T) {

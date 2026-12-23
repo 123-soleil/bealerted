@@ -8,7 +8,7 @@ release will receive security fixes.
 ## Reporting a vulnerability
 
 **Do not open a public issue.** Report it privately through GitHub:
-[Report a vulnerability](https://github.com/123-soleil/bealerted/security/advisories/new).
+[Report a vulnerability](https://github.com/bealerted/bealerted/security/advisories/new).
 
 Please include:
 
