@@ -3,127 +3,104 @@
 [![CI](https://github.com/bealerted/bealerted/actions/workflows/ci.yml/badge.svg)](https://github.com/bealerted/bealerted/actions/workflows/ci.yml)
 [![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue.svg)](LICENSE)
 
-[Website](https://bealerted.github.io)
+[Website](https://bealerted.github.io) · [Documentation](https://bealerted.github.io/docs/)
 
-Open source alerting for Prometheus and VictoriaMetrics. bealerted aims to be
+Open source alerting for Prometheus, VictoriaMetrics and VictoriaLogs. bealerted aims to be
 an alternative to both
 [vmalert](https://docs.victoriametrics.com/victoriametrics/vmalert/) and
 [Prometheus Alertmanager](https://github.com/prometheus/alertmanager), with
 additional features.
 
 > [!WARNING]
-> **Early development.** bealerted does not evaluate rules or send alerts yet.
-> Do not rely on it for monitoring.
+> **Early development.** bealerted evaluates alerting rules but does not send
+> notifications yet. Do not rely on it for monitoring.
 
-## Goals
+## Status
 
-- Evaluate alerting rules against Prometheus and VictoriaMetrics.
-- Group, deduplicate, route and silence alerts, then send notifications.
-- Go beyond what vmalert and Alertmanager offer. The list is still open:
-  [share your ideas](https://github.com/bealerted/bealerted/issues).
+| Feature | State |
+| ------- | ----- |
+| Check rule files written for Prometheus or vmalert | Available |
+| Query VictoriaMetrics, VictoriaLogs and Prometheus | Available |
+| Evaluate alerting rules | Available |
+| Templates in labels and annotations | Planned |
+| Send alerts to an existing Alertmanager | Planned |
+| Recording rules, and alert state kept across restarts | Planned |
+| Routing, grouping, silences, inhibition and notifications | Planned |
+
+bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
+is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
 
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no
 feature is held back for one.
 
-## Build from source
+## Quick start
 
-Requires Go 1.26 or later, `make` and `git`.
+There is no release yet. Building from source requires Go 1.26.10 or later,
+`make` and `git`:
 
 ```sh
 git clone https://github.com/bealerted/bealerted.git
 cd bealerted
 make build
-./bin/bealerted version
 ```
 
-Run `make` to list the available targets.
-
-## Check rule files
-
-`bealerted check` reads rule files written for Prometheus or vmalert and reports
-every problem with its position:
-
-```console
-$ ./bin/bealerted check 'rules/*.yml'
-rules/db.yml:7:15: group "db": rule "HighLoad": invalid expr: ...
-rules/api.yml: valid, groups: 2, rules: 14
-```
-
-It exits with 1 if a file is invalid, so that it can run in CI.
-
-Current limits:
-
-- Templates in labels and annotations are not checked yet.
-- Groups of type `graphite` are not supported.
-
-When Prometheus and vmalert disagree, bealerted refuses what would be ignored:
-`for`, `keep_firing_for` and `annotations` in a recording rule, and a rule
-defined twice in a group.
-
-## Data sources
-
-The configuration file lists the servers to query. At least one is required, and
-each one has a unique name and a type:
-
-| Type              | Server          | Query language |
-| ----------------- | --------------- | -------------- |
-| `victoriametrics` | VictoriaMetrics | [MetricsQL](https://docs.victoriametrics.com/victoriametrics/metricsql/) |
-| `victorialogs`    | VictoriaLogs    | [LogsQL](https://docs.victoriametrics.com/victorialogs/logsql/), with a `stats` pipe |
-| `prometheus`      | Prometheus      | [PromQL](https://prometheus.io/docs/prometheus/latest/querying/basics/) |
+Describe your servers in `bealerted.yml`:
 
 ```yaml
 datasources:
   - name: metrics
-    type: victoriametrics
-    url: https://metrics.example.com:8428
-    basic_auth:
-      username: bealerted
-      password_file: /etc/bealerted/metrics-password
-  - name: logs
-    type: victorialogs
-    url: http://localhost:9428
+    type: victoriametrics # or prometheus, victorialogs
+    url: http://localhost:8428
 ```
 
-Optional settings of a data source:
-
-| Setting | Description |
-| ------- | ----------- |
-| `timeout` | Maximum duration of a query, `30s` by default |
-| `headers` | List of HTTP headers, such as `"AccountID: 1"` |
-| `basic_auth` | `username`, and `password` or `password_file` |
-| `bearer_token` or `bearer_token_file` | Bearer authentication |
-| `tls` | `ca_file`, `cert_file`, `key_file`, `server_name`, `insecure_skip_verify` |
-
-`%{NAME}` is replaced with the environment variable `NAME`, in the configuration
-and in the rules.
-
-A rule group selects its data source by name:
+Use your existing rule files, or write `rules.yml`:
 
 ```yaml
 groups:
   - name: api
-    datasource: logs
     interval: 1m
     rules:
-      - alert: TooManyErrors
-        expr: 'error | stats by (host) count() errors | filter errors:>10'
+      - alert: HighLatency
+        expr: latency_seconds > 0.5
+        for: 5m
+        labels:
+          severity: page
 ```
 
-Existing files work without `datasource` if there is no ambiguity: groups with
-`type: vlogs` use the only `victorialogs` source, the others use the only metrics
-source. If several sources match, `datasource` is required. This field is
-specific to bealerted: vmalert and Prometheus refuse it.
-
-With the configuration, expressions are checked in the language of their data
-source:
+Check both files, then evaluate the rules:
 
 ```sh
-./bin/bealerted check --config bealerted.yml 'rules/*.yml'
+./bin/bealerted check --config bealerted.yml rules.yml
+./bin/bealerted run --config bealerted.yml rules.yml
 ```
 
-Without it, metrics are checked as MetricsQL, which accepts nearly all of PromQL.
+`check` reports every problem with its line and column, and exits with 1 if there
+is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
+or resolved, until you stop it with Ctrl+C.
+
+## Good to know
+
+- An unavailable data source never resolves an alert: when a query fails, alerts
+  stay as they are.
+- Recording rules are checked, but `run` ignores them for now, with a warning.
+  Templates are neither checked nor replaced yet.
+- A few files accepted by Prometheus or vmalert are
+  [refused](https://bealerted.github.io/docs/rules.html#differences), because a
+  part of them would be ignored.
+
+## Documentation
+
+- [Get started](https://bealerted.github.io/docs/)
+- [Configuration](https://bealerted.github.io/docs/configuration.html): data
+  sources, authentication, TLS and secrets
+- [Rules](https://bealerted.github.io/docs/rules.html): settings of the groups and
+  rules, rules on logs
+- [Evaluation](https://bealerted.github.io/docs/evaluation.html): states and labels
+  of an alert, failures, time of the queries
+- [Command line](https://bealerted.github.io/docs/command-line.html): commands and
+  exit codes
 
 ## Contributing
 

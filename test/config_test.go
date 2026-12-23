@@ -97,6 +97,7 @@ func TestConfigParseErrors(t *testing.T) {
 		{"credentials in the url", "datasources: [{name: a, type: prometheus, url: 'http://u:s3cret@a'}]\n", "must not hold credentials"},
 		{"invalid url with a password", "datasources: [{name: a, type: prometheus, url: 'http://u:s3cret@a:b'}]\n", "invalid url"},
 		{"unknown source field", inSource("uri: a"), `unknown field "uri" in data source`},
+		{"zero interval", "evaluation_interval: 0s\n" + inSource(), "c.yml:1:22: evaluation_interval must be positive"},
 		{"zero timeout", inSource("timeout: 0s"), "timeout must be positive"},
 		{"invalid timeout", inSource("timeout: 5x"), `invalid duration "5x"`},
 		{"invalid header", inSource("headers: [s3cret]"), "invalid header in headers"},
