@@ -54,3 +54,48 @@ func TestCLIVersionWriteError(t *testing.T) {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 }
+
+func TestCLICheck(t *testing.T) {
+	dir := t.TempDir()
+	good := writeRules(t, dir, "good.yml", inRule("alert: A", "expr: up == 0"))
+	bad := writeRules(t, dir, "bad.yml", inRule("alert: A", "expr: sum("))
+
+	t.Run("valid", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := cli.Run([]string{"check", good}, "", &stdout, &stderr); code != 0 {
+			t.Errorf("exit code = %d, want 0", code)
+		}
+		if want := good + ": valid, groups: 1, rules: 1\n"; stdout.String() != want {
+			t.Errorf("stdout = %q, want %q", stdout.String(), want)
+		}
+		if stderr.Len() > 0 {
+			t.Errorf("stderr = %q, want nothing", stderr.String())
+		}
+	})
+	t.Run("invalid", func(t *testing.T) {
+		var stdout, stderr bytes.Buffer
+		if code := cli.Run([]string{"check", good, bad}, "", &stdout, &stderr); code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+		if !strings.Contains(stdout.String(), good) || strings.Contains(stdout.String(), bad) {
+			t.Errorf("stdout = %q, want only the valid file", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), bad+":5:15:") {
+			t.Errorf("stderr = %q, want the position of the error", stderr.String())
+		}
+	})
+	t.Run("no file", func(t *testing.T) {
+		var stderr bytes.Buffer
+		if code := cli.Run([]string{"check"}, "", io.Discard, &stderr); code != 2 {
+			t.Errorf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(stderr.String(), "Usage") {
+			t.Errorf("stderr = %q, want the usage", stderr.String())
+		}
+	})
+	t.Run("write error", func(t *testing.T) {
+		if code := cli.Run([]string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
+			t.Errorf("exit code = %d, want 1", code)
+		}
+	})
+}

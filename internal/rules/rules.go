@@ -1,0 +1,186 @@
+// Package rules loads and validates alerting and recording rules written in
+// the Prometheus and vmalert file format.
+package rules
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+// File is a rule file.
+type File struct {
+	Path   string
+	Groups []Group
+}
+
+// Group is a set of rules evaluated together, at the same interval.
+type Group struct {
+	Name string
+	// Interval is the evaluation interval. Zero means the global default.
+	Interval time.Duration
+	// EvalOffset aligns the evaluations on this offset within the interval.
+	// Nil when it is not set.
+	EvalOffset *time.Duration
+	// EvalDelay is how far in the past the rules are evaluated: eval_delay in
+	// vmalert, query_offset in Prometheus. Nil means the global default.
+	EvalDelay *time.Duration
+	// EvalAlignment aligns the query time with the interval. Nil means the
+	// global default.
+	EvalAlignment *bool
+	// Limit is the maximum number of alerts or series that a rule may produce.
+	// Nil means the global default, zero means no limit.
+	Limit *int
+	// Concurrency is the number of rules evaluated at the same time. Zero means
+	// the default.
+	Concurrency int
+	// Labels are added to every rule of the group.
+	Labels map[string]string
+	// Params are URL parameters added to every query.
+	Params map[string][]string
+	// Headers are HTTP headers added to every query.
+	Headers []Header
+	// NotifierHeaders are HTTP headers added to every notification.
+	NotifierHeaders []Header
+	Debug           bool
+	Rules           []Rule
+}
+
+// Header is an HTTP header. Its value may be a secret: never print it.
+type Header struct {
+	Name  string
+	Value string
+}
+
+// Rule is either an alerting rule (Alert is set) or a recording rule (Record is
+// set).
+type Rule struct {
+	Alert  string
+	Record string
+	// Expr is the PromQL or MetricsQL expression.
+	Expr string
+	// For is how long the expression must match before the alert fires.
+	For time.Duration
+	// KeepFiringFor is how long the alert keeps firing once the expression does
+	// not match anymore.
+	KeepFiringFor time.Duration
+	Labels        map[string]string
+	Annotations   map[string]string
+	// Metadata describes the metric produced by a recording rule.
+	Metadata Metadata
+	// Debug overrides the setting of the group. Nil when it is not set.
+	Debug *bool
+	// UpdateEntriesLimit is the number of past states kept in memory. Nil means
+	// the global default.
+	UpdateEntriesLimit *int
+}
+
+// Name returns the name of the alert or of the recorded metric.
+func (r *Rule) Name() string {
+	if r.Alert != "" {
+		return r.Alert
+	}
+	return r.Record
+}
+
+// Metadata describes a metric.
+type Metadata struct {
+	Help string
+	Type string
+	Unit string
+}
+
+// Error is a problem found in a rule file.
+type Error struct {
+	File string
+	// Line and Column start at 1. Zero means that the position is unknown.
+	Line   int
+	Column int
+	// Group and Rule tell where the problem is. They are empty outside of a
+	// group or of a rule.
+	Group string
+	Rule  string
+	Err   error
+}
+
+// Error returns the position, the context and the description of the problem.
+func (e *Error) Error() string {
+	var b strings.Builder
+	b.WriteString(e.File)
+	if e.Line > 0 {
+		fmt.Fprintf(&b, ":%d", e.Line)
+		if e.Column > 0 {
+			fmt.Fprintf(&b, ":%d", e.Column)
+		}
+	}
+	b.WriteString(": ")
+	if e.Group != "" {
+		fmt.Fprintf(&b, "group %q: ", e.Group)
+	}
+	if e.Rule != "" {
+		fmt.Fprintf(&b, "rule %q: ", e.Rule)
+	}
+	b.WriteString(e.Err.Error())
+	return b.String()
+}
+
+// Unwrap returns the underlying error.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Load reads the rule files that match the patterns, in the syntax of
+// filepath.Match. A pattern that matches no file is an error.
+//
+// It reports every problem at once, joined in a single error. The files
+// returned with an error are the valid ones: they are only meant for a report,
+// not to be evaluated.
+func Load(patterns ...string) ([]File, error) {
+	var (
+		paths []string
+		errs  []error
+	)
+	for _, pattern := range patterns {
+		matches, err := match(pattern)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		paths = append(paths, matches...)
+	}
+	slices.Sort(paths)
+	paths = slices.Compact(paths)
+
+	var files []File
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		groups, err := Parse(path, data)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		files = append(files, File{Path: path, Groups: groups})
+	}
+	return files, errors.Join(errs...)
+}
+
+func match(pattern string) ([]string, error) {
+	// A path that exists is used as is, even with special characters in it.
+	if _, err := os.Stat(pattern); err == nil {
+		return []string{filepath.Clean(pattern)}, nil
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", pattern, err)
+	}
+	if len(matches) == 0 {
+		return nil, fmt.Errorf("%s: no such file", pattern)
+	}
+	return matches, nil
+}
