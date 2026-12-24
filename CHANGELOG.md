@@ -10,6 +10,10 @@ change the configuration or the behavior: read its notes before an upgrade.
   passwords and certificates apply without a restart, and an invalid file changes nothing.
 - The instances of a cluster can use HTTPS with a private authority, and show a certificate:
   `--cluster-ca-file`, `--cluster-cert-file` and `--cluster-key-file`.
+- Relabeling of the alerts before they are sent: `alert_relabel_configs`, for all of them or
+  for an Alertmanager. It accepts the rules of Prometheus and those of vmalert (`if`,
+  `replace_all`, `drop_if_equal`...). If relabeling makes several alerts identical, their end
+  is only sent when all of them ended.
 - bealerted warns when it starts if anyone on the network can use its API.
 
 ## 0.2.0 - 2026-12-24

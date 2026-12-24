@@ -150,6 +150,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - bealerted only listens on `localhost` by default. Before you open it to others, protect
   the API and ba-ui with passwords and HTTPS: `--web-config-file` takes the same file as
   the `--web.config.file` of Prometheus and Alertmanager.
+- `alert_relabel_configs` changes the labels of the alerts, or drops some, with the rules
+  of Prometheus or vmalert.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
