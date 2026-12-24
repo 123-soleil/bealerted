@@ -9,6 +9,16 @@ change the configuration or the behavior: read its notes before an upgrade.
   page Notifiers of ba-ui, sends a test alert, then its end, and shows the result of each
   channel.
 
+Fixed:
+
+- With VictoriaMetrics, an alert could end between two samples when the samples were less
+  frequent than the evaluations: the queries only looked back over the interval of the group.
+  They now look back over 5 minutes, as with vmalert. This also changes the default window of
+  functions such as `rate(x)` and the default step of subqueries. The parameter `step` of a
+  group, in `params`, sets another value.
+- `bealerted replay` sends one query for each evaluation to VictoriaMetrics, because its range
+  queries do not give the same results as those of `run`.
+
 ## 0.3.0 - 2026-12-24
 
 Passwords and HTTPS, and the features of vmalert that were missing to replace it.

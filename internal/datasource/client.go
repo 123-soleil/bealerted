@@ -83,6 +83,11 @@ func (c *Client) post(ctx context.Context, path string, form url.Values, q Query
 	return answer.Body, nil
 }
 
+// victoriaStep is how far VictoriaMetrics looks back for the last sample of a series, and the
+// window of functions without one. It is the default of vmalert. With the interval of the
+// group, an alert would end between two samples when they are less frequent than evaluations.
+const victoriaStep = "5m"
+
 // form returns the path and the parameters of a query.
 func (c *Client) form(q Query) (string, url.Values, error) {
 	form := url.Values{}
@@ -92,8 +97,8 @@ func (c *Client) form(q Query) (string, url.Values, error) {
 	path := "/api/v1/query"
 	switch c.config.Type {
 	case VictoriaMetrics:
-		if q.Interval > 0 {
-			form.Set("step", strconv.FormatFloat(q.Interval.Seconds(), 'f', -1, 64)+"s")
+		if !form.Has("step") {
+			form.Set("step", victoriaStep)
 		}
 	case VictoriaLogs:
 		path = "/select/logsql/stats_query"

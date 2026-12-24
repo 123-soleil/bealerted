@@ -69,8 +69,8 @@ Commands:
            rules and the states of the alerts to the remote_write of the
            configuration. No alert is sent. The times are like
            2026-01-31T08:00:00Z, and --to is now by default.
-           --max-points <number> is how many evaluations a query asks for, 1000
-           by default. --rules-delay <duration> is the wait after each rule,
+           --max-points <number> is how many evaluations are asked for together,
+           1000 by default. --rules-delay <duration> is the wait after each rule,
            until the storage shows its series to the next ones, 5s by default.
   test-receiver --alertmanager-config <file> [--channel <name>]
                 [--label <name>=<value>] [--annotation <name>=<value>]
