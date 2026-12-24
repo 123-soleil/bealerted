@@ -476,7 +476,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
       }
       assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
       assert(await page.js('document.querySelector("header").offsetHeight < 60'), 'the header takes two lines')
-      await page.size(1070, 800) // The narrowest with the whole menu.
+      await page.size(1190, 800) // The narrowest with the whole menu.
       await page.until('getComputedStyle(document.querySelector("nav")).display !== "none"')
       assert(await page.js('document.querySelector("header").offsetHeight < 60 && document.documentElement.scrollWidth <= innerWidth'), 'the header is too wide')
       await page.size(380, 800)

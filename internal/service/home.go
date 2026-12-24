@@ -171,11 +171,11 @@ func (s *Service) homeActivity(r *http.Request, days int, zone *time.Location) (
 	for at, count := range found.Slots {
 		byDay[time.Unix(at, 0).In(zone).Format(time.DateOnly)] += count
 	}
-	activity := &uiActivity{Days: make([]uiCount, days), Receivers: []uiCount{}, Oldest: found.Oldest}
+	activity := &uiActivity{Days: []uiCount{}, Receivers: []uiCount{}, Oldest: found.Oldest}
 	for i := range days {
 		// Noon exists every day, whatever the changes of the clocks.
 		day := time.Date(first.Year(), first.Month(), first.Day()+i, 12, 0, 0, 0, zone).Format(time.DateOnly)
-		activity.Days[i] = uiCount{day, byDay[day]}
+		activity.Days = append(activity.Days, uiCount{day, byDay[day]})
 	}
 	if routing := s.alertmanager(); routing != nil {
 		for _, receiver := range routing.Receivers {
