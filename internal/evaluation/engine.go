@@ -77,7 +77,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 			log.Warn("no data source holds metrics, the state of the alerts cannot be restored after a restart")
 		}
 	} else {
-		log.Warn("no remote_write in the configuration, the state of the alerts is lost after a restart")
+		log.Warn("no remote_write in the configuration, a restart loses the state of the pending alerts")
 	}
 
 	e := &Engine{
@@ -135,6 +135,16 @@ func (e *Engine) Groups() []*Group {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 	return e.groups
+}
+
+// KeepFiring gives the alerts that fired in a previous run: they fire at the first
+// evaluation, without waiting again. It must be called before Run.
+func (e *Engine) KeepFiring(fired FiredFunc) {
+	for _, group := range e.groups {
+		for _, rule := range group.rules {
+			rule.fired = fired
+		}
+	}
 }
 
 // Run evaluates the groups until the context is done.

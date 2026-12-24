@@ -56,6 +56,8 @@ type Dispatcher struct {
 	mu      sync.Mutex
 	current *generation
 	sent    sentLog
+	// changes counts those of sent.
+	changes uint64
 	closed  bool
 }
 
@@ -184,17 +186,43 @@ func (d *Dispatcher) Update(c *alertmanager.Config, send Sender) {
 	}()
 	d.current = next
 
-	// This includes the resolved alerts that are not notified yet.
-	all := map[model.Fingerprint]*alert.Alert{}
-	for _, g := range old.groups {
-		maps.Copy(all, g.alerts) // An alert is the same in all its groups.
-	}
-	// The oldest first: it decides whether the group has to wait.
-	for _, a := range slices.SortedFunc(maps.Values(all), func(a, b *alert.Alert) int {
-		return cmp.Or(a.StartsAt.Compare(b.StartsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
-	}) {
+	for _, a := range old.alerts() {
 		d.add(a)
 	}
+}
+
+// alerts returns the alerts of all the groups, including the resolved ones that are not
+// notified yet. The oldest are first: they decide whether their group has to wait.
+func (g *generation) alerts() []*alert.Alert {
+	all := map[model.Fingerprint]*alert.Alert{}
+	for _, group := range g.groups {
+		maps.Copy(all, group.alerts) // An alert is the same in all its groups.
+	}
+	return slices.SortedFunc(maps.Values(all), func(a, b *alert.Alert) int {
+		return cmp.Or(a.StartsAt.Compare(b.StartsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
+	})
+}
+
+// Snapshot returns what a restart must not lose: the alerts, for Add, and what was
+// notified about them, for Restore. They are consistent with each other.
+func (d *Dispatcher) Snapshot() ([]*alert.Alert, []Sent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.current.alerts(), d.sent.export(time.Now())
+}
+
+// Restore remembers what a previous run notified. It must be called before Add.
+func (d *Dispatcher) Restore(sent []Sent) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.sent = importSent(sent)
+}
+
+// Changes returns a number that increases with each notification to remember.
+func (d *Dispatcher) Changes() uint64 {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.changes
 }
 
 // Close cancels the notifications that are being sent, and waits for them.
@@ -324,6 +352,7 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 			}
 			d.mu.Lock()
 			d.sent.record(id, state, memory)
+			d.changes++
 			d.mu.Unlock()
 		})
 	}

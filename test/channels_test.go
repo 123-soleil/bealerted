@@ -587,6 +587,7 @@ func TestNotificationsCLI(t *testing.T) {
 	for _, tt := range []struct{ args, want string }{
 		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
+		{"run --config " + conf + " --storage-path=data " + rule, "need --alertmanager-config"},
 		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},
 		{"check --alertmanager-config " + am + " --log-notifications", "Usage"},
 	} {
@@ -602,7 +603,7 @@ func TestNotificationsCLI(t *testing.T) {
 		waitFor(t, "end of "+args, func() bool { return done(stderr.String()) })
 		return stderr.String()
 	}
-	all := "run --listen 127.0.0.1:0 --config " + conf + " --alertmanager-config " + am + " --external-url https://from-flag "
+	all := "run --storage-path= --listen 127.0.0.1:0 --config " + conf + " --alertmanager-config " + am + " --external-url https://from-flag "
 	run(all+"--log-notifications "+rule, func(logs string) bool { return strings.Contains(logs, "only logged\" receiver=ops") })
 	if n := len(server.all()); n != 0 {
 		t.Errorf("%d notifications are sent", n)
@@ -615,7 +616,7 @@ func TestNotificationsCLI(t *testing.T) {
 	// By default, the address has the port of the API.
 	known := len(server.all())
 	conf = writeRules(t, dir, "short.conf", source(metrics.URL))
-	run("run --listen 127.0.0.1:0 --config "+conf+" --alertmanager-config "+am+" "+rule, func(string) bool { return len(server.all()) > known })
+	run("run --storage-path= --listen 127.0.0.1:0 --config "+conf+" --alertmanager-config "+am+" "+rule, func(string) bool { return len(server.all()) > known })
 	if got, _ := server.all()[known].body["externalURL"].(string); !strings.HasPrefix(got, "http://") || !strings.HasSuffix(got, ":0") {
 		t.Errorf("address = %v", got)
 	}

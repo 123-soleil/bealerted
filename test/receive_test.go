@@ -383,7 +383,7 @@ func TestReceiveCLI(t *testing.T) {
 		want string
 	}{
 		{[]string{"--alertmanager-config", am, "--listen", ""}, 1, "--listen must have an address"},
-		{[]string{"--alertmanager-config", rule, "--listen", "127.0.0.1:0"}, 1, `unknown field "groups"`},
+		{[]string{"--alertmanager-config", rule, "--listen", "127.0.0.1:0", "--storage-path", ""}, 1, `unknown field "groups"`},
 		{[]string{"--alertmanager-config", am, rule}, 2, "Usage"},
 		{[]string{"--alertmanager-config", am, "--config", rule}, 2, "Usage"},
 	} {
@@ -396,7 +396,9 @@ func TestReceiveCLI(t *testing.T) {
 	defer cancel()
 	var stderr safeBuffer
 	done := make(chan int)
-	go func() { done <- runCLI(ctx, &stderr, "run", "--alertmanager-config", am, "--listen", "127.0.0.1:0") }()
+	go func() {
+		done <- runCLI(ctx, &stderr, "run", "--alertmanager-config", am, "--listen", "127.0.0.1:0", "--storage-path", filepath.Join(dir, "state"))
+	}()
 	waitFor(t, "start", func() bool { return strings.Contains(stderr.String(), "msg=started") })
 	cancel()
 	if code := <-done; code != 0 {

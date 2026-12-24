@@ -79,6 +79,9 @@ type AlertingRule struct {
 	// These fields are only used between evaluations and by them.
 	toRestore bool
 	restored  map[string]restored
+	// fired gives the start of the alerts that fired in a previous run. It is nil after
+	// the first evaluation.
+	fired FiredFunc
 	// written are the labels of the series that are not ended.
 	written   map[string]map[string]string
 	writtenAt time.Time
@@ -187,6 +190,9 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		if previous, ok := r.previousStart(labels); ok && previous.Before(activeAt) {
 			activeAt = previous
 		}
+		if previous, ok := r.previousFiring(labels); ok && previous.Before(activeAt) {
+			activeAt = previous
+		}
 		annotations := r.expandAnnotations(ctx, env, template.AnnotationData{
 			Labels:    annotationLabels(sample.Labels, replaced),
 			Value:     sample.Value,
@@ -255,8 +261,11 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 	r.mu.Lock()
 	r.alerts = next
 	r.mu.Unlock()
-	if r.restored != nil && !result.Partial {
-		r.endRestore()
+	if !result.Partial {
+		r.fired = nil
+		if r.restored != nil {
+			r.endRestore()
+		}
 	}
 	slices.SortFunc(changes, func(a, b Change) int {
 		return cmp.Compare(labelsKey(a.Alert.Labels), labelsKey(b.Alert.Labels))

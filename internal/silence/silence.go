@@ -38,15 +38,15 @@ const (
 // Silence mutes the alerts that match all its matchers. It is never changed once it is in
 // a store, only replaced.
 type Silence struct {
-	ID        string
-	Matchers  labels.Matchers
-	StartsAt  time.Time
-	EndsAt    time.Time
-	UpdatedAt time.Time
-	CreatedBy string
-	Comment   string
+	ID        string          `json:"id"`
+	Matchers  labels.Matchers `json:"matchers"`
+	StartsAt  time.Time       `json:"startsAt"`
+	EndsAt    time.Time       `json:"endsAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
+	CreatedBy string          `json:"createdBy"`
+	Comment   string          `json:"comment"`
 	// Annotations are free texts.
-	Annotations map[string]string
+	Annotations map[string]string `json:"annotations,omitempty"`
 }
 
 // State returns the state of the silence at a time.
@@ -85,12 +85,31 @@ func (s *Store) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.mu.Lock()
-			limit := time.Now().Add(-retention)
-			s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool { return !one.EndsAt.After(limit) })
-			s.mu.Unlock()
+			s.cleanup()
 		}
 	}
+}
+
+func (s *Store) cleanup() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit := time.Now().Add(-retention)
+	s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool { return !one.EndsAt.After(limit) })
+}
+
+// All returns the silences in the order of their creation, to store them.
+func (s *Store) All() []*Silence {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Clone(s.silences)
+}
+
+// Restore replaces the silences by those of a previous run.
+func (s *Store) Restore(silences []*Silence) {
+	s.mu.Lock()
+	s.silences = slices.Clone(silences)
+	s.mu.Unlock()
+	s.cleanup()
 }
 
 // Set creates a silence, or changes the one that has the same identifier. If the change
