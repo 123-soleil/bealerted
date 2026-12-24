@@ -13,7 +13,8 @@ logs() { docker logs "$NAME"; }
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
-docker run --rm "$IMAGE" version
+version=$(docker run --rm "$IMAGE" --version)
+[ "$version" = "bealerted $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")" ] || fail "the version is $version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
 

@@ -5,6 +5,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -20,6 +23,8 @@ func TestCLI(t *testing.T) {
 		wantUsage  bool
 	}{
 		{name: "version", args: []string{"version"}, wantStdout: "bealerted 1.2.3\n"},
+		{name: "version option", args: []string{"--version"}, wantStdout: "bealerted 1.2.3\n"},
+		{name: "version of a command", args: []string{"check", "--version"}, wantCode: 2, wantUsage: true},
 		{name: "no argument", wantCode: 2, wantUsage: true},
 		{name: "unknown command", args: []string{"unknown"}, wantCode: 2, wantUsage: true},
 		{name: "extra argument", args: []string{"version", "x"}, wantCode: 2, wantUsage: true},
@@ -46,6 +51,29 @@ func TestCLI(t *testing.T) {
 
 func runCLI(ctx context.Context, stderr io.Writer, args ...string) int {
 	return cli.Run(ctx, args, "", io.Discard, stderr)
+}
+
+// TestCLIBuild checks the version of a real program, with and without the one of the Makefile.
+func TestCLIBuild(t *testing.T) {
+	for name, tt := range map[string]struct {
+		flags []string
+		want  string
+	}{
+		"make":       {[]string{"-ldflags", "-X main.version=1.2.3"}, `^bealerted 1\.2\.3\n$`},
+		"no version": {[]string{"-buildvcs=false"}, `^bealerted dev\n$`},
+		"commit":     {[]string{"-buildvcs=auto"}, `^bealerted (dev|\d+\.\d+\.\d+.*)\n$`}, // The code may be without git.
+	} {
+		t.Run(name, func(t *testing.T) {
+			program := filepath.Join(t.TempDir(), "bealerted")
+			if output, err := exec.Command("go", append(append([]string{"build", "-o", program}, tt.flags...), "../cmd/bealerted")...).CombinedOutput(); err != nil { //nolint:gosec // Fixed arguments.
+				t.Fatalf("%v: %s", err, output)
+			}
+			output, err := exec.Command(program, "--version").Output() //nolint:gosec // The program above.
+			if err != nil || !regexp.MustCompile(tt.want).Match(output) {
+				t.Errorf("version = %q, %v, want %s", output, err, tt.want)
+			}
+		})
+	}
 }
 
 type failingWriter struct{}

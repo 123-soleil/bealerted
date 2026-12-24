@@ -52,14 +52,15 @@ Commands:
            --cluster-token-file <file> has a secret that all the instances share.
            --cluster-peer-timeout <duration> is how long each instance leaves to
            those before it to notify, 15s by default.
-  version  Show the version`
+  version, --version
+           Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
 // 0 on success, 1 on failure, 2 if the command line is wrong. Canceling the
 // context stops the program properly.
 func Run(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
 	switch {
-	case len(args) == 1 && args[0] == "version":
+	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
 		if _, err := fmt.Fprintln(stdout, "bealerted", version); err != nil {
 			return 1
 		}
