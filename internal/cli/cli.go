@@ -72,6 +72,12 @@ Commands:
            --max-points <number> is how many evaluations a query asks for, 1000
            by default. --rules-delay <duration> is the wait after each rule,
            until the storage shows its series to the next ones, 5s by default.
+  test-receiver --alertmanager-config <file> [--channel <name>]
+                [--label <name>=<value>] [--annotation <name>=<value>]
+                [--external-url <address>] <receiver>
+           Send a test alert to the channels of a receiver, then its end, and
+           show the result of each one. --channel only tests one, such as
+           'slack[0]'. --label and --annotation, repeated, change the alert.
   version, --version
            Show the version`
 
@@ -87,6 +93,10 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		return 0
 	case len(args) > 0 && args[0] == "replay":
 		if code, ok := replay(ctx, args[1:], stderr); ok {
+			return code
+		}
+	case len(args) > 0 && args[0] == "test-receiver":
+		if code, ok := testReceiver(ctx, args[1:], version, stdout, stderr); ok {
 			return code
 		}
 	case len(args) > 0 && (args[0] == "check" || args[0] == "run"):

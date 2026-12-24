@@ -31,6 +31,7 @@ files you already have.
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
 | [Notifications](https://bealerted.github.io/docs/channels.html): all the channels of Alertmanager, such as email, Slack, Microsoft Teams, PagerDuty or Jira, and twelve more, such as Matrix, SMS, Signal, Google Chat or ntfy | Available |
+| [Test of a receiver](https://bealerted.github.io/docs/channels.html#test), with a command or in ba-ui | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
