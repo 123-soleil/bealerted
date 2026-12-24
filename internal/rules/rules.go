@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/files"
 	"github.com/bealerted/bealerted/internal/query"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // File is a rule file.
@@ -56,6 +57,8 @@ type Group struct {
 	NotifierHeaders []Header
 	Debug           bool
 	Rules           []Rule
+	// Templates are those of the files, that the rules can call.
+	Templates *template.Set
 }
 
 // Header is an HTTP header.
@@ -118,21 +121,20 @@ func UnknownType(groupType string) error {
 // its query language.
 type Resolver func(datasource, groupType string) (string, query.Language, error)
 
-// Load reads the rule files that match the patterns, in the syntax of
-// filepath.Match. A pattern that matches no file is an error.
+// Load reads the rule files that match the patterns, see files.Match.
 //
-// See Parse for the resolver.
+// See Parse for the resolver and the templates.
 //
 // It reports every problem at once, joined in a single error. The files
 // returned with an error are the valid ones: they are only meant for a report,
 // not to be evaluated.
-func Load(resolve Resolver, patterns ...string) ([]File, error) {
+func Load(resolve Resolver, templates *template.Set, patterns ...string) ([]File, error) {
 	var (
 		paths []string
 		errs  []error
 	)
 	for _, pattern := range patterns {
-		matches, err := match(pattern)
+		matches, err := files.Match(pattern)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -142,34 +144,19 @@ func Load(resolve Resolver, patterns ...string) ([]File, error) {
 	slices.Sort(paths)
 	paths = slices.Compact(paths)
 
-	var files []File
+	var list []File
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		groups, err := Parse(path, data, resolve)
+		groups, err := Parse(path, data, resolve, templates)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		files = append(files, File{Path: path, Groups: groups})
+		list = append(list, File{Path: path, Groups: groups})
 	}
-	return files, errors.Join(errs...)
-}
-
-func match(pattern string) ([]string, error) {
-	// A path that exists is used as is, even with special characters in it.
-	if _, err := os.Stat(pattern); err == nil {
-		return []string{filepath.Clean(pattern)}, nil
-	}
-	matches, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", pattern, err)
-	}
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("%s: no such file", pattern)
-	}
-	return matches, nil
+	return list, errors.Join(errs...)
 }

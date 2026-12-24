@@ -4,6 +4,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/template"
 )
 
 // Parse reads the rule groups of a file. The name is only used in errors.
@@ -16,11 +17,13 @@ import (
 // value of the environment variable NAME, if it exists.
 //
 // It reports every problem at once, as *Error values joined in a single error.
-func Parse(name string, data []byte, resolve Resolver) ([]Group, error) {
+//
+// The templates are those that labels and annotations can call. They may be nil.
+func Parse(name string, data []byte, resolve Resolver, templates *template.Set) ([]Group, error) {
 	if resolve == nil {
 		resolve = resolveByType
 	}
-	p := &parser{Parser: document.NewParser(name), resolve: resolve, seen: map[string]bool{}}
+	p := &parser{Parser: document.NewParser(name), resolve: resolve, templates: templates, seen: map[string]bool{}}
 	p.Read(data, p.document)
 	if err := p.Err(); err != nil {
 		return nil, err
@@ -30,9 +33,10 @@ func Parse(name string, data []byte, resolve Resolver) ([]Group, error) {
 
 type parser struct {
 	*document.Parser
-	resolve Resolver
-	groups  []Group
-	seen    map[string]bool
+	resolve   Resolver
+	templates *template.Set
+	groups    []Group
+	seen      map[string]bool
 }
 
 func (p *parser) document(root *yaml.Node) {

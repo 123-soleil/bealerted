@@ -4,6 +4,7 @@ package remotewrite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -78,6 +79,13 @@ func (w *Writer) Write(series ...Series) {
 	if len(series) == 0 {
 		return
 	}
+	encoded := w.encode(series)
+	for _, s := range w.senders {
+		s.add(encoded)
+	}
+}
+
+func (w *Writer) encode(series []Series) [][]byte {
 	encoded := make([][]byte, len(series))
 	for i, s := range series {
 		labels := maps.Clone(w.labels)
@@ -87,9 +95,40 @@ func (w *Writer) Write(series ...Series) {
 		maps.Copy(labels, s.Labels)
 		encoded[i] = encode(labels, s.Samples)
 	}
-	for _, s := range w.senders {
-		s.add(encoded)
+	return encoded
+}
+
+// Push sends series to every server and waits for their answers. It does not use the
+// queues. The error tells whether another try may succeed, see IsTemporary.
+func (w *Writer) Push(ctx context.Context, series []Series) error {
+	encoded := w.encode(series)
+	errs := make([]error, len(w.senders))
+	var wg sync.WaitGroup
+	for i, s := range w.senders {
+		wg.Go(func() {
+			response, err := s.post(ctx, encoded)
+			if err == nil && response.StatusCode/100 != 2 {
+				err = response.Error()
+				if !delivery.Temporary(response.StatusCode) {
+					err = refusedError{err}
+				}
+			}
+			if err != nil {
+				errs[i] = fmt.Errorf("remote write %q: %w", s.name, err)
+			}
+		})
 	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+type refusedError struct{ error }
+
+// IsTemporary tells whether no server refused the series of Push: the others were only not
+// available. A server accepts the same samples twice.
+func IsTemporary(err error) bool {
+	var refused refusedError
+	return !errors.As(err, &refused)
 }
 
 // Run sends the series until the context is done. Those that remain wait for Flush
@@ -185,20 +224,7 @@ func (s *sender) send(ctx context.Context) (bool, error) {
 	if len(s.batch) == 0 {
 		return false, nil
 	}
-	var body []byte
-	for _, series := range s.batch {
-		body = protowire.AppendTag(body, 1, protowire.BytesType)
-		body = protowire.AppendBytes(body, series)
-	}
-	response, err := s.client.Post(ctx, httpclient.Request{
-		ContentType: "application/x-protobuf",
-		Body:        snappy.Encode(nil, body),
-		Headers: []document.Header{
-			{Name: "Content-Encoding", Value: "snappy"},
-			{Name: "X-Prometheus-Remote-Write-Version", Value: "0.1.0"},
-		},
-		MaxResponse: maxResponse,
-	})
+	response, err := s.post(ctx, s.batch)
 	if err != nil {
 		return false, err
 	}
@@ -216,6 +242,24 @@ func (s *sender) send(ctx context.Context) (bool, error) {
 	s.batch = nil
 	s.mu.Unlock()
 	return true, nil
+}
+
+// post sends a request and returns the answer, which may be a refusal.
+func (s *sender) post(ctx context.Context, batch [][]byte) (*httpclient.Response, error) {
+	var body []byte
+	for _, series := range batch {
+		body = protowire.AppendTag(body, 1, protowire.BytesType)
+		body = protowire.AppendBytes(body, series)
+	}
+	return s.client.Post(ctx, httpclient.Request{
+		ContentType: "application/x-protobuf",
+		Body:        snappy.Encode(nil, body),
+		Headers: []document.Header{
+			{Name: "Content-Encoding", Value: "snappy"},
+			{Name: "X-Prometheus-Remote-Write-Version", Value: "0.1.0"},
+		},
+		MaxResponse: maxResponse,
+	})
 }
 
 // encode returns a TimeSeries message.
