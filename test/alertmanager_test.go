@@ -502,7 +502,6 @@ func TestAlertmanagerCLI(t *testing.T) {
 		{[]string{"check", "--alertmanager-config", good}, 0, good + ": valid, routes: 1, receivers: 1, inhibition rules: 0\n", ""},
 		{[]string{"check", "--alertmanager-config", good, rule}, 0, "rules: 1\n", ""},
 		{[]string{"check", "--alertmanager-config", bad, rule}, 1, "rules: 1\n", "url or url_file is required"},
-		{[]string{"run", "--config", good, "--alertmanager-config", good, rule}, 2, "", "not defined"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := cli.Run(context.Background(), tt.args, "", &stdout, &stderr); code != tt.code || !strings.Contains(stdout.String(), tt.stdout) || !strings.Contains(stderr.String(), tt.stderr) {

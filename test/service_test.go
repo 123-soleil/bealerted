@@ -86,27 +86,26 @@ func startService(t *testing.T, conf string, files map[string]string) *running {
 	for name, content := range files {
 		r.write(name, content)
 	}
-	s, err := service.New(filepath.Join(r.dir, "bealerted.conf"), []string{filepath.Join(r.dir, "*.yml")}, "v1.2.3", slog.New(slog.NewTextHandler(r.logs, nil)))
+	s, err := service.New(service.Options{Config: filepath.Join(r.dir, "bealerted.conf"), Rules: []string{filepath.Join(r.dir, "*.yml")}, Version: "v1.2.3"}, slog.New(slog.NewTextHandler(r.logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.url = "http://" + listener.Addr().String()
+	r.serve(s)
+	return r
+}
+
+// runInBackground returns a function that stops it and waits.
+func runInBackground(f func(ctx context.Context)) func() {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		s.Run(ctx, listener, r.signals)
+		f(ctx)
 	}()
-	r.stop = sync.OnceFunc(func() {
+	return sync.OnceFunc(func() {
 		cancel()
 		<-done
 	})
-	t.Cleanup(r.stop)
-	return r
 }
 
 func (r *running) write(name, content string) {

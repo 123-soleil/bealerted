@@ -17,7 +17,7 @@ import (
 // The alerts keep their state, and the groups their schedule. The alerts of the
 // rules that do not exist anymore are resolved.
 func (e *Engine) Update(ctx context.Context, c *config.Config, files []rules.File) error {
-	next, err := New(c, files, e.log)
+	next, err := New(c, files, e.log, e.local...)
 	if err != nil {
 		return err
 	}

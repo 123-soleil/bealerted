@@ -12,12 +12,13 @@ import (
 	"github.com/bealerted/bealerted/internal/evaluation"
 )
 
-// Handler returns the HTTP API. The format of the rules and alerts is the one of
-// Prometheus.
+// Handler returns the HTTP API. The rules and alerts have the format of Prometheus, and
+// the received alerts the one of Alertmanager.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/rules", s.rules)
 	mux.HandleFunc("GET /api/v1/alerts", s.alerts)
+	s.alertmanagerAPI(mux)
 	mux.Handle("GET /metrics", s.metrics())
 	for _, path := range []string{"/-/healthy", "/-/ready", "/health"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
@@ -86,7 +87,7 @@ func newAPIAlerts(alerts []evaluation.Alert) []apiAlert {
 
 func (s *Service) alerts(w http.ResponseWriter, _ *http.Request) {
 	list := []apiAlert{}
-	for _, group := range s.engine.Status().Groups {
+	for _, group := range s.status().Groups {
 		for _, rule := range group.Rules {
 			list = append(list, newAPIAlerts(rule.Alerts)...)
 		}
@@ -120,7 +121,7 @@ func (s *Service) rules(w http.ResponseWriter, r *http.Request) {
 	}
 
 	groups := []apiGroup{}
-	for _, g := range s.engine.Status().Groups {
+	for _, g := range s.status().Groups {
 		if !selected("rule_group[]", g.Config.Name) || !selected("file[]", g.File) {
 			continue
 		}
