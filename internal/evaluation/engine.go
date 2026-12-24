@@ -33,6 +33,7 @@ type Engine struct {
 	mu       sync.RWMutex
 	config   *config.Config
 	groups   []*Group
+	sources  []*source
 	notifier *notify.Manager
 	writer   *remotewrite.Writer
 }
@@ -57,22 +58,20 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 	} else {
 		log.Warn("no Alertmanager in the configuration, alerts are only logged")
 	}
-	type source struct {
-		client           *datasource.Client
-		logs, prometheus bool
-	}
-	sources := map[string]source{}
+	sources := map[string]*source{}
+	var ordered []*source
 	for _, d := range c.Datasources {
-		client, err := datasource.New(d)
+		s, err := newSource(d, log)
 		if err != nil {
 			return nil, err
 		}
-		sources[d.Name] = source{client: client, logs: d.Type.Logs(), prometheus: d.Type == datasource.Prometheus}
+		sources[d.Name] = s
+		ordered = append(ordered, s)
 	}
 	if len(c.RemoteWrite) > 0 {
 		options.Writer = writer
 		if restorer, ok := sources[c.RestoreFrom]; ok {
-			options.Restorer = restorer.client
+			options.Restorer = restorer
 		} else {
 			log.Warn("no data source holds metrics, the state of the alerts cannot be restored after a restart")
 		}
@@ -81,7 +80,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 	}
 
 	e := &Engine{
-		log: log, local: local, config: c, notifier: notifier, writer: writer,
+		log: log, local: local, config: c, sources: ordered, notifier: notifier, writer: writer,
 		updates: make(chan *Engine), applied: make(chan struct{}), stopped: make(chan struct{}),
 	}
 	for _, file := range files {
@@ -90,20 +89,21 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 			if !ok {
 				return nil, fmt.Errorf("%s: group %q: unknown data source %q", file.Path, config.Name, config.Datasource)
 			}
-			if s.logs {
+			if s.config.Type.Logs() {
 				// It may be chosen by the name of the data source only.
 				config.Type = rules.TypeLogs
 			}
 			groupOptions := options
-			if !s.prometheus {
+			if s.config.Type != datasource.Prometheus {
 				groupOptions.Delay, groupOptions.Align = victoriaDelay, true
 			}
-			group, err := NewGroup(file.Path, config, groupOptions, s.client, log)
+			group, err := NewGroup(file.Path, config, groupOptions, s, log)
 			if err != nil {
 				return nil, err
 			}
 			if len(config.Rules) > 0 {
 				e.groups = append(e.groups, group)
+				s.use(config)
 			}
 		}
 	}
@@ -184,6 +184,9 @@ func (e *Engine) runUntilUpdate(ctx context.Context) *Engine {
 	var groups sync.WaitGroup
 	for _, group := range e.groups {
 		groups.Go(func() { group.Run(groupCtx) })
+	}
+	for _, s := range e.sources {
+		groups.Go(func() { s.run(groupCtx) })
 	}
 	defer groups.Wait()
 	defer stopGroups()

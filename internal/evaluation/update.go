@@ -38,6 +38,13 @@ func (e *Engine) apply(next *Engine) {
 	next.notifier.Adopt(e.notifier)
 	next.writer.Adopt(e.writer)
 
+	sources := match(e.sources, next.sources, func(a, b *source) bool { return a.config.Name == b.config.Name })
+	for i, s := range next.sources {
+		if sources[i] != nil {
+			s.adopt(sources[i])
+		}
+	}
+
 	previous := match(e.groups, next.groups,
 		func(a, b *Group) bool { return a.file == b.file && a.config.Name == b.config.Name },
 		func(a, b *Group) bool { return a.config.Name == b.config.Name },
@@ -67,7 +74,7 @@ func (e *Engine) apply(next *Engine) {
 
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.config, e.groups, e.notifier, e.writer = next.config, next.groups, next.notifier, next.writer
+	e.config, e.groups, e.sources, e.notifier, e.writer = next.config, next.groups, next.sources, next.notifier, next.writer
 }
 
 // match finds the previous version of each item. It tries each criterion in turn,

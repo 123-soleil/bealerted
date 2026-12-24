@@ -142,3 +142,23 @@ func TestIntegrationAlertmanager(t *testing.T) {
 		t.Errorf("alerts = %s, want none once resolved", got)
 	}
 }
+
+// The checks of the data sources must be accepted by all of them.
+func TestIntegrationSources(t *testing.T) {
+	for name, variable := range map[string]string{
+		"victoriametrics": "BEALERTED_TEST_VICTORIAMETRICS_URL", "victorialogs": "BEALERTED_TEST_VICTORIALOGS_URL", "prometheus": "BEALERTED_TEST_PROMETHEUS_URL",
+	} {
+		t.Run(name, func(t *testing.T) {
+			conf := "datasources: [{name: a, type: " + name + ", url: '" + serverURL(t, variable) + "'}]\n"
+			expr := "up"
+			if name == "victorialogs" {
+				expr = "'* | stats count() a'"
+			}
+			r := startService(t, conf, map[string]string{"r.yml": ruleGroup("g", "alert: A, expr: "+expr)})
+			waitFor(t, "check", func() bool { return r.sources()["a"].State != "unknown" })
+			if s := r.sources()["a"]; s.State != "up" {
+				t.Errorf("state = %+v", s)
+			}
+		})
+	}
+}

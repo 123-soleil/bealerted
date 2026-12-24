@@ -33,7 +33,7 @@ files you already have.
 | Silences, alerts and notifications kept across restarts | Available |
 | Debian and RPM packages, Docker image | Ready for the first release |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
-| [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: alerts, rules, silences and notifiers | Available |
+| [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: alerts, rules, silences, data sources and notifiers | Available |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -121,6 +121,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 
 - An unavailable data source never resolves an alert: when a query fails, alerts
   stay as they are, and Alertmanager keeps them active.
+- Each data source is checked every 30 seconds with a very small query, even if no rule
+  uses it: ba-ui and the metric `bealerted_datasource_up` tell when it is down.
 - An Alertmanager that is down receives the last state of each alert when it is
   back.
 - With `remote_write`, alerts keep their state after a restart: those that were

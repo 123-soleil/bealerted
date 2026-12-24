@@ -42,7 +42,9 @@ func newMetrics(t *testing.T, hosts map[string][]string) *metricServer {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.queries = append(m.queries, expr)
-		m.times[r.FormValue("time")] = true
+		if expr != "1" { // A check of the data source is not an evaluation.
+			m.times[r.FormValue("time")] = true
+		}
 		if expr == "error" {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -493,10 +495,12 @@ func TestReloadDuringEvaluation(t *testing.T) {
 	var blocked atomic.Bool
 	blocked.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		queries <- r.FormValue("time")
-		if blocked.Load() {
-			<-r.Context().Done()
-			return
+		if r.FormValue("query") != "1" { // Not a check of the data source.
+			queries <- r.FormValue("time")
+			if blocked.Load() {
+				<-r.Context().Done()
+				return
+			}
 		}
 		_, _ = io.WriteString(w, `{"status":"success","data":{"resultType":"vector","result":[]}}`)
 	}))
