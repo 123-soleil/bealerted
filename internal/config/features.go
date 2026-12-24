@@ -20,9 +20,10 @@ const (
 	DatasourceChecks Feature = "datasource_checks"
 	Metrics          Feature = "metrics"
 	HTTPReload       Feature = "http_reload"
+	NotifierFailures Feature = "notifier_failures"
 )
 
-var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload}
+var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierFailures}
 
 // Enabled tells whether a feature is enabled. It accepts a nil configuration.
 func (c *Config) Enabled(f Feature) bool { return c == nil || !c.disabled[f] }

@@ -601,7 +601,7 @@ func TestChannelRetry(t *testing.T) {
 				t.Errorf("last results = %+v, want the error %q", got, tt.err)
 			}
 			got.LastSent, got.LastError, got.LastErrorAt = time.Time{}, "", time.Time{}
-			if got != status {
+			if !reflect.DeepEqual(got, status) {
 				t.Errorf("status = %+v, want %+v", got, status)
 			}
 			if strings.Contains(n.logs.String(), "secret") {
@@ -935,6 +935,7 @@ func TestNotificationsCLI(t *testing.T) {
 		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --history-retention=1x " + rule, "history-retention"},
+		{"run --config " + conf + " --failure-retention=1x " + rule, "failure-retention"},
 		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},
 		{"check --alertmanager-config " + am + " --log-notifications", "Usage"},
 	} {

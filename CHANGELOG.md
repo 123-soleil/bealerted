@@ -18,6 +18,10 @@ change the configuration or the behavior: read its notes before an upgrade.
   `--config` no longer needs rules if its file only has `features`.
 - Notifiers in ba-ui: each receiver opens to show its channels. A channel whose last attempt
   failed is in red, with its error, without opening anything, and a filter shows only those.
+- Recent failures of each channel, in Notifiers: when, why, for which alerts, and whether the
+  notification was lost or sent later. They are kept for a day in the storage directory, so a
+  restart does not hide a channel in error: `--failure-retention` changes the duration, and
+  `0` or the feature `notifier_failures` disables them.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
 - Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program

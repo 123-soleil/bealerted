@@ -428,10 +428,19 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await hasNot('Reload the configuration')
     },
     async 'notifiers: channels in error'() {
-      const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, routes: [{matchers: [team="db"], receiver: db}]}
-receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "http://127.0.0.1:1/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+      // It refuses the first notification of this channel, answers to the second one, then stops.
+      let requests = 0
+      const server = http.createServer((request, response) => { request.resume(); response.writeHead(++requests === 2 ? 200 : 500).end('broken') })
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+      const broken = `http://127.0.0.1:${server.address().port}`
+      const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: db}]}
+receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
 `))
       await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"A"}},{"labels":{"alertname":"B","team":"db"}}]' })
+      for (let i = 0; i < 100 && requests < 2; i++) await sleep(50)
+      server.close()
+      server.closeAllConnections()
+      await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"C"}}]' })
       await visit(notifiers, 'notifiers')
       await page.until(`(document.querySelector('[aria-label="Refresh now"]').click(), document.body.innerText.includes('Channels in error: 1 / 4') && document.body.innerText.includes('ok'))`)
       // An error is visible without opening anything.
@@ -444,7 +453,9 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "http://127.
         [['webhook[0]', 'ok', false], ['webhook[1]', 'in error', true]])
       await click('webhook[1]', '.items')
       await has('Last error')
-      await has('none yet')
+      await has('Recent failures')
+      await has('sent later')
+      await has('Kept for 1d.')
       assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
       await shot('notifiers-error')
       for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {

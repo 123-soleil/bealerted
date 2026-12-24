@@ -41,6 +41,8 @@ type uiChannel struct {
 	LastSent    time.Time `json:"lastSent,omitzero"`
 	LastError   string    `json:"lastError"`
 	LastErrorAt time.Time `json:"lastErrorAt,omitzero"`
+	// Failures are the recent ones, the oldest first.
+	Failures []channels.Failure `json:"failures"`
 }
 
 type uiReceiver struct {
@@ -114,6 +116,8 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 		Cluster     *uiCluster    `json:"cluster"`
 		// History is null if it is disabled.
 		History *uiHistory `json:"history"`
+		// Failures tells how those of the notifications are kept, or is null.
+		Failures *uiHistory `json:"failures"`
 		// Disabled has the features that the configuration disables.
 		Disabled []config.Feature `json:"disabled"`
 	}{
@@ -137,7 +141,7 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 			}
 			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{
 				Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests,
-				State: state, LastSent: c.LastSent, LastError: c.LastError, LastErrorAt: c.LastErrorAt,
+				State: state, LastSent: c.LastSent, LastError: c.LastError, LastErrorAt: c.LastErrorAt, Failures: append([]channels.Failure{}, c.Failures...),
 			}
 		}
 		for _, receiver := range routing.Receivers {
@@ -152,6 +156,9 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	for _, f := range s.persistence.status() {
 		answer.Storage = append(answer.Storage, uiFile{f.name, !f.failed, f.savedAt})
+	}
+	if s.dispatcher != nil && s.options.FailureRetention > 0 && !s.options.LogNotifications {
+		answer.Failures = &uiHistory{s.persistence != nil, s.options.FailureRetention.Seconds()}
 	}
 	if s.history != nil {
 		answer.History = &uiHistory{s.history.Stored(), s.history.Retention().Seconds()}

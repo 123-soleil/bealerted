@@ -61,6 +61,8 @@ Commands:
            default.
            --history-retention <duration> is how long the history keeps an alert
            that is over, 90d by default. 0 disables the history.
+           --failure-retention <duration> is how long the failures of the
+           notifications are kept, 1d by default. 0 does not keep them.
            --cluster-peer <address>, repeated for each other instance, shares the
            silences and the notifications with bealerted that receive the same
            alerts. The address is the one of their API.
@@ -124,7 +126,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		webFile := flags.String("web-config-file", "", "")
 		templates := repeated(flags, "templates")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
-		var retention model.Duration
+		var retention, failures model.Duration
 		var instances clusterOptions
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
@@ -133,6 +135,8 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			storage = flags.String("storage-path", "data", "")
 			_ = retention.Set("90d")
 			flags.Var(&retention, "history-retention", "")
+			_ = failures.Set("1d")
+			flags.Var(&failures, "failure-retention", "")
 			instances.define(flags)
 		}
 		if err := flags.Parse(args[1:]); err != nil {
@@ -166,7 +170,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			}
 			options := service.Options{
 				Config: *configFile, Rules: patterns, Templates: *templates, Alertmanager: *alertmanagerFile,
-				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, HistoryRetention: time.Duration(retention), Version: version,
+				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, HistoryRetention: time.Duration(retention), FailureRetention: time.Duration(failures), Version: version,
 			}
 			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
 			return run(ctx, options, *address, instances, webOptions{*webFile, *external == ""}, stderr)

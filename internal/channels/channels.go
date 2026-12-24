@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/url"
 	"reflect"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,6 +32,8 @@ type Options struct {
 	ExternalURL *url.URL
 	Version     string
 	Log         *slog.Logger
+	// FailureRetention is how long the failures are listed. Zero means that they are not.
+	FailureRetention time.Duration
 }
 
 // Set has the channels of all the receivers of a configuration.
@@ -41,6 +42,9 @@ type Set struct {
 	log      *slog.Logger
 	order    []id
 	channels map[id]*entry
+	// changes counts those of the failures, even across the sets.
+	changes   *atomic.Uint64
+	retention time.Duration
 }
 
 type id struct{ receiver, channel string }
@@ -50,27 +54,7 @@ type entry struct {
 	settings any
 	counters *counters
 	last     *last
-}
-
-// last has the last results of a channel.
-type last struct {
-	mu     sync.Mutex
-	sentAt time.Time
-	// err is empty if the last attempt succeeded.
-	err      string
-	failedAt time.Time
-}
-
-func (l *last) success() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.sentAt, l.err, l.failedAt = time.Now().Round(0), "", time.Time{}
-}
-
-func (l *last) failure(err error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.err, l.failedAt = err.Error(), time.Now().Round(0)
+	failures *failures
 }
 
 type counters struct{ sent, failed, failedRequests atomic.Uint64 }
@@ -88,7 +72,10 @@ type sender interface {
 func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 	template := *c.Template
 	template.ExternalURL = options.ExternalURL
-	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}}
+	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}, changes: &atomic.Uint64{}, retention: options.FailureRetention}
+	if previous != nil {
+		s.changes = previous.changes
+	}
 	var errs []error
 	for _, receiver := range c.Receivers {
 		for _, channel := range receiver.Channels() {
@@ -98,10 +85,10 @@ func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 				errs = append(errs, fmt.Errorf("receiver %q: %s: %w", key.receiver, key.channel, err))
 				continue
 			}
-			e := &entry{sender, channel.Config, &counters{}, &last{}}
+			e := &entry{sender, channel.Config, &counters{}, &last{changes: s.changes}, &failures{}}
 			if previous != nil && previous.channels[key] != nil {
 				old := previous.channels[key]
-				e.counters = old.counters
+				e.counters, e.failures = old.counters, old.failures
 				if reflect.DeepEqual(e.settings, old.settings) { // Otherwise an error may be solved.
 					e.last = old.last
 				}
@@ -191,7 +178,7 @@ func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
 		return errors.New("unknown channel")
 	}
 	log := s.log.With("receiver", key.receiver, "channel", key.channel, "group", n.GroupKey)
-	attempts, err := channel.deliver(ctx, newMessage(s.template, n, log))
+	attempts, problem, err := channel.deliver(ctx, newMessage(s.template, n, log))
 	switch {
 	case err == nil:
 		channel.counters.sent.Add(1)
@@ -200,24 +187,35 @@ func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
 	case !errors.Is(ctx.Err(), context.Canceled): // It is not a reload.
 		channel.counters.failed.Add(1)
 		channel.last.failure(err)
+		problem = err
+	default:
+		problem = nil
+	}
+	if problem != nil && s.retention > 0 {
+		channel.failures.add(Failure{
+			At: time.Now().Round(0), Error: problem.Error(), Lost: err != nil, Attempts: attempts, Labels: n.GroupLabels, Alerts: len(n.Alerts),
+		}, s.retention)
+		s.changes.Add(1)
 	}
 	return err
 }
 
-func (e *entry) deliver(ctx context.Context, m *message) (int, error) {
+// deliver returns the number of attempts and the error of the last one that failed, even if the
+// next one succeeded.
+func (e *entry) deliver(ctx context.Context, m *message) (attempts int, problem, err error) {
 	try, err := e.prepare(m)
 	if m.err != nil {
-		return 0, m.err
+		return 0, nil, m.err
 	}
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	var last error
 	wait := firstRetry
-	for attempts := 1; ; attempts++ {
+	for attempts = 1; ; attempts++ {
 		err := try(ctx)
 		if err == nil {
-			return attempts, nil
+			return attempts, last, nil
 		}
 		e.counters.failedRequests.Add(1)
 		if ctx.Err() == nil { // The attempts may last: do not wait for the last one to show it.
@@ -230,14 +228,14 @@ func (e *entry) deliver(ctx context.Context, m *message) (int, error) {
 		var f *failure
 		known := errors.As(err, &f)
 		if known && f.permanent || ctx.Err() != nil {
-			return attempts, failed
+			return attempts, nil, failed
 		}
 		delay := wait
 		if known {
 			delay = max(delay, f.after)
 		}
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
-			return attempts, failed
+			return attempts, nil, failed
 		}
 		if last == nil || last.Error() != err.Error() {
 			m.log.Warn("notification not sent, trying again", "error", err, "retry_in", delay)
@@ -248,7 +246,7 @@ func (e *entry) deliver(ctx context.Context, m *message) (int, error) {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return attempts, failed
+			return attempts, nil, failed
 		}
 		wait = min(wait*3/2, lastRetry)
 	}
@@ -278,6 +276,8 @@ type Status struct {
 	// the rest of its address, which may be a secret.
 	LastError   string
 	LastErrorAt time.Time
+	// Failures are the recent ones, the oldest first.
+	Failures []Failure
 }
 
 // Status returns the state of the channels.
@@ -286,8 +286,11 @@ func (s *Set) Status() []Status {
 	for i, key := range s.order {
 		c, l := s.channels[key].counters, s.channels[key].last
 		l.mu.Lock()
-		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load(), l.sentAt, l.err, l.failedAt}
+		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load(), l.sentAt, l.err, l.failedAt, nil}
 		l.mu.Unlock()
+		if s.retention > 0 {
+			list[i].Failures = s.channels[key].failures.recent(s.retention)
+		}
 	}
 	return list
 }

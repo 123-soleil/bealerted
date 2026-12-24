@@ -1,4 +1,4 @@
-import { api, badge, button, count, dialog, facts, fold, h, search, select, since, time } from './lib.js'
+import { api, badge, button, count, dialog, duration, facts, fold, h, labelChips, search, select, since, time } from './lib.js'
 
 export const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {},
   h('thead', {}, h('tr', {}, heads.map((t, i) => h('th', { scope: 'col', class: i ? 'number' : undefined }, t)))),
@@ -68,7 +68,13 @@ function channelItem(page, status, r, c) {
       ['Notifications lost', c.failed.toLocaleString('en')],
       ['Failed attempts', c.failedRequests.toLocaleString('en')],
       ['Notifies resolved alerts', c.sendResolved ? 'yes' : 'no'],
-    ])),
+    ]), status.failures && c.failures.length > 0 && [
+      h('h3', {}, 'Recent failures'),
+      page.limit(c.failures.toReversed(), f => h('div', { class: 'failed-notification' },
+        h('div', {}, time(f.at), badge(f.lost ? 'lost' : 'sent later', f.lost ? 'firing' : 'pending'), count(f.alerts, 'alert') + (f.attempts > 1 ? `, ${f.attempts} attempts` : '')),
+        h('div', { class: 'failure' }, f.error), labelChips(f.labels)), `failures ${r.name} ${c.name}`),
+      h('p', { class: 'note' }, `Kept for ${duration(status.failures.retention)}${status.failures.stored ? '' : ', a restart clears them'}. At most the last 100.`),
+    ]),
   })
 }
 
