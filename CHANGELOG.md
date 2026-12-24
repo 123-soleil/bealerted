@@ -16,6 +16,8 @@ change the configuration or the behavior: read its notes before an upgrade.
   interface, home page, history, tests of the receivers, checks of the data sources, metrics
   and reload over HTTP. All of them are enabled by default. With `--alertmanager-config`,
   `--config` no longer needs rules if its file only has `features`.
+- Notifiers in ba-ui: each receiver opens to show its channels. A channel whose last attempt
+  failed is in red, with its error, without opening anything, and a filter shows only those.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
 - Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program

@@ -1,4 +1,4 @@
-import { api, badge, button, count, dialog, facts, fold, h, select } from './lib.js'
+import { api, badge, button, count, dialog, facts, fold, h, search, select, since, time } from './lib.js'
 
 export const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {},
   h('thead', {}, h('tr', {}, heads.map((t, i) => h('th', { scope: 'col', class: i ? 'number' : undefined }, t)))),
@@ -7,23 +7,31 @@ export const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {
 export const serverTable = servers => table(['Name', 'Sent', 'Waiting', 'Refused', 'Lost', 'Failed requests'],
   servers.map(s => [s.name, s.sent, s.pending, s.refused, s.dropped, s.failedRequests]))
 
+const states = { error: 'firing', ok: 'inactive', unused: 'muted' }
+const titles = { error: 'in error', ok: 'ok', unused: 'not used yet' }
+const inError = r => r.channels.filter(c => c.state === 'error')
+// A receiver is in error as soon as one of its channels is.
+const stateOf = r => ['error', 'ok'].find(state => r.channels.some(c => c.state === state)) ?? 'unused'
+
 export default {
   title: 'Notifiers',
   load: () => api('api/ui/v1/status'),
-  toolbar: () => [],
+  toolbar: page => page.status.receivers.length > 0 && !page.status.logNotifications ? [
+    select('State', [['', 'All'], ['error', 'In error'], ['ok', 'Ok'], ['unused', 'Not used yet']], page.get('state'), v => page.set({ state: v })),
+    search('Search', 'Filter by receiver, channel or error', page.get('search'), v => page.set({ search: v })),
+  ] : [],
   draw(page, status) {
+    const state = page.get('state'), words = page.get('search').toLowerCase().split(/\s+/).filter(Boolean)
+    const kept = status.receivers.filter(r => {
+      const all = [r.name, ...r.channels.flatMap(c => [c.name, c.lastError])].join('\n').toLowerCase()
+      return (!state || stateOf(r) === state) && words.every(word => all.includes(word))
+    })
+    const failing = status.receivers.flatMap(inError).length, channels = status.receivers.flatMap(r => r.channels).length
     return [
       status.logNotifications && h('p', { class: 'notice' }, 'This bealerted only logs its notifications: nobody receives them.'),
-      status.receivers.map(r => {
-        const sum = name => r.channels.reduce((n, c) => n + c[name], 0)
-        return fold(page, 'receiver ' + r.name, {
-          block: true,
-          name: [r.name, h('small', {}, r.channels.length ? r.channels.map(c => c.name).join(', ') : 'No channel: its alerts are not notified')],
-          badges: [badge(`sent: ${sum('sent')}`, 'ok'), sum('failed') ? badge(`failed: ${sum('failed')}`, 'firing') : null],
-          content: () => h('div', { class: 'details' }, r.channels.length > 0 && !status.logNotifications && !status.disabled.includes('receiver_tests') && h('div', { class: 'actions' }, button('Send a test', () => testForm(r))), table(['Channel', 'Resolved alerts', 'Sent', 'Failed', 'Failed attempts'],
-            r.channels.map(c => [c.name, c.sendResolved ? 'yes' : 'no', c.sent, c.failed, c.failedRequests]))),
-        })
-      }),
+      status.receivers.length > 0 && !status.logNotifications && h('p', { class: 'totals' }, h('span', {}, 'Channels in error: ', h('b', {}, `${failing} / ${channels}`)), h('span', {}, 'Receivers: ', h('b', {}, `${kept.length} / ${status.receivers.length}`))),
+      status.receivers.length > 0 && kept.length === 0 && h('p', { class: 'block empty' }, 'No receiver matches the filters.'),
+      page.limit(kept, r => receiverItem(page, status, r)),
       status.alertmanagers.length > 0 && h('section', { class: 'block card' }, h('h2', {}, count(status.alertmanagers.length, 'Alertmanager')), serverTable(status.alertmanagers)),
       status.discoveries.length > 0 && h('section', { class: 'block card' }, h('h2', {}, 'Discovery of the Alertmanagers'), h('div', { class: 'details' }, facts(status.discoveries.map(d =>
         [d.name, count(d.servers, 'Alertmanager'), d.error && h('div', { class: 'failure' }, d.error)])))),
@@ -31,6 +39,37 @@ export default {
       h('p', { class: 'totals' }, 'Counted since bealerted started.'),
     ]
   },
+}
+
+function receiverItem(page, status, r) {
+  const state = stateOf(r), failing = inError(r), shown = !status.logNotifications && r.channels.length > 0
+  return h('div', { class: 'block source ' + states[state] }, fold(page, 'receiver ' + r.name, {
+    state: states[state],
+    name: [r.name, h('small', {}, r.channels.length ? r.channels.map(c => c.name).join(', ') : 'No channel: its alerts are not notified'),
+      failing.map(c => h('small', { class: 'failure' }, `${c.name}: ${c.lastError}`))],
+    badges: [r.channels.length > 0 && h('span', {}, count(r.channels.length, 'channel')),
+      shown && badge(failing.length ? `in error: ${failing.length}` : titles[state], states[state])],
+    content: () => [
+      h('div', { class: 'items' }, r.channels.map(c => channelItem(page, status, r, c))),
+      shown && !status.disabled.includes('receiver_tests') && h('div', { class: 'details' }, h('div', { class: 'actions' }, button('Send a test', () => testForm(r)))),
+    ],
+  }))
+}
+
+function channelItem(page, status, r, c) {
+  return fold(page, `channel ${r.name} ${c.name}`, {
+    state: states[c.state],
+    name: [c.name, c.lastError && h('small', { class: 'failure' }, c.lastError)],
+    badges: [c.lastSent && h('span', {}, `sent ${since(c.lastSent)} ago`), !status.logNotifications && badge(titles[c.state], states[c.state])],
+    content: () => h('div', { class: 'details' }, facts([
+      ['Last notification sent', c.lastSent ? `${time(c.lastSent)}, ${since(c.lastSent)} ago` : 'none yet'],
+      c.lastError && ['Last error', `${time(c.lastErrorAt)}, ${since(c.lastErrorAt)} ago`, h('div', { class: 'failure' }, c.lastError)],
+      ['Notifications sent', c.sent.toLocaleString('en')],
+      ['Notifications lost', c.failed.toLocaleString('en')],
+      ['Failed attempts', c.failedRequests.toLocaleString('en')],
+      ['Notifies resolved alerts', c.sendResolved ? 'yes' : 'no'],
+    ])),
+  })
 }
 
 // testForm sends an alert that is not real, and shows what each channel answered.

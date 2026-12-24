@@ -159,6 +159,8 @@ main { flex: 1; width: 100%; padding: 0.75rem; outline: none; }
 .item > .fold { min-height: 2.25rem; border-radius: 0; }
 .source .item { margin: 0; border-radius: 8px; }
 .source .item > .fold { min-height: 2.85rem; border-radius: 0 8px 8px 0; }
+.source .items .item { margin-top: 0.6rem; border-radius: 3px 0 0 3px; }
+.source .items .item > .fold { min-height: 2.25rem; border-radius: 0; }
 .details { padding: 0.5rem 1.25rem 1.25rem; }
 .details h3 { margin: 1rem 0 0.5rem; font-size: inherit; text-align: center; }
 .facts { display: grid; grid-template-columns: minmax(8rem, 16.5rem) minmax(0, 1fr); gap: 0.75rem 0; margin: 0; }

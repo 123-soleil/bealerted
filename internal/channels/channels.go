@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"reflect"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -45,7 +47,30 @@ type id struct{ receiver, channel string }
 
 type entry struct {
 	sender
+	settings any
 	counters *counters
+	last     *last
+}
+
+// last has the last results of a channel.
+type last struct {
+	mu     sync.Mutex
+	sentAt time.Time
+	// err is empty if the last attempt succeeded.
+	err      string
+	failedAt time.Time
+}
+
+func (l *last) success() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.sentAt, l.err, l.failedAt = time.Now().Round(0), "", time.Time{}
+}
+
+func (l *last) failure(err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.err, l.failedAt = err.Error(), time.Now().Round(0)
 }
 
 type counters struct{ sent, failed, failedRequests atomic.Uint64 }
@@ -73,9 +98,13 @@ func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 				errs = append(errs, fmt.Errorf("receiver %q: %s: %w", key.receiver, key.channel, err))
 				continue
 			}
-			e := &entry{sender, &counters{}}
+			e := &entry{sender, channel.Config, &counters{}, &last{}}
 			if previous != nil && previous.channels[key] != nil {
-				e.counters = previous.channels[key].counters
+				old := previous.channels[key]
+				e.counters = old.counters
+				if reflect.DeepEqual(e.settings, old.settings) { // Otherwise an error may be solved.
+					e.last = old.last
+				}
 			}
 			s.order = append(s.order, key)
 			s.channels[key] = e
@@ -166,9 +195,11 @@ func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
 	switch {
 	case err == nil:
 		channel.counters.sent.Add(1)
+		channel.last.success()
 		log.Info("notification sent", "reason", string(n.Reason), "alerts", len(n.Alerts), "attempts", attempts)
 	case !errors.Is(ctx.Err(), context.Canceled): // It is not a reload.
 		channel.counters.failed.Add(1)
+		channel.last.failure(err)
 	}
 	return err
 }
@@ -189,6 +220,9 @@ func (e *entry) deliver(ctx context.Context, m *message) (int, error) {
 			return attempts, nil
 		}
 		e.counters.failedRequests.Add(1)
+		if ctx.Err() == nil { // The attempts may last: do not wait for the last one to show it.
+			e.last.failure(err)
+		}
 		if ctx.Err() != nil && last != nil {
 			err = last // It tells more than the end of the time.
 		}
@@ -238,14 +272,22 @@ type Status struct {
 	Receiver, Channel string
 	// Sent and Failed count notifications, FailedRequests the attempts that failed.
 	Sent, Failed, FailedRequests uint64
+	// LastSent is zero if nothing was sent since the start or a change of the settings.
+	LastSent time.Time
+	// LastError is empty if the last attempt succeeded. It may name a server, without
+	// the rest of its address, which may be a secret.
+	LastError   string
+	LastErrorAt time.Time
 }
 
 // Status returns the state of the channels.
 func (s *Set) Status() []Status {
 	list := make([]Status, len(s.order))
 	for i, key := range s.order {
-		c := s.channels[key].counters
-		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load()}
+		c, l := s.channels[key].counters, s.channels[key].last
+		l.mu.Lock()
+		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load(), l.sentAt, l.err, l.failedAt}
+		l.mu.Unlock()
 	}
 	return list
 }

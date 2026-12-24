@@ -36,6 +36,11 @@ type uiChannel struct {
 	Sent           uint64 `json:"sent"`
 	Failed         uint64 `json:"failed"`
 	FailedRequests uint64 `json:"failedRequests"`
+	// State is error if the last attempt failed, ok if it succeeded, or unused.
+	State       string    `json:"state"`
+	LastSent    time.Time `json:"lastSent,omitzero"`
+	LastError   string    `json:"lastError"`
+	LastErrorAt time.Time `json:"lastErrorAt,omitzero"`
 }
 
 type uiReceiver struct {
@@ -124,7 +129,16 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	if routing != nil {
 		counters := map[[2]string]uiChannel{}
 		for _, c := range set.Status() {
-			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests}
+			state := "ok"
+			if c.LastError != "" {
+				state = "error"
+			} else if c.LastSent.IsZero() {
+				state = "unused"
+			}
+			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{
+				Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests,
+				State: state, LastSent: c.LastSent, LastError: c.LastError, LastErrorAt: c.LastErrorAt,
+			}
 		}
 		for _, receiver := range routing.Receivers {
 			one := uiReceiver{receiver.Name, []uiChannel{}}

@@ -427,6 +427,33 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await has('datasource_checks, history, home_page, http_reload, receiver_tests')
       await hasNot('Reload the configuration')
     },
+    async 'notifiers: channels in error'() {
+      const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, routes: [{matchers: [team="db"], receiver: db}]}
+receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "http://127.0.0.1:1/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+`))
+      await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"A"}},{"labels":{"alertname":"B","team":"db"}}]' })
+      await visit(notifiers, 'notifiers')
+      await page.until(`(document.querySelector('[aria-label="Refresh now"]').click(), document.body.innerText.includes('Channels in error: 1 / 4') && document.body.innerText.includes('ok'))`)
+      // An error is visible without opening anything.
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('main .source')].map(e => [e.querySelector('.name').innerText.split('\\n')[0], e.querySelector('.badge')?.innerText ?? ''])`),
+        [['ops', 'in error: 1'], ['db', 'ok'], ['later', 'not used yet'], ['nobody', '']])
+      assert.match(await page.js(`document.querySelector('main .failure').innerText`), /^webhook\[1\]: .*connection refused/)
+      assert.equal((await names('.items .item')).length, 0)
+      await click('ops', 'main')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.items .item')].map(e => [e.querySelector('.name').innerText.split('\\n')[0], e.querySelector('.badge').innerText, e.classList.contains('firing')])`),
+        [['webhook[0]', 'ok', false], ['webhook[1]', 'in error', true]])
+      await click('webhook[1]', '.items')
+      await has('Last error')
+      await has('none yet')
+      assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
+      await shot('notifiers-error')
+      for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {
+        await fill(label, value)
+        assert.deepEqual(await names('main .source > .item > .fold > .name'), want, value)
+      }
+      await has('No receiver matches the filters.')
+      await fill('Search', '')
+    },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')
       await has('No channel: its alerts are not notified')
