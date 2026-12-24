@@ -11,6 +11,9 @@ change the configuration or the behavior: read its notes before an upgrade.
   to 1 GB: `--history-retention` changes the duration, and `0` disables the history.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
+- Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program
+  was writing it, removed all its servers. It is now an error, as in Prometheus, and the known
+  servers remain.
 
 ## 0.4.0 - 2026-12-24
 

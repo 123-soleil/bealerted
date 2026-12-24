@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -40,6 +42,11 @@ func (c Files) find(context.Context) ([]labels, error) {
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return nil, err
+			}
+			if len(bytes.TrimSpace(data)) == 0 && strings.EqualFold(filepath.Ext(path), ".json") {
+				// It is not valid JSON, and is likely being written: it does not mean that
+				// there are no servers.
+				return nil, fmt.Errorf("%s is empty", path)
 			}
 			var groups []Group
 			// JSON is also YAML.
