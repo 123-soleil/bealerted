@@ -1,7 +1,7 @@
 // Uses ba-ui in Firefox, on a real bealerted: make test-ui.
 // With SHOTS=directory, it also writes images of the pages.
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
@@ -90,8 +90,8 @@ let visits = 0
 const visit = (base, hash) => page.go(`${base}/ba-ui/?${++visits}#/${hash}`)
 
 try {
-  let base, alone;
-  [page, base, alone] = await Promise.all([open(), start('--config', config, '--alertmanager-config', routing, rules), start('--config', config, rules)])
+  page = await open() // First, to be closed if the rest fails.
+  const [base, alone] = await Promise.all([start('--config', config, '--alertmanager-config', routing, rules), start('--config', config, rules)])
   for (let i = 0; i < 100 && (await (await fetch(base + '/api/v2/alerts')).json()).length < 154; i++) await sleep(50)
 
   const steps = {
@@ -106,6 +106,7 @@ try {
       await has('Active since')
       await has(attack)
       assert.equal(await page.js('document.title'), 'Alerts - ba-ui')
+      assert.equal(await page.js('document.querySelector("footer").lastElementChild.innerText'), execFileSync(program, ['--version'], { encoding: 'utf8' }).trim())
       assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
       await click('alertname: HighLatency')
       await click('web2 is slow')

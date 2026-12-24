@@ -12,7 +12,7 @@ your rules, then groups the alerts and notifies the right people. It replaces
 files you already have.
 
 > [!WARNING]
-> **bealerted is young.** It has no release yet. Do not rely on it alone for monitoring.
+> **bealerted is young.** Do not rely on it alone for monitoring.
 
 ## Status
 
@@ -31,7 +31,7 @@ files you already have.
 | [Notifications](https://bealerted.github.io/docs/channels.html): Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
-| Debian and RPM packages, Docker image | Ready for the first release |
+| [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
 | [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: alerts, rules, silences, data sources and notifiers | Available |
 
@@ -45,13 +45,23 @@ feature is held back for one.
 
 ## Quick start
 
-There is no release yet. Building from source requires Go 1.26.12 or later,
-`make` and `git`:
+Download the package or the archive of your system from the
+[latest release](https://github.com/bealerted/bealerted/releases/latest), or use the image
+`ghcr.io/bealerted/bealerted`. The
+[installation guide](https://bealerted.github.io/docs/installation.html) describes each one.
+For example, on Debian or Ubuntu:
+
+```sh
+sudo apt install ./bealerted_*_amd64.deb
+bealerted --version
+```
+
+To build from source instead, you need Go 1.26.12 or later, `make` and `git`:
 
 ```sh
 git clone https://github.com/bealerted/bealerted.git
 cd bealerted
-make build
+make build # bin/bealerted
 ```
 
 Describe your servers in `bealerted.yml`:
@@ -88,14 +98,14 @@ groups:
 Check both files, then evaluate the rules:
 
 ```sh
-./bin/bealerted check --config bealerted.yml rules.yml
-./bin/bealerted run --config bealerted.yml rules.yml
+bealerted check --config bealerted.yml rules.yml
+bealerted run --config bealerted.yml rules.yml
 ```
 
 If you use Alertmanager, check that bealerted supports its configuration file:
 
 ```sh
-./bin/bealerted check --alertmanager-config alertmanager.yml
+bealerted check --alertmanager-config alertmanager.yml
 ```
 
 With this file, bealerted receives the alerts of Prometheus and vmalert, groups them with
@@ -105,7 +115,7 @@ Try it first next to your Alertmanager: `--log-notifications` logs the notificat
 instead of sending them.
 
 ```sh
-./bin/bealerted run --alertmanager-config alertmanager.yml --log-notifications
+bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
 

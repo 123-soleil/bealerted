@@ -2,8 +2,7 @@
 
 ## Supported versions
 
-There is no release yet: fixes go to `main`. During 0.x, only the latest
-release will receive security fixes.
+During 0.x, only the latest release receives security fixes.
 
 ## Reporting a vulnerability
 

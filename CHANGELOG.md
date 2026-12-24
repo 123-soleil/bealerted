@@ -3,7 +3,7 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.1.0 - 2026-12-24
 
 First version. It can replace vmalert, Prometheus Alertmanager, or both:
 
@@ -20,4 +20,14 @@ First version. It can replace vmalert, Prometheus Alertmanager, or both:
 - state kept across restarts, reload without interruption, metrics;
 - binaries, Debian and RPM packages, and a Docker image.
 
-Known limits: no authentication of the API and of the web interface.
+Known limits:
+
+- the API and the web interface have no authentication and no TLS: bealerted only listens on
+  `localhost` by default, put a reverse proxy in front of it to open it to other machines;
+- the channels that are not in the list above, such as PagerDuty or Opsgenie, give an error;
+- from vmalert, template files, relabeling of the alerts, replay and discovery of the
+  Alertmanagers are not supported.
+
+bealerted is young: do not rely on it alone for monitoring. The
+[migration guide](https://bealerted.github.io/docs/migration.html) explains how to try it next
+to your current tools.
