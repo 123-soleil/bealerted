@@ -20,6 +20,9 @@ fake servers: [tell us](https://github.com/bealerted/bealerted/issues) if one do
 There is nothing to change in the configuration of 0.1.0, and its state is kept. A file with
 the global settings of these channels, which 0.1.0 ignored, is now checked.
 
+SMS with OVHcloud are signed with SHA-1, which its API requires. The
+[security policy](SECURITY.md#accepted-exceptions) explains this exception.
+
 ## 0.1.0 - 2026-12-24
 
 First version. It can replace vmalert, Prometheus Alertmanager, or both:
