@@ -13,6 +13,7 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ba-ui", ui.Redirect)
 	mux.Handle("GET "+ui.Path, ui.Handler())
 	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
+	mux.HandleFunc("GET /api/ui/v1/datasources", s.uiSources)
 }
 
 type uiChannel struct {
@@ -114,4 +115,45 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 		}
 	}
 	write(w, http.StatusOK, answer)
+}
+
+type uiSource struct {
+	Name     string `json:"name"`
+	Type     string `json:"type"`
+	Language string `json:"language"`
+	// Address has no path and no parameter, which may hold a secret.
+	Address string `json:"address"`
+	// State is up, down or unknown.
+	State         string    `json:"state"`
+	Since         time.Time `json:"since,omitzero"`
+	LastCheck     time.Time `json:"lastCheck,omitzero"`
+	CheckDuration float64   `json:"checkDuration"`
+	LastError     string    `json:"lastError"`
+	Groups        int       `json:"groups"`
+	Rules         int       `json:"rules"`
+	Queries       uint64    `json:"queries"`
+	Failures      uint64    `json:"failures"`
+	Partial       uint64    `json:"partial"`
+	LastFailure   string    `json:"lastFailure"`
+	LastFailureAt time.Time `json:"lastFailureAt,omitzero"`
+}
+
+// uiSources gives the health of the data sources.
+func (s *Service) uiSources(w http.ResponseWriter, _ *http.Request) {
+	list := []uiSource{}
+	for _, source := range s.status().Sources {
+		state := "down"
+		if source.CheckedAt.IsZero() {
+			state = "unknown"
+		} else if source.Up() {
+			state = "up"
+		}
+		list = append(list, uiSource{
+			Name: source.Name, Type: string(source.Type), Language: string(source.Type.Language()), Address: source.Address,
+			State: state, Since: source.Since, LastCheck: source.CheckedAt, CheckDuration: source.CheckDuration.Seconds(), LastError: source.CheckError,
+			Groups: source.Groups, Rules: source.Rules, Queries: source.Queries, Failures: source.Failures, Partial: source.Partial,
+			LastFailure: source.LastFailure, LastFailureAt: source.LastFailureAt,
+		})
+	}
+	write(w, http.StatusOK, list)
 }

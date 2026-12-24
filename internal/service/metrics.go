@@ -43,6 +43,12 @@ var (
 	ruleSamples     = desc("rule_last_evaluation_samples", "Series given by the last evaluation of the rule.", "file", "group", "rule")
 	ruleAlerts      = desc("alerts", "Current alerts of the rule.", "file", "group", "rule", "state")
 
+	sourceUp       = desc("datasource_up", "Whether the last check of the data source succeeded.", "datasource")
+	sourceDuration = desc("datasource_check_duration_seconds", "Duration of the last check of the data source.", "datasource")
+	sourceQueries  = desc("datasource_queries_total", "Queries of the rules to the data source, failures included.", "datasource")
+	sourceFailures = desc("datasource_query_failures_total", "Queries of the rules to the data source that failed.", "datasource")
+	sourcePartial  = desc("datasource_partial_results_total", "Queries of the rules with a partial result.", "datasource")
+
 	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, with an Alertmanager configuration.")
 	alertGroups     = desc("alert_groups", "Groups of alerts of all the routes.")
 	receivedAlerts  = desc("received_alerts_total", "Alerts received by the API, invalid ones included.", "status")
@@ -84,6 +90,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
+		sourceUp, sourceDuration, sourceQueries, sourceFailures, sourcePartial,
 		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime, clusterPeer, clusterPosition,
 		receiverSent, receiverFailed, receiverFailures,
 	} {
@@ -115,6 +122,19 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	send(reloadTime, gauge, float64(at.Unix()))
 
 	status := c.service.status()
+	for _, source := range status.Sources {
+		if !source.CheckedAt.IsZero() {
+			up := 0.0
+			if source.Up() {
+				up = 1
+			}
+			send(sourceUp, gauge, up, source.Name)
+			send(sourceDuration, gauge, source.CheckDuration.Seconds(), source.Name)
+		}
+		send(sourceQueries, counter, float64(source.Queries), source.Name)
+		send(sourceFailures, counter, float64(source.Failures), source.Name)
+		send(sourcePartial, counter, float64(source.Partial), source.Name)
+	}
 	for _, group := range status.Groups {
 		id := []string{group.File, group.Config.Name}
 		send(groupInterval, gauge, group.Interval.Seconds(), id...)

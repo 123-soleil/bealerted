@@ -37,15 +37,17 @@ const metrics = http.createServer((request, response) => {
 await new Promise(resolve => metrics.listen(0, '127.0.0.1', resolve))
 const source = `http://127.0.0.1:${metrics.address().port}`
 
-const config = file('bealerted.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nremote_write: [{name: metrics, url: "${source}/write"}]\nevaluation_interval: 1s\n`)
+const config = file('bealerted.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}/hidden"}, {name: spare, type: victoriametrics, url: "http://127.0.0.1:1"}]\nremote_write: [{name: metrics, url: "${source}/write"}]\nrestore_from: metrics\nevaluation_interval: 1s\n`)
 const rules = file('rules.yml', `groups:
   - name: api
+    datasource: metrics
     rules:
       - {alert: HighLatency, expr: latency > 0, labels: {severity: page}, annotations: {summary: "{{ $labels.host }} is slow", runbook: "https://example.com/runbook", bad: "javascript:alert(1)"}}
       - {alert: Broken, expr: broken}
       - {alert: Quiet, expr: nothing}
       - {record: "a:b", expr: nothing}
   - name: other
+    datasource: metrics
     rules:
       - {alert: Attack, expr: attack, annotations: {summary: '{{ $labels.host }}'}}
       - {alert: Many, expr: many}
@@ -221,6 +223,30 @@ try {
       await click('Show all the rules')
       await has('Rules/groups: 7 / 2')
     },
+    async 'data sources: states, filters and links'() {
+      await visit(base, 'sources')
+      await has('Up: 1 / 2')
+      await has('connection refused')
+      await click('metrics', 'main')
+      await has('Up since')
+      await has('too many series')
+      await has('7 rules in 2 groups')
+      assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
+      await shot('sources')
+      for (const [label, value, want] of [['State', 'down', '0 / 1'], ['State', 'up', '1 / 1'], ['State', '', '1 / 2'], ['Type', 'victorialogs', '0 / 0'], ['Type', '', '1 / 2'], ['Search', 'REFUSED', '0 / 1'], ['Search', '', '1 / 2']]) {
+        await fill(label, value)
+        await page.until(`document.querySelector('.totals').innerText.startsWith(${JSON.stringify('Up: ' + want)})`)
+      }
+      await click('7 rules in 2 groups')
+      await has('Only the data source metrics')
+      await has('Rules/groups: 7 / 2')
+      await click('api', 'main')
+      await click('metrics', '.items')
+      await has('Only the data source metrics')
+      await has('Up since')
+      await visit(base, 'rules?datasource=spare')
+      await has('No rule matches the filters.')
+    },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')
       await has('No channel: its alerts are not notified')
@@ -255,13 +281,17 @@ try {
     },
     async 'narrow screen'() {
       await page.size(380, 800)
-      for (const name of ['alerts', 'rules', 'silences', 'notifiers', 'status']) {
+      for (const name of ['alerts', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
         await visit(base, name)
         await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
         await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')
         assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), name + ' is wider than the screen')
       }
       assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
+      await page.size(910, 800) // The narrowest with the whole menu.
+      await page.until('getComputedStyle(document.querySelector("nav")).display !== "none"')
+      assert(await page.js('document.querySelector("header").offsetHeight < 60 && document.documentElement.scrollWidth <= innerWidth'), 'the header is too wide')
+      await page.size(380, 800)
       await page.js('document.getElementById("menu").click()')
       await shot('narrow')
       await click('Rules', 'nav')
@@ -271,7 +301,7 @@ try {
     async 'without Alertmanager configuration'() {
       await visit(alone, 'silences')
       await has('Alerts/groups: 155 / 2')
-      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Notifiers', 'Status'])
+      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Data sources', 'Notifiers', 'Status'])
       await hasNot('New silence')
       await fill('State', 'pending')
       await has('Alerts/groups: 1 / 1')

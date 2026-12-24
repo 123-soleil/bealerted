@@ -19,12 +19,12 @@ export default {
     search('Search', 'Filter by group, rule or expression', page.get('search'), v => page.set({ search: v })),
   ],
   draw(page, groups) {
-    const [type, state, text, group, rule] = ['type', 'state', 'search', 'group', 'rule'].map(name => page.get(name))
+    const [type, state, text, group, rule, source] = ['type', 'state', 'search', 'group', 'rule', 'datasource'].map(name => page.get(name))
     const words = text.toLowerCase().split(/\s+/).filter(Boolean)
     const matches = (g, r) => {
       const all = `${g.name}\n${g.file}\n${r.name}\n${r.query}`.toLowerCase()
       return (!type || r.type === type) && (!state || statesOf(r).includes(state)) && words.every(word => all.includes(word)) &&
-        (!group || g.name === group) && (!rule || r.name === rule)
+        (!group || g.name === group) && (!source || g.datasource === source) && (!rule || r.name === rule)
     }
     const kept = groups.map(g => ({ ...g, rules: g.rules.map((r, index) => ({ ...r, index })).filter(r => matches(g, r)) })).filter(g => g.rules.length)
     const total = list => `${list.reduce((n, g) => n + g.rules.length, 0)} / ${list.length}`
@@ -35,7 +35,7 @@ export default {
       }
     }
     return [
-      (group || rule) && h('p', { class: 'notice' }, `Only ${[group && `the group ${group}`, rule && `the rule ${rule}`].filter(Boolean).join(', ')}. `, h('a', { href: '#/rules' }, 'Show all the rules')),
+      (group || rule || source) && h('p', { class: 'notice' }, `Only ${[group && `the group ${group}`, rule && `the rule ${rule}`, source && `the data source ${source}`].filter(Boolean).join(', ')}. `, h('a', { href: '#/rules' }, 'Show all the rules')),
       h('p', { class: 'totals' }, h('span', {}, 'Rules/groups: ', h('b', {}, total(kept))), h('span', {}, 'Total: ', h('b', {}, total(groups)))),
       kept.length === 0 && h('p', { class: 'block empty' }, page.status.rules ? 'No rule matches the filters.' : 'This bealerted does not evaluate rules, it only receives alerts.'),
       page.limit(kept, g => fold(page, `group ${g.file} ${g.name}`, {
@@ -43,7 +43,7 @@ export default {
         name: [g.name, h('small', {}, g.file)],
         badges: Object.keys(states).map(s => [s, g.rules.filter(r => statesOf(r).includes(s)).length]).filter(([, n]) => n).map(([s, n]) => badge(`${s}: ${n}`, states[s])),
         content: () => h('div', { class: 'items' },
-          facts([['Interval', duration(g.interval)], g.datasource && ['Data source', g.datasource], ['Last evaluation', `${time(g.lastEvaluation)}, in ${g.evaluationTime.toFixed(3)}s`]]),
+          facts([['Interval', duration(g.interval)], g.datasource && ['Data source', h('a', { href: '#/sources?' + new URLSearchParams({ name: g.datasource }) }, g.datasource)], ['Last evaluation', `${time(g.lastEvaluation)}, in ${g.evaluationTime.toFixed(3)}s`]]),
           page.limit(g.rules, r => ruleItem(page, g, r), g.file + g.name)),
       })),
     ]

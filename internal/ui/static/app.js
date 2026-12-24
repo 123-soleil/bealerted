@@ -3,9 +3,10 @@ import { api, button, dialog, h, icon, select, settings } from './lib.js'
 import notifiers from './notifiers.js'
 import rules from './rules.js'
 import silences from './silences.js'
+import sources from './sources.js'
 import status from './status.js'
 
-const pages = { alerts, rules, silences, notifiers, status }
+const pages = { alerts, rules, silences, sources, notifiers, status }
 const main = document.getElementById('main'), nav = document.getElementById('nav'), menu = document.getElementById('menu')
 // How many lines are shown before a button.
 const lines = 100
@@ -103,7 +104,7 @@ async function route() {
     return
   }
   if (mine !== visit) return // Another page was opened meanwhile.
-  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (name !== 'rules' || state.rules))
+  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules))
   if (!visible.includes(parts[0])) parts.splice(0, parts.length, 'alerts')
   const name = parts[0]
   nav.replaceChildren(...visible.map(p => h('a', { href: '#/' + p, 'aria-current': p === name ? 'page' : undefined }, pages[p].title)))

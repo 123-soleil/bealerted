@@ -11,6 +11,8 @@ import (
 // Status describes an engine.
 type Status struct {
 	Groups []GroupStatus
+	// Sources are the data sources, in the order of the configuration.
+	Sources []SourceStatus
 	// Alertmanagers and RemoteWrite describe what is sent to each server.
 	Alertmanagers []delivery.Status
 	RemoteWrite   []delivery.Status
@@ -39,9 +41,12 @@ type RuleStatus struct {
 // Status returns the current state of the engine.
 func (e *Engine) Status() Status {
 	e.mu.RLock()
-	groups, notifier, writer := e.groups, e.notifier, e.writer
+	groups, sources, notifier, writer := e.groups, e.sources, e.notifier, e.writer
 	e.mu.RUnlock()
 	status := Status{Alertmanagers: notifier.Status(), RemoteWrite: writer.Status()}
+	for _, s := range sources {
+		status.Sources = append(status.Sources, s.status())
+	}
 	for _, group := range groups {
 		status.Groups = append(status.Groups, group.Status())
 	}

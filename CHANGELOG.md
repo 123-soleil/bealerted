@@ -14,8 +14,8 @@ First version. It can replace vmalert, Prometheus Alertmanager, or both:
 - ten channels: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat,
   Slack, Telegram and webhooks;
 - silences and inhibition, with the API of Alertmanager, which `amtool` can use;
-- ba-ui, a web interface to see the alerts, the rules and the notifiers, and to manage the
-  silences;
+- ba-ui, a web interface to see the alerts, the rules, the health of the data sources and
+  the notifiers, and to manage the silences;
 - several instances that share the silences and notify only once;
 - state kept across restarts, reload without interruption, metrics;
 - binaries, Debian and RPM packages, and a Docker image.
