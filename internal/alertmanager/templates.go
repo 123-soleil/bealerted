@@ -83,12 +83,13 @@ func (t *templates) load(p *parser, n *yaml.Node) {
 	if !valid {
 		return
 	}
-	_, root, err := newTemplate(p.result.Templates)
+	loaded, root, err := newTemplate(p.result.Templates)
 	if err != nil {
 		p.Errorf(n, "invalid template files: %w", err)
 		return
 	}
 	t.root = root
+	p.result.Template = loaded
 	for _, defined := range root.Templates() {
 		if name := t.missing(defined); name != "" {
 			p.Errorf(n, "template %q uses the template %q, which is not defined", defined.Name(), name)

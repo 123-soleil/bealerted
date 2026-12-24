@@ -131,7 +131,7 @@ func TestAlertStore(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { test(t, alertstore.New()) })
+			synctest.Test(t, func(t *testing.T) { test(t, alertstore.New(nil)) })
 		})
 	}
 }
@@ -322,7 +322,7 @@ func TestReceiveAPI(t *testing.T) {
 		{"GET", "/api/v2/status", 200, `"version":"v1.2.3"`},
 		{"GET", "/api/v2/status", 200, `"status":"disabled"`},
 		{"GET", "/api/v2/silences", 501, "not support this yet"},
-		{"GET", "/api/v2/alerts/groups", 501, "not support this yet"},
+		{"GET", "/api/v2/alerts/groups", 200, "[]"},
 		{"GET", "/api/v1/alerts", 200, `"alerts":[]`},
 		{"GET", "/api/v1/rules", 200, `"groups":[]`},
 	} {
@@ -415,4 +415,12 @@ func (r *running) serve(s *service.Service) {
 	r.url = "http://" + listener.Addr().String()
 	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, listener, r.signals) })
 	r.t.Cleanup(r.stop)
+}
+
+func (r *running) getJSON(path string, result any) {
+	r.t.Helper()
+	status, body := r.request("GET", path)
+	if err := json.Unmarshal([]byte(body), result); err != nil || status != 200 {
+		r.t.Fatalf("status %d, %v: %s", status, err, body)
+	}
 }

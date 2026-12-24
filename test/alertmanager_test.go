@@ -3,9 +3,11 @@ package test
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -510,5 +512,36 @@ func TestAlertmanagerCLI(t *testing.T) {
 	}
 	if code := cli.Run(context.Background(), []string{"check", "--alertmanager-config", good}, "", failingWriter{}, &bytes.Buffer{}); code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
+	}
+}
+
+func TestAlertmanagerChannelList(t *testing.T) {
+	c := parseRouting(t, `
+route: {receiver: a}
+receivers:
+  - name: a
+    discord_configs: [{webhook_url: "http://a"}]
+    email_configs: [{to: a@example.com, from: b@example.com, smarthost: "localhost:25"}]
+    msteams_configs: [{webhook_url: "http://a"}]
+    msteamsv2_configs: [{webhook_url: "http://a"}]
+    rocketchat_configs: [{channel: a, token_id: a, token: a}]
+    slack_configs: [{api_url: "http://a"}, {api_url: "http://b", send_resolved: true}]
+    telegram_configs: [{chat_id: 1, bot_token: a}]
+    webhook_configs: [{url: "http://a", send_resolved: false}]
+    googlechat_configs: [{webhook_url: "http://a"}]
+    gotify_configs: [{url: "http://a", token: a}]
+    ntfy_configs: [{topic: a}]`)
+	var got []string
+	for _, channel := range c.Receiver("a").Channels() {
+		got = append(got, fmt.Sprintf("%s %T %v", channel, channel.Config, channel.SendResolved))
+	}
+	want := []string{
+		"discord[0] alertmanager.Discord true", "email[0] alertmanager.Email false", "msteams[0] alertmanager.MSTeams true",
+		"msteamsv2[0] alertmanager.MSTeams true", "rocketchat[0] alertmanager.RocketChat false", "slack[0] alertmanager.Slack false",
+		"slack[1] alertmanager.Slack true", "telegram[0] alertmanager.Telegram true", "webhook[0] alertmanager.Webhook false",
+		"googlechat[0] alertmanager.GoogleChat true", "gotify[0] alertmanager.Gotify true", "ntfy[0] alertmanager.Ntfy true",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("channels:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

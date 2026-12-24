@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	_ "time/tzdata" // For the time zones of the time intervals, on systems without them.
 
 	"github.com/bealerted/bealerted/internal/cli"
 )
