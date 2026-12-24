@@ -42,6 +42,10 @@ var (
 	ruleSamples     = desc("rule_last_evaluation_samples", "Series given by the last evaluation of the rule.", "file", "group", "rule")
 	ruleAlerts      = desc("alerts", "Current alerts of the rule.", "file", "group", "rule", "state")
 
+	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, with an Alertmanager configuration.")
+	receivedAlerts  = desc("received_alerts_total", "Alerts received by the API, invalid ones included.", "status")
+	receivedInvalid = desc("received_alerts_invalid_total", "Invalid alerts received by the API.")
+
 	alertDelivery  = newDeliveryDescs("notifications", "alerts", "alertmanager")
 	sampleDelivery = newDeliveryDescs("remote_write", "samples", "remote_write")
 )
@@ -66,6 +70,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
+		activeAlerts, receivedAlerts, receivedInvalid,
 	} {
 		ch <- d
 	}
@@ -83,7 +88,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	const gauge, counter = prometheus.GaugeValue, prometheus.CounterValue
 
-	send(buildInfo, gauge, 1, c.service.version, runtime.Version())
+	send(buildInfo, gauge, 1, c.service.options.Version, runtime.Version())
 	c.service.mu.Lock()
 	failed, at := c.service.reloadFailed, c.service.reloadedAt
 	c.service.mu.Unlock()
@@ -94,7 +99,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	send(reloadSuccess, gauge, success)
 	send(reloadTime, gauge, float64(at.Unix()))
 
-	status := c.service.engine.Status()
+	status := c.service.status()
 	for _, group := range status.Groups {
 		id := []string{group.File, group.Config.Name}
 		send(groupInterval, gauge, group.Interval.Seconds(), id...)
@@ -125,6 +130,13 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			send(d.failures, counter, float64(s.Failures), s.Name)
 			send(d.pending, gauge, float64(s.Pending), s.Name)
 		}
+	}
+	if c.service.options.Alertmanager != "" {
+		received := &c.service.received
+		send(activeAlerts, gauge, float64(len(c.service.store.Active())))
+		send(receivedAlerts, counter, float64(received.firing.Load()), "firing")
+		send(receivedAlerts, counter, float64(received.resolved.Load()), "resolved")
+		send(receivedInvalid, counter, float64(received.invalid.Load()))
 	}
 	deliveries(alertDelivery, status.Alertmanagers)
 	deliveries(sampleDelivery, status.RemoteWrite)

@@ -28,6 +28,7 @@ additional features.
 | Recording rules, and alert state kept across restarts | Available |
 | Configuration reload, metrics and API | Available |
 | Check an Alertmanager configuration file | Available |
+| Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
 | Routing, grouping, silences, inhibition and notifications | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
@@ -94,6 +95,15 @@ it with the same configuration file:
 ./bin/bealerted check --alertmanager-config alertmanager.yml
 ```
 
+bealerted can also receive the alerts of Prometheus and vmalert, like Alertmanager. It
+only lists them for now, with their receivers: **it does not send notifications yet**, so
+keep your Alertmanager.
+
+```sh
+./bin/bealerted run --alertmanager-config alertmanager.yml
+curl http://localhost:8880/api/v2/alerts
+```
+
 `check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
@@ -112,6 +122,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   firing fire again at the first evaluation.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
+- Received alerts are kept in memory: they are lost when bealerted stops, until the
+  servers send them again.
 - The API has no authentication, so it only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
@@ -132,7 +144,7 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 - [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):
-  what is supported in an existing file
+  what is supported in an existing file, and how to receive alerts
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

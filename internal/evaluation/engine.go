@@ -22,7 +22,8 @@ const victoriaDelay = 30 * time.Second
 
 // Engine evaluates the rule groups.
 type Engine struct {
-	log *slog.Logger
+	log   *slog.Logger
+	local []notify.Local
 	// updates receives the engines that replace this one.
 	updates chan *Engine
 	applied chan struct{}
@@ -36,12 +37,13 @@ type Engine struct {
 	writer   *remotewrite.Writer
 }
 
-// New returns an engine for rules loaded with the resolver of the configuration.
-func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error) {
+// New returns an engine for rules loaded with the resolver of the configuration. Local
+// receives the alerts too.
+func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify.Local) (*Engine, error) {
 	if err := Check(c, files); err != nil {
 		return nil, err
 	}
-	notifier, err := notify.New(c.Alertmanagers, c.External.Labels, c.External.URL, log)
+	notifier, err := notify.New(c.Alertmanagers, c.External.Labels, c.External.URL, log, local...)
 	if err != nil {
 		return nil, err
 	}
@@ -50,7 +52,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error
 		return nil, err
 	}
 	options := Options{Interval: c.EvaluationInterval, External: c.External, ResendDelay: c.ResendDelay}
-	if len(c.Alertmanagers) > 0 {
+	if len(c.Alertmanagers)+len(local) > 0 {
 		options.Notifier = notifier
 	} else {
 		log.Warn("no Alertmanager in the configuration, alerts are only logged")
@@ -79,7 +81,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger) (*Engine, error
 	}
 
 	e := &Engine{
-		log: log, config: c, notifier: notifier, writer: writer,
+		log: log, local: local, config: c, notifier: notifier, writer: writer,
 		updates: make(chan *Engine), applied: make(chan struct{}), stopped: make(chan struct{}),
 	}
 	for _, file := range files {

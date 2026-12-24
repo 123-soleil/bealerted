@@ -1,0 +1,277 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"regexp"
+	"runtime"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/notify"
+)
+
+// maxAlertsBody is the maximum size of a request that sends alerts.
+const maxAlertsBody = 32 << 20
+
+// alertmanagerAPI adds the API of Alertmanager, version 2.
+func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
+	if s.options.Alertmanager == "" {
+		mux.HandleFunc("/api/v2/", func(w http.ResponseWriter, _ *http.Request) {
+			write(w, http.StatusNotFound, "bealerted is started without --alertmanager-config")
+		})
+		return
+	}
+	mux.HandleFunc("GET /api/v2/status", s.alertmanagerStatus)
+	mux.HandleFunc("GET /api/v2/receivers", s.receivers)
+	mux.HandleFunc("GET /api/v2/alerts", s.receivedAlerts)
+	mux.HandleFunc("POST /api/v2/alerts", s.receiveAlerts)
+	for _, path := range []string{"/api/v2/alerts/groups", "/api/v2/silences", "/api/v2/silence/"} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
+			write(w, http.StatusNotImplemented, "bealerted does not support this yet")
+		})
+	}
+}
+
+// receiveRules stores the alerts of the rules.
+func (s *Service) receiveRules(alerts []notify.Alert) {
+	list := make([]model.Alert, len(alerts))
+	for i, a := range alerts {
+		list[i] = model.Alert{
+			Labels: labelSet(a.Labels), Annotations: labelSet(a.Annotations),
+			StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
+		}
+	}
+	for _, err := range s.store.Receive(list, 0) {
+		s.log.Error("invalid alert from a rule", "error", err)
+	}
+}
+
+func labelSet(texts map[string]string) model.LabelSet {
+	set := make(model.LabelSet, len(texts))
+	for name, value := range texts {
+		set[model.LabelName(name)] = model.LabelValue(value)
+	}
+	return set
+}
+
+type postedAlert struct {
+	Labels       map[string]string `json:"labels"`
+	Annotations  map[string]string `json:"annotations"`
+	StartsAt     postedTime        `json:"startsAt"`
+	EndsAt       postedTime        `json:"endsAt"`
+	GeneratorURL string            `json:"generatorURL"`
+}
+
+// postedTime accepts the formats of Alertmanager. An empty text is no time.
+type postedTime struct{ time.Time }
+
+func (t *postedTime) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil || text == "" {
+		return err
+	}
+	for _, format := range []string{time.RFC3339, "2006-01-02T15:04:05Z0700", "2006-01-02T15:04:05", "2006-01-02 15:04:05", time.DateOnly} {
+		if parsed, err := time.Parse(format, text); err == nil {
+			t.Time = parsed
+			return nil
+		}
+	}
+	return fmt.Errorf("invalid time %q", text)
+}
+
+func (s *Service) receiveAlerts(w http.ResponseWriter, r *http.Request) {
+	refuse := func(status int, err error) {
+		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", err)
+		write(w, status, err.Error())
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))
+	if err != nil {
+		status := http.StatusBadRequest
+		if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		refuse(status, err)
+		return
+	}
+	var posted []postedAlert
+	if err := json.Unmarshal(body, &posted); err != nil {
+		refuse(http.StatusBadRequest, fmt.Errorf("invalid alerts: %w", err))
+		return
+	}
+	now := time.Now()
+	list := make([]model.Alert, len(posted))
+	for i, a := range posted {
+		list[i] = model.Alert{
+			Labels: labelSet(a.Labels), Annotations: labelSet(a.Annotations),
+			StartsAt: a.StartsAt.Time, EndsAt: a.EndsAt.Time, GeneratorURL: a.GeneratorURL,
+		}
+		if a.EndsAt.IsZero() || a.EndsAt.After(now) {
+			s.received.firing.Add(1)
+		} else {
+			s.received.resolved.Add(1)
+		}
+	}
+	errs := s.store.Receive(list, s.alertmanager().ResolveTimeout)
+	s.received.invalid.Add(uint64(len(errs)))
+	if len(errs) > 0 {
+		refuse(http.StatusBadRequest, errors.Join(errs...))
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+type name struct {
+	Name string `json:"name"`
+}
+
+type receivedAlert struct {
+	Labels       model.LabelSet `json:"labels"`
+	Annotations  model.LabelSet `json:"annotations"`
+	StartsAt     time.Time      `json:"startsAt"`
+	EndsAt       time.Time      `json:"endsAt"`
+	UpdatedAt    time.Time      `json:"updatedAt"`
+	Fingerprint  string         `json:"fingerprint"`
+	GeneratorURL string         `json:"generatorURL,omitempty"`
+	Receivers    []name         `json:"receivers"`
+	Status       alertStatus    `json:"status"`
+}
+
+type alertStatus struct {
+	State       string   `json:"state"`
+	SilencedBy  []string `json:"silencedBy"`
+	InhibitedBy []string `json:"inhibitedBy"`
+	MutedBy     []string `json:"mutedBy"`
+}
+
+func (s *Service) receivedAlerts(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	active := true
+	for _, param := range []string{"active", "silenced", "inhibited", "unprocessed"} {
+		text := query.Get(param)
+		if text == "" {
+			continue
+		}
+		value, err := strconv.ParseBool(text)
+		if err != nil {
+			write(w, http.StatusBadRequest, fmt.Sprintf("invalid %s, want true or false", param))
+			return
+		}
+		if param == "active" {
+			active = value
+		}
+	}
+	filter, err := matchers(query["filter"])
+	if err != nil {
+		write(w, http.StatusBadRequest, "invalid filter: "+err.Error())
+		return
+	}
+	c := s.alertmanager()
+	receivers, err := selectReceivers(c, query["receiver_matchers"])
+	if err != nil {
+		write(w, http.StatusBadRequest, "invalid receiver_matchers: "+err.Error())
+		return
+	}
+	receiver, err := regexp.Compile("^(?:" + query.Get("receiver") + ")$")
+	if err != nil {
+		write(w, http.StatusBadRequest, "invalid receiver: "+err.Error())
+		return
+	}
+	list := []receivedAlert{}
+	for _, a := range s.store.Active() {
+		// All the alerts are active: there are no silences nor inhibitions yet.
+		if !active || !filter.Matches(a.Labels) {
+			continue
+		}
+		names := []name{}
+		selected := false
+		for _, route := range c.Route.Match(a.Labels) {
+			names = append(names, name{route.Receiver})
+			_, matches := receivers[route.Receiver]
+			selected = selected || matches && (query.Get("receiver") == "" || receiver.MatchString(route.Receiver))
+		}
+		if !selected {
+			continue
+		}
+		annotations := a.Annotations
+		if annotations == nil {
+			annotations = model.LabelSet{}
+		}
+		list = append(list, receivedAlert{
+			Labels: a.Labels, Annotations: annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, UpdatedAt: a.UpdatedAt,
+			Fingerprint: a.Fingerprint().String(), GeneratorURL: a.GeneratorURL, Receivers: names,
+			Status: alertStatus{State: "active", SilencedBy: []string{}, InhibitedBy: []string{}, MutedBy: []string{}},
+		})
+	}
+	write(w, http.StatusOK, list)
+}
+
+func matchers(texts []string) (labels.Matchers, error) {
+	var all labels.Matchers
+	for _, text := range texts {
+		matcher, err := alertmanager.ParseMatcher(text)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, matcher)
+	}
+	return all, nil
+}
+
+// selectReceivers returns the labels of the receivers that match, by name. The name is
+// one of the labels.
+func selectReceivers(c *alertmanager.Config, texts []string) (map[string]map[string]string, error) {
+	filter, err := matchers(texts)
+	if err != nil {
+		return nil, err
+	}
+	selected := map[string]map[string]string{}
+	for _, receiver := range c.Receivers {
+		all := map[string]string{"name": receiver.Name}
+		maps.Copy(all, receiver.Labels)
+		if filter.Matches(labelSet(all)) {
+			selected[receiver.Name] = all
+		}
+	}
+	return selected, nil
+}
+
+func (s *Service) receivers(w http.ResponseWriter, r *http.Request) {
+	c := s.alertmanager()
+	selected, err := selectReceivers(c, r.URL.Query()["receiver_matchers"])
+	if err != nil {
+		write(w, http.StatusBadRequest, "invalid receiver_matchers: "+err.Error())
+		return
+	}
+	type item struct {
+		name
+		Labels map[string]string `json:"labels"`
+	}
+	list := []item{}
+	for _, receiver := range c.Receivers {
+		if all, ok := selected[receiver.Name]; ok {
+			list = append(list, item{name{receiver.Name}, all})
+		}
+	}
+	write(w, http.StatusOK, list)
+}
+
+func (s *Service) alertmanagerStatus(w http.ResponseWriter, _ *http.Request) {
+	write(w, http.StatusOK, map[string]any{
+		"cluster": map[string]any{"status": "disabled", "peers": []any{}},
+		"versionInfo": map[string]string{
+			"version": s.options.Version, "goVersion": runtime.Version(), "revision": "", "branch": "", "buildUser": "", "buildDate": "",
+		},
+		// The clients expect this field.
+		"config": map[string]string{"original": "# bealerted does not show its configuration, which may hold secrets.\n"},
+		"uptime": s.startedAt,
+	})
+}

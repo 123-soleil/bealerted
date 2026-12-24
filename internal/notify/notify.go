@@ -37,6 +37,8 @@ type Alert struct {
 	// EndsAt is when a resolved alert ended. For a firing alert, it is in the
 	// future: Alertmanager resolves it at this time if it gets no news.
 	EndsAt time.Time
+	// GeneratorURL is the link of the alert. The manager sets it.
+	GeneratorURL string
 	// ExpiresAt is when it becomes useless to send this state.
 	ExpiresAt time.Time
 	// Headers are added to the request.
@@ -48,13 +50,17 @@ type Manager struct {
 	labels  map[string]string
 	source  string
 	senders []*sender
+	local   []Local
 }
+
+// Local receives the alerts inside the program. It must not wait.
+type Local func(alerts []Alert)
 
 // New returns a manager that is not started. The external labels are added to the
 // alerts that do not have them. The source is the link of the alerts, it may be
 // empty.
-func New(configs []Config, externalLabels map[string]string, source string, log *slog.Logger) (*Manager, error) {
-	m := &Manager{labels: externalLabels, source: source}
+func New(configs []Config, externalLabels map[string]string, source string, log *slog.Logger, local ...Local) (*Manager, error) {
+	m := &Manager{labels: externalLabels, source: source, local: local}
 	for _, config := range configs {
 		client, err := httpclient.New(config.Config)
 		if err != nil {
@@ -69,16 +75,19 @@ func New(configs []Config, externalLabels map[string]string, source string, log 
 
 // Send plans the sending of alerts and returns at once.
 func (m *Manager) Send(alerts ...Alert) {
-	if len(alerts) == 0 || len(m.senders) == 0 {
+	if len(alerts) == 0 || len(m.senders)+len(m.local) == 0 {
 		return
 	}
 	items := make(map[string]*item, len(alerts))
+	complete := make([]Alert, 0, len(alerts))
 	for _, alert := range alerts {
 		labels := maps.Clone(m.labels)
 		if labels == nil {
 			labels = map[string]string{}
 		}
 		maps.Copy(labels, alert.Labels)
+		alert.Labels, alert.GeneratorURL = labels, m.source
+		complete = append(complete, alert)
 		i := &item{
 			payload: payload{
 				Labels: labels, Annotations: alert.Annotations, StartsAt: alert.StartsAt, EndsAt: alert.EndsAt, GeneratorURL: m.source,
@@ -93,6 +102,9 @@ func (m *Manager) Send(alerts ...Alert) {
 	}
 	for _, s := range m.senders {
 		s.add(items)
+	}
+	for _, receive := range m.local {
+		receive(complete)
 	}
 }
 

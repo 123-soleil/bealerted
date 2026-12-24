@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,12 +27,15 @@ Commands:
            Check the configuration and rule files. Patterns such as
            'rules/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source. The file of an
-           Alertmanager can be checked too, but run does not use it yet.
+           Alertmanager can be checked too.
   run --config <file> [--listen <address>] <rule file>...
            Evaluate the rules, log the changes of the alerts and send
            them to the Alertmanagers of the configuration. The API and the
            metrics are on localhost:8880 by default, or disabled if the address
            is empty. SIGHUP reloads the configuration and the rules.
+           With --alertmanager-config <file>, the API also receives alerts like
+           an Alertmanager, and lists them: notifications are not sent yet.
+           Then --config and the rules are optional.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -48,19 +52,19 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
-		address, alertmanagerFile := new(string), new(string)
+		alertmanagerFile := flags.String("alertmanager-config", "", "")
+		address := new(string)
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
-		} else {
-			alertmanagerFile = flags.String("alertmanager-config", "", "")
 		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
 			break
 		}
 		patterns := flags.Args()
-		if args[0] == "run" && *configFile != "" && len(patterns) > 0 {
-			return run(ctx, *configFile, *address, patterns, version, stderr)
+		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
+			options := service.Options{Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile, Version: version}
+			return run(ctx, options, *address, stderr)
 		}
 		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || len(patterns) > 0) {
 			return max(checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
@@ -126,13 +130,16 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func run(ctx context.Context, configFile, address string, patterns []string, version string, stderr io.Writer) int {
+func run(ctx context.Context, options service.Options, address string, stderr io.Writer) int {
 	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	s, err := service.New(configFile, patterns, version, log)
+	if options.Config == "" && address == "" {
+		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
+	}
+	s, err := service.New(options, log)
 	if err != nil {
 		return fail(err)
 	}

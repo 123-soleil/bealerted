@@ -1,14 +1,17 @@
 package alertmanager
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prometheus/alertmanager/matcher/parse"
 	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/common/model"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/document"
@@ -151,7 +154,7 @@ func (p *parser) allMatchers(match, matchRE, matchers *yaml.Node, prefix string)
 			p.FieldError(item, prefix+"matchers", err)
 			continue
 		}
-		list, err := parseMatchers(text)
+		list, err := ParseMatchers(text)
 		if err != nil {
 			p.Errorf(item, "invalid %smatchers: %w", prefix, err)
 			continue
@@ -171,9 +174,9 @@ func (p *parser) allMatchers(match, matchRE, matchers *yaml.Node, prefix string)
 	return all
 }
 
-// parseMatchers chooses between both formats of Alertmanager like it does: the old
+// ParseMatchers reads matchers such as a="b", c=~"d.*". It chooses between both formats of Alertmanager like it does: the old
 // one is used if the new one refuses the text, or reads something else.
-func parseMatchers(text string) (labels.Matchers, error) {
+func ParseMatchers(text string) (labels.Matchers, error) {
 	current, err := parse.Matchers(text)
 	old, oldErr := labels.ParseMatchers(text)
 	switch {
@@ -183,4 +186,41 @@ func parseMatchers(text string) (labels.Matchers, error) {
 		return old, nil
 	}
 	return current, nil
+}
+
+// ParseMatcher reads a single matcher, without braces, like the API of Alertmanager. It
+// chooses the format like ParseMatchers.
+func ParseMatcher(text string) (*labels.Matcher, error) {
+	if strings.HasPrefix(strings.TrimSpace(text), "{") {
+		return nil, errors.New("want a single matcher, without braces")
+	}
+	current, err := parse.Matcher(text)
+	old, oldErr := labels.ParseMatcher(text)
+	switch {
+	case err != nil && oldErr != nil:
+		return nil, oldErr
+	case err != nil, oldErr == nil && !reflect.DeepEqual(current, old):
+		return old, nil
+	}
+	return current, nil
+}
+
+// Match returns the routes that receive an alert: the most precise ones. It returns
+// nothing if the route itself does not match, which cannot happen for the first one.
+func (r *Route) Match(set model.LabelSet) []*Route {
+	if !r.Matchers.Matches(set) {
+		return nil
+	}
+	var all []*Route
+	for _, child := range r.Routes {
+		matches := child.Match(set)
+		all = append(all, matches...)
+		if len(matches) > 0 && !child.Continue {
+			break
+		}
+	}
+	if len(all) == 0 {
+		return []*Route{r}
+	}
+	return all
 }
