@@ -1,0 +1,628 @@
+package test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/channels"
+	"github.com/bealerted/bealerted/internal/dispatch"
+	"github.com/bealerted/bealerted/internal/service"
+)
+
+// chatServer records requests. The answers are used in order, and the last one again.
+type chatServer struct {
+	*httptest.Server
+	mu       sync.Mutex
+	answers  []func(w http.ResponseWriter)
+	requests []chatRequest
+}
+
+type chatRequest struct {
+	at     time.Time
+	uri    string
+	header http.Header
+	body   map[string]any
+}
+
+func chatAnswer(status int, body string, headers ...string) func(w http.ResponseWriter) {
+	return func(w http.ResponseWriter) {
+		for i := 0; i < len(headers); i += 2 {
+			w.Header().Set(headers[i], headers[i+1])
+		}
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}
+}
+
+func newChatServer(t *testing.T, answers ...func(w http.ResponseWriter)) *chatServer {
+	t.Helper()
+	s := &chatServer{answers: answers}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := chatRequest{at: time.Now(), uri: r.RequestURI, header: r.Header}
+		if err := json.NewDecoder(r.Body).Decode(&request.body); err != nil || r.Method != http.MethodPost {
+			t.Errorf("%s %s: %v", r.Method, r.RequestURI, err)
+		}
+		s.mu.Lock()
+		s.requests = append(s.requests, request)
+		reply := chatAnswer(200, "")
+		if n := len(s.answers); n > 0 {
+			reply = s.answers[min(len(s.requests), n)-1]
+		}
+		s.mu.Unlock()
+		reply(w)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *chatServer) all() []chatRequest {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.requests[:len(s.requests):len(s.requests)]
+}
+
+// chatNotifier has the channels of a receiver.
+type chatNotifier struct {
+	t    *testing.T
+	set  *channels.Set
+	logs *safeBuffer
+	// notification is the one to send.
+	notification dispatch.Notification
+}
+
+func newChatNotifier(t *testing.T, settings string, changes ...func(c *alertmanager.Config)) *chatNotifier {
+	t.Helper()
+	c := parseRouting(t, "route: {receiver: ops}\nreceivers:\n  - name: ops\n    "+strings.ReplaceAll(strings.TrimSpace(settings), "\n", "\n    "))
+	for _, change := range changes {
+		change(c)
+	}
+	n := &chatNotifier{t: t, logs: &safeBuffer{}}
+	set, err := channels.New(c, channels.Options{
+		ExternalURL: &url.URL{Scheme: "http", Host: "bealerted"}, Version: "1", Log: slog.New(slog.NewTextHandler(n.logs, nil)),
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.set = set
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	newAlert := func(name string, end time.Time) *alert.Alert {
+		return alert.New(model.Alert{
+			Labels:      model.LabelSet{"alertname": model.LabelValue(name), "team": "db"},
+			Annotations: model.LabelSet{"summary": "a <b> & é"}, StartsAt: at, EndsAt: end, GeneratorURL: "http://source",
+		}, at, false)
+	}
+	n.notification = dispatch.Notification{
+		Receiver: "ops", Channel: c.Receiver("ops").Channels()[0], GroupKey: `{}:{team="db"}`, GroupLabels: model.LabelSet{"team": "db"},
+		RouteLabels: model.LabelSet{"who": "{{ me }}"}, Reason: dispatch.FirstNotification,
+		Alerts: []*alert.Alert{newAlert("A", time.Time{}), newAlert("B", at.Add(time.Hour))}, Memory: map[string]string{},
+	}
+	return n
+}
+
+func (n *chatNotifier) send(timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return n.set.Send(ctx, n.notification)
+}
+
+func TestChannels(t *testing.T) {
+	const all = `{{ .Status }} {{ .Alerts | len }} {{ .CommonLabels.team }} {{ .CommonAnnotations.summary }} {{ .ExternalURL }} {{ .NotificationReason }}`
+	const text = "firing 2 db a <b> & é http://bealerted first notification"
+	dir := t.TempDir()
+	secretFile := writeRules(t, dir, "secret", " from-file \n")
+	chatFile := writeRules(t, dir, "chat", "-42\n")
+	for name, tt := range map[string]struct {
+		settings string
+		answer   func(w http.ResponseWriter)
+		uri      string
+		headers  map[string]string
+		body     string
+	}{
+		"discord": {
+			"discord_configs: [{webhook_url: 'SERVER/hook?wait=true', content: hi, title: '{{ .GroupLabels.team }}', message: '" + all + "', username: me, avatar_url: 'http://a'}]",
+			chatAnswer(204, ""), "/hook?wait=true", nil,
+			`{"content": "hi", "username": "me", "avatar_url": "http://a", "embeds": [{"title": "db", "description": "` + text + `", "color": 10038562}]}`,
+		},
+		"msteams": {
+			"msteams_configs: [{webhook_url: 'SERVER/hook', title: a, text: '" + all + "', summary: c}]", chatAnswer(200, "1"), "/hook", nil,
+			`{"@context": "http://schema.org/extensions", "type": "MessageCard", "title": "a", "summary": "c", "text": "` + text + `", "themeColor": "8C1A1A"}`,
+		},
+		"msteamsv2": {
+			"msteamsv2_configs: [{webhook_url: 'SERVER/hook', title: a, text: '" + all + "'}]", chatAnswer(202, ""), "/hook", nil,
+			`{"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": null, "content": {
+				"$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.2", "msteams": {"width": "full"},
+				"body": [{"type": "TextBlock", "text": "a", "weight": "Bolder", "size": "Medium", "wrap": true, "style": "heading", "color": "Attention"},
+					{"type": "TextBlock", "text": "` + text + `", "wrap": true}]}}]}`,
+		},
+		"rocketchat": {
+			`rocketchat_configs:
+  - api_url: SERVER/prefix
+    token_id: me
+    token_file: ` + secretFile + `
+    channel: '#a'
+    title: t
+    title_link: http://l
+    text: b
+    message_text: m
+    color: red
+    emoji: ':x:'
+    icon_url: http://i
+    image_url: http://im
+    thumb_url: http://th
+    short_fields: true
+    fields: [{title: f, value: '{{ .Status }}'}, {title: g, value: h, short: false}]
+    actions: [{type: button, text: go, url: http://u, imageurl: http://b}]`,
+			chatAnswer(200, `{"success": true}`), "/prefix/api/v1/chat.postMessage", map[string]string{"X-User-Id": "me", "X-Auth-Token": "from-file"},
+			`{"channel": "#a", "text": "m", "emoji": ":x:", "avatar": "http://i", "attachments": [{"title": "t", "title_link": "http://l", "text": "b", "color": "red",
+				"image_url": "http://im", "thumb_url": "http://th", "fields": [{"title": "f", "value": "firing", "short": true}, {"title": "g", "value": "h", "short": false}],
+				"actions": [{"type": "button", "text": "go", "url": "http://u", "image_url": "http://b", "is_webview": false, "msg_in_chat_window": false}]}]}`,
+		},
+		"slack": {
+			`slack_configs:
+  - api_url: SERVER/hook
+    channel: '#a'
+    username: u
+    title: t
+    title_link: http://l
+    text: ` + "'" + all + "'" + `
+    pretext: p
+    fallback: f
+    footer: o
+    callback_id: c
+    color: '{{ .Status }}'
+    icon_emoji: ':x:'
+    message_text: m
+    link_names: true
+    fields: [{title: f, value: v}]
+    actions: [{type: button, text: go, url: http://u}, {type: button, text: ok, name: n, value: v, confirm: {text: sure}}]`,
+			chatAnswer(200, "ok", "Content-Type", "text/html"), "/hook", nil,
+			`{"channel": "#a", "username": "u", "icon_emoji": ":x:", "link_names": true, "text": "m", "attachments": [{"title": "t", "title_link": "http://l", "text": "` + text + `",
+				"pretext": "p", "fallback": "f", "footer": "o", "callback_id": "c", "color": "firing", "mrkdwn_in": ["fallback", "pretext", "text"], "fields": [{"title": "f", "value": "v", "short": false}],
+				"actions": [{"type": "button", "text": "go", "url": "http://u"}, {"type": "button", "text": "ok", "name": "n", "value": "v", "confirm": {"text": "sure"}}]}]}`,
+		},
+		"telegram": {
+			"telegram_configs: [{api_url: 'SERVER', bot_token: '12:ab', chat_id_file: " + chatFile + ", message_thread_id: 7, message: '<b>{{ .CommonAnnotations.summary }}</b>', disable_notifications: true}]",
+			chatAnswer(200, `{"ok": true, "result": {}}`), "/bot12:ab/sendMessage", nil,
+			`{"chat_id": -42, "message_thread_id": 7, "text": "<b>a &lt;b&gt; &amp; é</b>", "parse_mode": "HTML", "disable_web_page_preview": true, "disable_notification": true}`,
+		},
+		"telegram text": {
+			"telegram_configs: [{api_url: 'SERVER', bot_token_file: " + secretFile + ", chat_id: 1, message: '{{ .CommonAnnotations.summary }}', parse_mode: ''}]",
+			chatAnswer(200, `{"ok": true}`), "/botfrom-file/sendMessage", nil,
+			`{"chat_id": 1, "text": "a <b> & é", "disable_web_page_preview": true, "disable_notification": false}`,
+		},
+		"webhook payload": {
+			"webhook_configs: [{url: 'SERVER/{{ .GroupLabels.team }}', payload: {a: '" + all + "', n: '{{ len .Alerts }}', l: [x, {y: true}]}, http_config: {authorization: {credentials: s}}}]", chatAnswer(200, ""), "/db",
+			map[string]string{"Authorization": "Bearer s", "User-Agent": "bealerted/1", "Content-Type": "application/json"},
+			`{"a": "` + text + `", "n": 2, "l": ["x", {"y": true}]}`,
+		},
+		"webhook": {
+			"webhook_configs: [{url: SERVER, max_alerts: 1}]", chatAnswer(200, ""), "/", nil,
+			`{"version": "4", "groupKey": "{}:{team=\"db\"}", "truncatedAlerts": 1, "receiver": "ops", "status": "firing", "notification_reason": "first notification", "externalURL": "http://bealerted",
+				"groupLabels": {"team": "db"}, "commonLabels": {"alertname": "A", "team": "db"}, "commonAnnotations": {"summary": "a <b> & é"}, "routeLabels": {"who": "{{ me }}"},
+				"alerts": [{"status": "firing", "labels": {"alertname": "A", "team": "db"}, "annotations": {"summary": "a <b> & é"}, "startsAt": "2026-01-02T03:04:05Z", "endsAt": "0001-01-01T00:00:00Z",
+					"generatorURL": "http://source", "fingerprint": "FINGERPRINT"}]}`,
+		},
+		"googlechat": {
+			"googlechat_configs: [{webhook_url: 'SERVER/v1/spaces/a/messages?key=k&token=t%3D', text: '" + all + "', thread_key: '{{ .GroupLabels.team }}'}]", chatAnswer(200, "{}"),
+			"/v1/spaces/a/messages?key=k&token=t%3D&messageReplyOption=REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD", nil,
+			`{"text": "` + text + `", "thread": {"threadKey": "db"}}`,
+		},
+		"googlechat without thread": {
+			"googlechat_configs: [{webhook_url: 'SERVER/m?key=k', text: a}]", chatAnswer(200, "{}"), "/m?key=k", nil, `{"text": "a"}`,
+		},
+		"gotify": {
+			"gotify_configs: [{url: 'SERVER/prefix/', token: s, title: t, message: '" + all + "', priority: '{{ if eq .Status \"firing\" }}8{{ else }}2{{ end }}', click_url: 'http://c', markdown: true}]",
+			chatAnswer(200, "{}"), "/prefix/message", map[string]string{"X-Gotify-Key": "s"},
+			`{"title": "t", "message": "` + text + `", "priority": 8, "extras": {"client::display": {"contentType": "text/markdown"}, "client::notification": {"click": {"url": "http://c"}}}}`,
+		},
+		"ntfy": {
+			"ntfy_configs: [{url: SERVER, topic: '{{ .GroupLabels.team }}', token: s, title: t, message: '" + all + "', priority: high, tags: 'a, {{ .Status }},', click_url: 'http://c', icon_url: 'http://i', markdown: true}]",
+			chatAnswer(200, "{}"), "/", map[string]string{"Authorization": "Bearer s"},
+			`{"topic": "db", "title": "t", "message": "` + text + `", "priority": 4, "tags": ["a", "firing"], "click": "http://c", "icon": "http://i", "markdown": true}`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newChatServer(t, tt.answer)
+			n := newChatNotifier(t, strings.ReplaceAll(tt.settings, "SERVER", server.URL))
+			if err := n.send(5 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+			requests := server.all()
+			if len(requests) != 1 || requests[0].uri != tt.uri {
+				t.Fatalf("requests = %v", requests)
+			}
+			for header, want := range tt.headers {
+				if got := requests[0].header.Get(header); got != want {
+					t.Errorf("%s = %q, want %q", header, got, want)
+				}
+			}
+			var want map[string]any
+			if err := json.Unmarshal([]byte(strings.ReplaceAll(tt.body, "FINGERPRINT", n.notification.Alerts[0].Fingerprint().String())), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(requests[0].body, want) {
+				got, _ := json.MarshalIndent(requests[0].body, "", " ")
+				t.Errorf("body = %s\nwant %s", got, tt.body)
+			}
+			if want := []channels.Status{{Receiver: "ops", Channel: n.notification.Channel.String(), Sent: 1}}; !reflect.DeepEqual(n.set.Status(), want) {
+				t.Errorf("status = %v", n.set.Status())
+			}
+		})
+	}
+}
+
+func TestChannelResolved(t *testing.T) {
+	for settings, want := range map[string]string{
+		"discord_configs: [{webhook_url: SERVER}]":    `"color":3066993`,
+		"msteams_configs: [{webhook_url: SERVER}]":    `"themeColor":"2DC72D"`,
+		"msteamsv2_configs: [{webhook_url: SERVER}]":  `"color":"Good"`,
+		"ntfy_configs: [{url: SERVER, topic: a}]":     `"tags":["white_check_mark"]`,
+		"gotify_configs: [{url: SERVER, token: a}]":   `"title":"[RESOLVED] db (B)"`,
+		"googlechat_configs: [{webhook_url: SERVER}]": `*[RESOLVED] db (B)*\nResolved:\nLabels:`,
+		"webhook_configs: [{url: SERVER}]":            `"endsAt":"2026-01-02T04:04:05Z"`,
+	} {
+		server := newChatServer(t)
+		n := newChatNotifier(t, strings.ReplaceAll(settings, "SERVER", server.URL))
+		n.notification.Alerts = n.notification.Alerts[1:]
+		if err := n.send(5 * time.Second); err != nil {
+			t.Errorf("%s: %v", settings, err)
+			continue
+		}
+		if body, _ := json.Marshal(server.all()[0].body); !strings.Contains(string(body), want) {
+			t.Errorf("%s: %s", settings, body)
+		}
+	}
+}
+
+func TestChannelRetry(t *testing.T) {
+	const (
+		slackAPI = "slack_configs: [{api_url: SERVER/secret, channel: x}]"
+		telegram = "telegram_configs: [{api_url: SERVER, bot_token: secret, chat_id: 1}]"
+		rocket   = "rocketchat_configs: [{api_url: SERVER, token_id: a, token: secret, channel: x}]"
+		webhook  = "webhook_configs: [{url: SERVER/secret}]"
+	)
+	ok, jsonType := chatAnswer(200, "ok"), []string{"Content-Type", "application/json; charset=utf-8"}
+	for name, tt := range map[string]struct {
+		settings string
+		answers  []func(w http.ResponseWriter)
+		attempts int
+		err      string
+		wait     time.Duration
+	}{
+		"server error":       {webhook, []func(w http.ResponseWriter){chatAnswer(500, "down"), chatAnswer(503, ""), ok}, 3, "", 500 * time.Millisecond},
+		"refused":            {webhook, []func(w http.ResponseWriter){chatAnswer(400, "bad\n request")}, 1, "HTTP status 400 Bad Request: bad request (attempts: 1)", 0},
+		"redirected":         {webhook, []func(w http.ResponseWriter){chatAnswer(304, "")}, 1, "HTTP status 304", 0},
+		"too many requests":  {webhook, []func(w http.ResponseWriter){chatAnswer(429, "", "Retry-After", "1"), ok}, 2, "", time.Second},
+		"date":               {webhook, []func(w http.ResponseWriter){chatAnswer(429, "", "Date", "Mon, 02 Jan 2006 15:04:05 GMT", "Retry-After", "Mon, 02 Jan 2006 15:04:06 GMT"), ok}, 2, "", time.Second},
+		"too long":           {webhook, []func(w http.ResponseWriter){chatAnswer(429, "wait", "Retry-After", "3600")}, 1, "429 Too Many Requests: wait", 0},
+		"slack webhook":      {slackAPI, []func(w http.ResponseWriter){chatAnswer(200, "no_service", "Content-Type", "text/plain")}, 1, "refused by Slack: no_service", 0},
+		"slack":              {slackAPI, []func(w http.ResponseWriter){chatAnswer(200, `{"ok": false, "error": "channel_not_found"}`, jsonType...)}, 1, `refused by Slack for the channel "x": channel_not_found`, 0},
+		"slack temporary":    {slackAPI, []func(w http.ResponseWriter){chatAnswer(200, `{"ok": false, "error": "internal_error"}`, jsonType...), chatAnswer(200, `{"ok": true}`, jsonType...)}, 2, "", 500 * time.Millisecond},
+		"slack proxy":        {slackAPI, []func(w http.ResponseWriter){chatAnswer(200, `<html>`, jsonType...), chatAnswer(200, `{"ok": true}`, jsonType...)}, 2, "", 0},
+		"telegram":           {telegram, []func(w http.ResponseWriter){chatAnswer(400, `{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"}`)}, 1, "refused by Telegram: Bad Request: chat not found", 0},
+		"telegram slow down": {telegram, []func(w http.ResponseWriter){chatAnswer(429, `{"ok": false, "error_code": 429, "parameters": {"retry_after": 1}}`), chatAnswer(200, `{"ok": true}`)}, 2, "", time.Second},
+		"telegram proxy":     {telegram, []func(w http.ResponseWriter){chatAnswer(502, "<html>"), chatAnswer(200, "<html>"), chatAnswer(200, `{"ok": true}`)}, 3, "", 0},
+		"rocket.chat":        {rocket, []func(w http.ResponseWriter){chatAnswer(200, `{"success": false, "error": "no channel"}`)}, 1, "refused by Rocket.Chat: no channel", 0},
+		"rocket.chat proxy":  {rocket, []func(w http.ResponseWriter){chatAnswer(200, "<html>"), chatAnswer(200, `{"success": true}`)}, 2, "", 0},
+		"teams":              {"msteams_configs: [{webhook_url: SERVER/secret}]", []func(w http.ResponseWriter){chatAnswer(200, "Webhook message delivery failed with error: Microsoft Teams endpoint returned HTTP error 429"), ok}, 2, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := newChatServer(t, tt.answers...)
+			n := newChatNotifier(t, strings.ReplaceAll(tt.settings, "SERVER", server.URL))
+			start := time.Now()
+			err := n.send(20 * time.Second)
+			if tt.err != "" && time.Since(start) > 10*time.Second {
+				t.Errorf("it waited for %s without any chance to succeed", time.Since(start))
+			}
+			if tt.err == "" && err != nil || tt.err != "" && (err == nil || !strings.Contains(err.Error(), tt.err)) {
+				t.Errorf("error = %v, want %q", err, tt.err)
+			}
+			requests := server.all()
+			if len(requests) != tt.attempts {
+				t.Fatalf("%d attempts, want %d", len(requests), tt.attempts)
+			}
+			if tt.wait > 0 && requests[1].at.Sub(requests[0].at) < tt.wait-50*time.Millisecond {
+				t.Errorf("wait = %s, want %s", requests[1].at.Sub(requests[0].at), tt.wait)
+			}
+			status := channels.Status{Receiver: "ops", Channel: n.notification.Channel.String(), Sent: 1, FailedRequests: uint64(tt.attempts - 1)}
+			if tt.err != "" {
+				status.Sent, status.Failed, status.FailedRequests = 0, 1, uint64(tt.attempts)
+			}
+			if got := n.set.Status()[0]; got != status {
+				t.Errorf("status = %+v, want %+v", got, status)
+			}
+			if strings.Contains(n.logs.String(), "secret") {
+				t.Errorf("secret in the logs: %s", n.logs)
+			}
+		})
+	}
+}
+
+func TestChannelErrors(t *testing.T) {
+	closed := newChatServer(t)
+	closed.Close()
+	slow := newChatServer(t, func(http.ResponseWriter) { time.Sleep(300 * time.Millisecond) })
+	for name, tt := range map[string]struct{ settings, want string }{
+		"template":    {"webhook_configs: [{url: 'http://a/{{ index .Alerts 9 }}'}]", "invalid template"},
+		"unavailable": {"telegram_configs: [{api_url: '" + closed.URL + "', bot_token: secret, chat_id: 1}]", "connection refused"},
+		"slow":        {"webhook_configs: [{url: '" + slow.URL + "/secret', timeout: 50ms}]", "no response within 50ms"},
+		"no file":     {"discord_configs: [{webhook_url_file: /missing}]", "/missing"},
+		"address":     {"webhook_configs: [{url: 'secret{{ .Status }}'}]", "invalid address of the server"},
+		"priority":    {"gotify_configs: [{url: 'http://a', token: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
+		"ntfy":        {"ntfy_configs: [{topic: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
+		"payload":     {"webhook_configs: [{url: 'http://a', payload: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
+		"chat":        {"telegram_configs: [{bot_token: secret, chat_id_file: /dev/null}]", "must be a number"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			n := newChatNotifier(t, tt.settings)
+			start := time.Now()
+			err := n.send(time.Second)
+			if err == nil || !strings.Contains(err.Error(), tt.want) || strings.Contains(err.Error()+n.logs.String(), "secret") {
+				t.Errorf("error = %v, want %q\n%s", err, tt.want, n.logs)
+			}
+			if time.Since(start) > 3*time.Second {
+				t.Errorf("it took %s", time.Since(start))
+			}
+			if got := n.set.Status()[0]; got.Failed != 1 || got.Sent != 0 {
+				t.Errorf("status = %+v", got)
+			}
+		})
+	}
+	// Once the time is over, the last answer tells more than the lack of time.
+	stuck := newChatServer(t, chatAnswer(500, "broken"), func(http.ResponseWriter) { time.Sleep(time.Second) })
+	if err := newChatNotifier(t, "webhook_configs: [{url: '"+stuck.URL+"'}]").send(900 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "broken (attempts: 2)") {
+		t.Errorf("error = %v", err)
+	}
+	n := newChatNotifier(t, "webhook_configs: [{url: '"+closed.URL+"'}]")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := n.set.Send(ctx, n.notification); err == nil || n.set.Status()[0].Failed != 0 {
+		t.Errorf("a stop is a failure: %v, %+v", err, n.set.Status())
+	}
+	c := parseRouting(t, "route: {receiver: a}\nreceivers: [{name: a, webhook_configs: [{url: 'http://a', http_config: {tls_config: {ca_file: /missing}}}]}]")
+	if _, err := channels.New(c, channels.Options{ExternalURL: &url.URL{}}, nil); err == nil || !strings.Contains(err.Error(), `receiver "a": webhook[0]: `) {
+		t.Errorf("error = %v", err)
+	}
+}
+
+func TestChannelLongTexts(t *testing.T) {
+	const long = `'{{ range .Alerts }}{{ printf "%06000d" 1 }}ééé{{ printf "%020000d" 1 }}{{ end }}'`
+	for settings, check := range map[string]func(body map[string]any) (string, int){
+		"discord_configs: [{webhook_url: SERVER, title: LONG, message: LONG}]": func(body map[string]any) (string, int) {
+			embed := body["embeds"].([]any)[0].(map[string]any)
+			if n := len([]rune(embed["title"].(string))); n != 256 {
+				return fmt.Sprintf("title of %d", n), 0
+			}
+			return embed["description"].(string), 4096
+		},
+		"googlechat_configs: [{webhook_url: SERVER, text: LONG}]":                                              func(body map[string]any) (string, int) { return body["text"].(string), 4096 },
+		"telegram_configs: [{api_url: SERVER, bot_token: a, chat_id: 1, message: LONG, parse_mode: Markdown}]": func(body map[string]any) (string, int) { return body["text"].(string), 4096 },
+		"ntfy_configs: [{url: SERVER, topic: a, message: LONG}]":                                               func(body map[string]any) (string, int) { return body["message"].(string), 4094 },
+		"msteams_configs: [{webhook_url: SERVER, text: LONG}]":                                                 func(body map[string]any) (string, int) { return body["text"].(string), 19995 },
+		`ntfy_configs: [{url: SERVER, topic: a, message: '{{ printf "%04092d" 1 }}éééé'}]`:                     func(body map[string]any) (string, int) { return body["message"].(string), 4093 },
+	} {
+		server := newChatServer(t, chatAnswer(200, `{"ok": true}`))
+		n := newChatNotifier(t, strings.NewReplacer("SERVER", server.URL, "LONG", long).Replace(settings))
+		if err := n.send(5 * time.Second); err != nil {
+			t.Errorf("%s: %v", settings, err)
+			continue
+		}
+		if text, want := check(server.all()[0].body); len([]rune(text)) != want || !strings.HasSuffix(text, "…") {
+			t.Errorf("%s: %d characters, want %d", settings, len([]rune(text)), want)
+		}
+		if !strings.Contains(n.logs.String(), "too long") {
+			t.Errorf("%s: not logged", settings)
+		}
+	}
+	for message, kept := range map[string]bool{`<b>{{ printf "%04090d" 1 }}</b>&lt;&amp;`: true, `<b>{{ printf "%04100d" 1 }}</b>`: false} {
+		server := newChatServer(t, chatAnswer(200, `{"ok": true}`))
+		n := newChatNotifier(t, "telegram_configs: [{api_url: '"+server.URL+"', bot_token: a, chat_id: 1, message: '"+message+"'}]")
+		if err := n.send(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if text := server.all()[0].body["text"].(string); strings.Contains(text, "0001") != kept || !kept && text != "<b>[FIRING:1] db </b>\nThe message is too long for Telegram." {
+			t.Errorf("text = %.200s", text)
+		}
+	}
+}
+
+func TestSlackMessages(t *testing.T) {
+	posted := chatAnswer(200, `{"ok": true, "channel": "C1", "ts": "1.2"}`, "Content-Type", "application/json")
+	for name, tt := range map[string]struct {
+		options string
+		answers []func(w http.ResponseWriter)
+		want    []string
+	}{
+		"none":   {"", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.postMessage #a  "}},
+		"update": {"update_message: true", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.update C1 1.2 "}},
+		"thread": {"post_updates_to_thread: true", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.postMessage C1  1.2"}},
+		"both, the second one fails once": {
+			"update_message: true, post_updates_to_thread: true", []func(w http.ResponseWriter){posted, posted, chatAnswer(500, ""), posted},
+			[]string{"/api/chat.postMessage #a  ", "/api/chat.update C1 1.2 ", "/api/chat.postMessage C1  1.2", "/api/chat.postMessage C1  1.2"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if tt.answers == nil {
+				tt.answers = []func(w http.ResponseWriter){posted}
+			}
+			server := newChatServer(t, tt.answers...)
+			n := newChatNotifier(t, "slack_configs: [{app_token: s, channel: '#a', "+tt.options+"}]", func(c *alertmanager.Config) {
+				address, err := url.Parse(server.URL + "/api/chat.postMessage")
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Receivers[0].Slack[0].APIURL = &alertmanager.URL{URL: address}
+			})
+			for range 2 {
+				if err := n.send(5 * time.Second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []string
+			text := func(v any) string {
+				if v == nil {
+					return ""
+				}
+				return v.(string)
+			}
+			for _, r := range server.all() {
+				got = append(got, fmt.Sprintf("%s %s %s %s", r.uri, text(r.body["channel"]), text(r.body["ts"]), text(r.body["thread_ts"])))
+				if r.header.Get("Authorization") != "Bearer s" {
+					t.Errorf("authorization = %q", r.header.Get("Authorization"))
+				}
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("requests = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestDispatchMemory(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGrouping(t, routing(""))
+		count := 0
+		var fail atomic.Bool
+		g.extra = func(n dispatch.Notification) string {
+			count++
+			known := n.Memory["n"]
+			n.Memory["n"] = fmt.Sprint(count)
+			return "memory " + known
+		}
+		g.send = func(context.Context, dispatch.Notification) error {
+			if fail.Load() {
+				return io.EOF
+			}
+			return nil
+		}
+		g.fire("A")
+		g.want(time.Minute, "30s ops A: first notification memory ")
+		fail.Store(true)
+		g.fire("B")
+		g.want(5*time.Minute, "5m30s ops A,B: new alerts added memory 1")
+		fail.Store(false)
+		g.want(5*time.Minute, "10m30s ops A,B: new alerts added memory 1")
+		g.dispatcher.Update(parseRouting(t, routing("")), g.record)
+		g.fire("A!", "B!")
+		g.want(5*time.Minute, "11m0s ops A!,B!: all alerts resolved memory 3")
+		g.fire("A")
+		g.want(time.Minute, "16m30s ops A: first notification memory ")
+	})
+}
+
+func TestNotifications(t *testing.T) {
+	first, second := newChatServer(t), newChatServer(t)
+	r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}}
+	config := func(address, extra string) string {
+		return "route: {receiver: ops, group_wait: 0s, group_interval: 1s}\nreceivers: [{name: ops, webhook_configs: [{url: '" + address + "'" + extra + "}]}]"
+	}
+	r.write("am.yml", config(first.URL, ""))
+	s, err := service.New(service.Options{Alertmanager: filepath.Join(r.dir, "am.yml"), ExternalURL: &url.URL{Scheme: "https", Host: "me"}}, slog.New(slog.NewTextHandler(r.logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.serve(s)
+	if status, body := r.post(`[{"labels": {"alertname": "A"}}]`); status != 200 {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	waitFor(t, "notification", func() bool { return len(first.all()) == 1 })
+	if body := first.all()[0].body; body["externalURL"] != "https://me" || body["groupKey"] != "{}:{}" {
+		t.Errorf("body = %v", body)
+	}
+	waitFor(t, "metric", func() bool {
+		return r.metric(`bealerted_receiver_notifications_total{channel="webhook[0]",receiver="ops"} 1`)
+	})
+
+	// Certificates that cannot be read change nothing.
+	r.write("am.yml", config(second.URL, ", http_config: {tls_config: {ca_file: /missing}}"))
+	if status, body := r.request("POST", "/-/reload"); status != 500 || !strings.Contains(body, "/missing") {
+		t.Errorf("status %d: %s", status, body)
+	}
+	r.write("am.yml", config(second.URL, ""))
+	r.reload()
+	if status, _ := r.post(`[{"labels": {"alertname": "B"}}]`); status != 200 {
+		t.Fatalf("status %d", status)
+	}
+	waitFor(t, "notification of the new server", func() bool { return len(second.all()) == 1 })
+	if len(first.all()) != 1 {
+		t.Error("the old server is still used")
+	}
+	waitFor(t, "metric", func() bool {
+		return r.metric(`bealerted_receiver_notifications_total{channel="webhook[0]",receiver="ops"} 2`)
+	})
+	for _, line := range []string{`bealerted_receiver_notifications_failed_total{channel="webhook[0]",receiver="ops"} 0`, `bealerted_receiver_failed_requests_total{channel="webhook[0]",receiver="ops"} 0`} {
+		if !r.metric(line) {
+			t.Errorf("no metric %s", line)
+		}
+	}
+}
+
+func TestNotificationsCLI(t *testing.T) {
+	server := newChatServer(t)
+	dir := t.TempDir()
+	am := writeRules(t, dir, "am.yml", "route: {receiver: ops, group_wait: 0s}\nreceivers: [{name: ops, webhook_configs: [{url: '"+server.URL+"'}]}]")
+	metrics := newMetrics(t, map[string][]string{"up": {"a"}})
+	conf := writeRules(t, dir, "bealerted.conf", source(metrics.URL)+"external_url: https://from-file\n")
+	rule := writeRules(t, dir, "r.yml", ruleGroup("g", "alert: A, expr: up"))
+	inhibit := writeRules(t, dir, "inhibit.yml", "route: {receiver: a}\nreceivers: [{name: a}]\ninhibit_rules: [{source_matchers: [a=b], target_matchers: [c=d]}]")
+	var warning safeBuffer
+	if code := runCLI(context.Background(), &warning, "check", "--alertmanager-config", inhibit); code != 0 || !strings.Contains(warning.String(), "inhibition rules are not applied yet") {
+		t.Errorf("exit code %d: %s", code, warning.String())
+	}
+	for _, tt := range []struct{ args, want string }{
+		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
+		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
+		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},
+		{"check --alertmanager-config " + am + " --log-notifications", "Usage"},
+	} {
+		var stderr safeBuffer
+		if code := runCLI(context.Background(), &stderr, strings.Fields(tt.args)...); code != 2 || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("%s: exit code %d: %s", tt.args, code, stderr.String())
+		}
+	}
+	run := func(args string, done func(logs string) bool) string {
+		var stderr safeBuffer
+		stop := runInBackground(func(ctx context.Context) { runCLI(ctx, &stderr, strings.Fields(args)...) })
+		defer stop()
+		waitFor(t, "end of "+args, func() bool { return done(stderr.String()) })
+		return stderr.String()
+	}
+	all := "run --listen 127.0.0.1:0 --config " + conf + " --alertmanager-config " + am + " --external-url https://from-flag "
+	run(all+"--log-notifications "+rule, func(logs string) bool { return strings.Contains(logs, "only logged\" receiver=ops") })
+	if n := len(server.all()); n != 0 {
+		t.Errorf("%d notifications are sent", n)
+	}
+	run("run --listen 127.0.0.1:0 --alertmanager-config "+inhibit, func(logs string) bool { return strings.Contains(logs, "inhibition rules are not applied yet") })
+	run(all+rule, func(string) bool { return len(server.all()) > 0 })
+	// The configuration wins, as the rules use it too.
+	if got := server.all()[0].body["externalURL"]; got != "https://from-file" {
+		t.Errorf("address = %v", got)
+	}
+	// By default, the address has the port of the API.
+	known := len(server.all())
+	conf = writeRules(t, dir, "short.conf", source(metrics.URL))
+	run("run --listen 127.0.0.1:0 --config "+conf+" --alertmanager-config "+am+" "+rule, func(string) bool { return len(server.all()) > known })
+	if got, _ := server.all()[known].body["externalURL"].(string); !strings.HasPrefix(got, "http://") || !strings.HasSuffix(got, ":0") {
+		t.Errorf("address = %v", got)
+	}
+}

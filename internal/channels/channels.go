@@ -1,0 +1,213 @@
+// Package channels sends the notifications to people, with the channels of an
+// Alertmanager configuration.
+package channels
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"sync/atomic"
+	"time"
+
+	amtemplate "github.com/prometheus/alertmanager/template"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/dispatch"
+)
+
+const (
+	// After a failure, the wait grows from the first to the last value.
+	firstRetry = 500 * time.Millisecond
+	lastRetry  = time.Minute
+	// attemptTimeout limits an attempt, if the channel has no timeout.
+	attemptTimeout = 30 * time.Second
+)
+
+// Options are the settings that are not in the Alertmanager configuration.
+type Options struct {
+	// ExternalURL is the address of bealerted in the messages.
+	ExternalURL *url.URL
+	Version     string
+	Log         *slog.Logger
+}
+
+// Set has the channels of all the receivers of a configuration.
+type Set struct {
+	template *amtemplate.Template
+	log      *slog.Logger
+	order    []id
+	channels map[id]*entry
+}
+
+type id struct{ receiver, channel string }
+
+type entry struct {
+	sender
+	counters *counters
+}
+
+type counters struct{ sent, failed, failedRequests atomic.Uint64 }
+
+// attempt tries to send a notification once. It may be called again if it fails.
+type attempt func(ctx context.Context) error
+
+// sender prepares the content of a notification.
+type sender interface {
+	prepare(m *message) (attempt, error)
+}
+
+// New prepares the channels. It fails if the TLS settings cannot be read. The counters
+// of the previous set, if any, go on.
+func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
+	template := *c.Template
+	template.ExternalURL = options.ExternalURL
+	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}}
+	var errs []error
+	for _, receiver := range c.Receivers {
+		for _, channel := range receiver.Channels() {
+			key := id{receiver.Name, channel.String()}
+			sender, err := newSender(channel, "bealerted/"+options.Version)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("receiver %q: %s: %w", key.receiver, key.channel, err))
+				continue
+			}
+			e := &entry{sender, &counters{}}
+			if previous != nil && previous.channels[key] != nil {
+				e.counters = previous.channels[key].counters
+			}
+			s.order = append(s.order, key)
+			s.channels[key] = e
+		}
+	}
+	return s, errors.Join(errs...)
+}
+
+func newSender(channel alertmanager.Channel, agent string) (sender, error) {
+	switch c := channel.Config.(type) {
+	case alertmanager.Discord:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return discord{c, p} })
+	case alertmanager.Email:
+		return email{c}, nil
+	case alertmanager.MSTeams:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender {
+			if channel.Type == "msteamsv2" {
+				return teamsWorkflow{c, p}
+			}
+			return teamsConnector{c, p}
+		})
+	case alertmanager.RocketChat:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return rocketChat{c, p} })
+	case alertmanager.Slack:
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return slack{c, p} })
+	case alertmanager.Telegram:
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return telegram{c, p} })
+	case alertmanager.Webhook:
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return webhook{c, p} })
+	case alertmanager.GoogleChat:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return googleChat{c, p} })
+	case alertmanager.Gotify:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return gotify{c, p} })
+	case alertmanager.Ntfy:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return ntfy{c, p} })
+	}
+	return nil, fmt.Errorf("the channel %s is not supported", channel.Type)
+}
+
+// Send sends a notification, and tries again until the context is done or the server
+// refuses it.
+func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
+	key := id{n.Receiver, n.Channel.String()}
+	channel := s.channels[key]
+	if channel == nil {
+		return errors.New("unknown channel")
+	}
+	log := s.log.With("receiver", key.receiver, "channel", key.channel, "group", n.GroupKey)
+	attempts, err := channel.deliver(ctx, newMessage(s.template, n, log))
+	switch {
+	case err == nil:
+		channel.counters.sent.Add(1)
+		log.Info("notification sent", "reason", string(n.Reason), "alerts", len(n.Alerts), "attempts", attempts)
+	case !errors.Is(ctx.Err(), context.Canceled): // It is not a reload.
+		channel.counters.failed.Add(1)
+	}
+	return err
+}
+
+func (e *entry) deliver(ctx context.Context, m *message) (int, error) {
+	try, err := e.prepare(m)
+	if m.err != nil {
+		return 0, m.err
+	}
+	if err != nil {
+		return 0, err
+	}
+	var last error
+	wait := firstRetry
+	for attempts := 1; ; attempts++ {
+		err := try(ctx)
+		if err == nil {
+			return attempts, nil
+		}
+		e.counters.failedRequests.Add(1)
+		if ctx.Err() != nil && last != nil {
+			err = last // It tells more than the end of the time.
+		}
+		failed := fmt.Errorf("%w (attempts: %d)", err, attempts)
+		var f *failure
+		known := errors.As(err, &f)
+		if known && f.permanent || ctx.Err() != nil {
+			return attempts, failed
+		}
+		delay := wait
+		if known {
+			delay = max(delay, f.after)
+		}
+		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+			return attempts, failed
+		}
+		if last == nil || last.Error() != err.Error() {
+			m.log.Warn("notification not sent, trying again", "error", err, "retry_in", delay)
+		}
+		last = err
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return attempts, failed
+		}
+		wait = min(wait*3/2, lastRetry)
+	}
+}
+
+// failure is an error of a server. Other errors are temporary.
+type failure struct {
+	error
+	// permanent means that the same request will fail again.
+	permanent bool
+	// after is the minimum wait before the next attempt.
+	after time.Duration
+}
+
+func (f *failure) Unwrap() error { return f.error }
+
+func permanent(err error) error { return &failure{error: err, permanent: true} }
+
+// Status describes the notifications of a channel since the start of the program.
+type Status struct {
+	Receiver, Channel string
+	// Sent and Failed count notifications, FailedRequests the attempts that failed.
+	Sent, Failed, FailedRequests uint64
+}
+
+// Status returns the state of the channels.
+func (s *Set) Status() []Status {
+	list := make([]Status, len(s.order))
+	for i, key := range s.order {
+		c := s.channels[key].counters
+		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load()}
+	}
+	return list
+}

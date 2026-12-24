@@ -42,6 +42,7 @@ func (f fingerprints) includes(other fingerprints) bool {
 type sentState struct {
 	at, expires      time.Time
 	firing, resolved fingerprints
+	memory           map[string]string
 }
 
 func newSentState(alerts []*alert.Alert, now time.Time, lifetime time.Duration) sentState {
@@ -81,11 +82,12 @@ func (l sentLog) reason(id sentID, state sentState, sendResolved bool, repeat ti
 	return ""
 }
 
-func (l sentLog) record(id sentID, state sentState) {
+func (l sentLog) record(id sentID, state sentState, memory map[string]string) {
 	maps.DeleteFunc(l, func(_ sentID, s sentState) bool { return !state.at.Before(s.expires) })
 	if len(state.firing) == 0 {
 		delete(l, id) // The next alert will be a first notification.
 		return
 	}
+	state.memory = memory
 	l[id] = state
 }

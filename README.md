@@ -13,8 +13,8 @@ additional features.
 
 > [!WARNING]
 > **Early development.** bealerted evaluates alerting rules and sends the alerts
-> to an Alertmanager, but it is young and has no release yet. Do not rely on it
-> alone for monitoring.
+> to an Alertmanager or directly to people, but it is young and has no release yet.
+> Do not rely on it alone for monitoring.
 
 ## Status
 
@@ -29,8 +29,9 @@ additional features.
 | Configuration reload, metrics and API | Available |
 | Check an Alertmanager configuration file | Available |
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
-| Routing, grouping, time intervals and deduplication, like Alertmanager | Available, notifications are only logged |
-| Notifications, silences and inhibition | Planned |
+| Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
+| Notifications: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
+| Silences and inhibition | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -89,19 +90,19 @@ Check both files, then evaluate the rules:
 ./bin/bealerted run --config bealerted.yml rules.yml
 ```
 
-If you use Alertmanager, you can already check that bealerted will be able to replace
-it with the same configuration file:
+If you use Alertmanager, check that bealerted supports its configuration file:
 
 ```sh
 ./bin/bealerted check --alertmanager-config alertmanager.yml
 ```
 
-bealerted can also receive the alerts of Prometheus and vmalert, like Alertmanager. It
-groups them with your routes and logs each notification when it is due, but **it does not
-send notifications yet**, so keep your Alertmanager.
+With this file, bealerted receives the alerts of Prometheus and vmalert, groups them with
+your routes and notifies the receivers, like Alertmanager. **Silences do not exist yet, and
+inhibition rules are ignored with a warning**, so try it first next to your Alertmanager:
+`--log-notifications` logs the notifications instead of sending them.
 
 ```sh
-./bin/bealerted run --alertmanager-config alertmanager.yml
+./bin/bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
 
@@ -121,6 +122,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   back.
 - With `remote_write`, alerts keep their state after a restart: those that were
   firing fire again at the first evaluation.
+- A notification that fails is tried again, and is due again at the next
+  `group_interval` if it still fails.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
 - Received alerts, and what was notified about them, are kept in memory: a restart
@@ -145,7 +148,7 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 - [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):
-  what is supported in an existing file, and how to receive alerts
+  what is supported in an existing file, how to receive alerts and notify people
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

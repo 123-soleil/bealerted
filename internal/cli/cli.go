@@ -9,8 +9,10 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
@@ -33,9 +35,12 @@ Commands:
            them to the Alertmanagers of the configuration. The API and the
            metrics are on localhost:8880 by default, or disabled if the address
            is empty. SIGHUP reloads the configuration and the rules.
-           With --alertmanager-config <file>, the API also receives alerts like
-           an Alertmanager, and lists them: notifications are not sent yet.
-           Then --config and the rules are optional.
+           With --alertmanager-config <file>, bealerted replaces an
+           Alertmanager: it receives alerts, groups them and notifies the
+           receivers. Then --config and the rules are optional.
+           --external-url <address> is the address of bealerted in the
+           notifications, if the configuration has no external_url.
+           --log-notifications logs the notifications instead of sending them.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -53,9 +58,11 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
 		alertmanagerFile := flags.String("alertmanager-config", "", "")
-		address := new(string)
+		address, external, logNotifications := new(string), new(string), new(bool)
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
+			external = flags.String("external-url", "", "")
+			logNotifications = flags.Bool("log-notifications", false, "")
 		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
@@ -63,7 +70,19 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		}
 		patterns := flags.Args()
 		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
-			options := service.Options{Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile, Version: version}
+			if *alertmanagerFile == "" && (*external != "" || *logNotifications) {
+				_, _ = fmt.Fprintln(stderr, "--external-url and --log-notifications need --alertmanager-config")
+				return 2
+			}
+			externalURL, err := externalAddress(*external, *address)
+			if err != nil {
+				_, _ = fmt.Fprintln(stderr, err)
+				return 2
+			}
+			options := service.Options{
+				Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile,
+				ExternalURL: externalURL, LogNotifications: *logNotifications, Version: version,
+			}
 			return run(ctx, options, *address, stderr)
 		}
 		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || len(patterns) > 0) {
@@ -72,6 +91,26 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
 	return 2
+}
+
+// externalAddress returns the address of bealerted for the people. By default, it is the
+// name of the machine with the port of the API, like in Alertmanager.
+func externalAddress(text, listen string) (*url.URL, error) {
+	if text != "" {
+		u, err := url.Parse(strings.TrimRight(text, "/"))
+		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("invalid --external-url, want an address such as https://alerts.example.com/path")
+		}
+		return u, nil
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		host = "localhost"
+	}
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		host = net.JoinHostPort(host, port)
+	}
+	return &url.URL{Scheme: "http", Host: host}, nil
 }
 
 func checkAlertmanager(file string, stdout, stderr io.Writer) int {
@@ -85,6 +124,9 @@ func checkAlertmanager(file string, stdout, stderr io.Writer) int {
 	}
 	if _, err := fmt.Fprintf(stdout, "%s: valid, routes: %d, receivers: %d, inhibition rules: %d\n", file, c.Route.Count(), len(c.Receivers), len(c.InhibitRules)); err != nil {
 		return 1
+	}
+	if len(c.InhibitRules) > 0 {
+		_, _ = fmt.Fprintf(stderr, "%s: warning: inhibition rules are not applied yet\n", file)
 	}
 	return 0
 }
