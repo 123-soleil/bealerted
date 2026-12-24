@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/alertmanager/pkg/labels"
@@ -21,6 +22,9 @@ import (
 
 // maxAlertsBody is the maximum size of a request that sends alerts.
 const maxAlertsBody = 32 << 20
+
+// maxLogText is the maximum size of an error of a request in the logs.
+const maxLogText = 1000
 
 // alertmanagerAPI adds the API of Alertmanager, version 2.
 func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
@@ -88,9 +92,19 @@ func (t *postedTime) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("invalid time %q", text)
 }
 
+// logText returns an error on a single line, without what exceeds a reasonable size: it
+// may have the content of a large request.
+func logText(err error) string {
+	text := strings.ReplaceAll(err.Error(), "\n", "; ")
+	if len(text) > maxLogText {
+		text = strings.ToValidUTF8(text[:maxLogText], "") + "..."
+	}
+	return text
+}
+
 func (s *Service) receiveAlerts(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", err)
+		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))

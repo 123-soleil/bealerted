@@ -293,6 +293,15 @@ func TestReceiveAPI(t *testing.T) {
 			t.Errorf("%s: status %d: %s", body, status, answer)
 		}
 	}
+	// The client has the whole error, but a large one does not fill the logs.
+	before := len(r.logs.String())
+	large := strings.Repeat("é", 100_000)
+	if status, answer := r.post(`[{"labels": {"": "` + large + `"}}, {"labels": {}}]`); status != 400 || !strings.Contains(answer, large) || !strings.Contains(answer, "it has no label") {
+		t.Errorf("status %d, %d bytes", status, len(answer))
+	}
+	if logged := r.logs.String()[before:]; !strings.Contains(logged, "alerts refused") || len(logged) > 2000 || strings.Count(logged, "\n") != 1 {
+		t.Errorf("%d bytes logged: %.300s", len(logged), logged)
+	}
 	if status, _ := r.post("[" + strings.Repeat(" ", 33<<20) + "]"); status != 413 {
 		t.Errorf("large request: status %d", status)
 	}
