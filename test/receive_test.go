@@ -321,7 +321,6 @@ func TestReceiveAPI(t *testing.T) {
 		{"GET", "/api/v2/receivers?receiver_matchers=owner%3Dy", 200, "[]"},
 		{"GET", "/api/v2/status", 200, `"version":"v1.2.3"`},
 		{"GET", "/api/v2/status", 200, `"status":"disabled"`},
-		{"GET", "/api/v2/silences", 501, "not support this yet"},
 		{"GET", "/api/v2/alerts/groups", 200, "[]"},
 		{"GET", "/api/v1/alerts", 200, `"alerts":[]`},
 		{"GET", "/api/v1/rules", 200, `"groups":[]`},

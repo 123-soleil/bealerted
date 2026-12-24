@@ -584,11 +584,6 @@ func TestNotificationsCLI(t *testing.T) {
 	metrics := newMetrics(t, map[string][]string{"up": {"a"}})
 	conf := writeRules(t, dir, "bealerted.conf", source(metrics.URL)+"external_url: https://from-file\n")
 	rule := writeRules(t, dir, "r.yml", ruleGroup("g", "alert: A, expr: up"))
-	inhibit := writeRules(t, dir, "inhibit.yml", "route: {receiver: a}\nreceivers: [{name: a}]\ninhibit_rules: [{source_matchers: [a=b], target_matchers: [c=d]}]")
-	var warning safeBuffer
-	if code := runCLI(context.Background(), &warning, "check", "--alertmanager-config", inhibit); code != 0 || !strings.Contains(warning.String(), "inhibition rules are not applied yet") {
-		t.Errorf("exit code %d: %s", code, warning.String())
-	}
 	for _, tt := range []struct{ args, want string }{
 		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
@@ -612,7 +607,6 @@ func TestNotificationsCLI(t *testing.T) {
 	if n := len(server.all()); n != 0 {
 		t.Errorf("%d notifications are sent", n)
 	}
-	run("run --listen 127.0.0.1:0 --alertmanager-config "+inhibit, func(logs string) bool { return strings.Contains(logs, "inhibition rules are not applied yet") })
 	run(all+rule, func(string) bool { return len(server.all()) > 0 })
 	// The configuration wins, as the rules use it too.
 	if got := server.all()[0].body["externalURL"]; got != "https://from-file" {

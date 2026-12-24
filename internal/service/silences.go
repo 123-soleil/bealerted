@@ -1,0 +1,177 @@
+package service
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/prometheus/alertmanager/pkg/labels"
+
+	"github.com/bealerted/bealerted/internal/silence"
+)
+
+// maxSilenceBody is the maximum size of a request that creates a silence.
+const maxSilenceBody = 1 << 20
+
+// apiSilence is a silence in the format of Alertmanager. The pointers are required.
+type apiSilence struct {
+	ID          string            `json:"id"`
+	Matchers    []apiMatcher      `json:"matchers"`
+	StartsAt    *postedTime       `json:"startsAt"`
+	EndsAt      *postedTime       `json:"endsAt"`
+	UpdatedAt   time.Time         `json:"updatedAt"`
+	CreatedBy   *string           `json:"createdBy"`
+	Comment     *string           `json:"comment"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Status      struct {
+		State silence.State `json:"state"`
+	} `json:"status"`
+}
+
+type apiMatcher struct {
+	Name    *string `json:"name"`
+	Value   *string `json:"value"`
+	IsRegex *bool   `json:"isRegex"`
+	// IsEqual is true by default.
+	IsEqual *bool `json:"isEqual"`
+}
+
+func newAPISilence(s *silence.Silence, now time.Time) apiSilence {
+	one := apiSilence{
+		ID: s.ID, StartsAt: &postedTime{s.StartsAt}, EndsAt: &postedTime{s.EndsAt}, UpdatedAt: s.UpdatedAt,
+		CreatedBy: &s.CreatedBy, Comment: &s.Comment, Annotations: s.Annotations,
+	}
+	one.Status.State = s.State(now)
+	for _, m := range s.Matchers {
+		regex := m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp
+		equal := m.Type == labels.MatchEqual || m.Type == labels.MatchRegexp
+		one.Matchers = append(one.Matchers, apiMatcher{&m.Name, &m.Value, &regex, &equal})
+	}
+	return one
+}
+
+// silence checks what the client sent.
+func (s apiSilence) silence() (silence.Silence, error) {
+	for name, missing := range map[string]bool{
+		"matchers": len(s.Matchers) == 0, "startsAt": s.StartsAt == nil, "endsAt": s.EndsAt == nil,
+		"createdBy": s.CreatedBy == nil, "comment": s.Comment == nil,
+	} {
+		if missing {
+			return silence.Silence{}, fmt.Errorf("%s is required", name)
+		}
+	}
+	result := silence.Silence{
+		ID: s.ID, StartsAt: s.StartsAt.UTC(), EndsAt: s.EndsAt.UTC(), CreatedBy: *s.CreatedBy, Comment: *s.Comment, Annotations: s.Annotations,
+	}
+	for i, m := range s.Matchers {
+		if m.Name == nil || m.Value == nil || m.IsRegex == nil {
+			return silence.Silence{}, fmt.Errorf("matchers[%d]: name, value and isRegex are required", i)
+		}
+		kinds := map[bool]labels.MatchType{false: labels.MatchEqual, true: labels.MatchRegexp}
+		if m.IsEqual != nil && !*m.IsEqual {
+			kinds = map[bool]labels.MatchType{false: labels.MatchNotEqual, true: labels.MatchNotRegexp}
+		}
+		matcher, err := labels.NewMatcher(kinds[*m.IsRegex], *m.Name, *m.Value)
+		if err != nil {
+			return silence.Silence{}, fmt.Errorf("matchers[%d]: %w", i, err)
+		}
+		result.Matchers = append(result.Matchers, matcher)
+	}
+	return result, nil
+}
+
+func (s *Service) listSilences(w http.ResponseWriter, r *http.Request) {
+	values := r.URL.Query()
+	filter, err := matchers(values["filter"])
+	if err != nil {
+		write(w, http.StatusBadRequest, "invalid filter: "+err.Error())
+		return
+	}
+	states := map[silence.State]bool{}
+	for _, state := range []silence.State{silence.Active, silence.Pending, silence.Expired} {
+		states[state] = true
+		if text := values.Get(string(state)); text != "" {
+			if states[state], err = strconv.ParseBool(text); err != nil {
+				write(w, http.StatusBadRequest, fmt.Sprintf("invalid %s, want true or false", state))
+				return
+			}
+		}
+	}
+	now := time.Now()
+	list := []apiSilence{}
+	for _, one := range s.silences.List(now, filter) {
+		if states[one.State(now)] {
+			list = append(list, newAPISilence(one, now))
+		}
+	}
+	write(w, http.StatusOK, list)
+}
+
+func (s *Service) getSilence(w http.ResponseWriter, r *http.Request) {
+	one, err := s.silences.Get(r.PathValue("id"))
+	if err != nil {
+		write(w, http.StatusNotFound, err.Error())
+		return
+	}
+	write(w, http.StatusOK, newAPISilence(one, time.Now()))
+}
+
+func (s *Service) setSilence(w http.ResponseWriter, r *http.Request) {
+	refuse := func(status int, err error) {
+		s.log.Warn("silence refused", "from", r.RemoteAddr, "error", logText(err))
+		write(w, status, err.Error())
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSilenceBody))
+	if err != nil {
+		status := http.StatusBadRequest
+		if tooLarge := (*http.MaxBytesError)(nil); errors.As(err, &tooLarge) {
+			status = http.StatusRequestEntityTooLarge
+		}
+		refuse(status, err)
+		return
+	}
+	var posted apiSilence
+	if err := json.Unmarshal(body, &posted); err != nil {
+		refuse(http.StatusBadRequest, fmt.Errorf("invalid silence: %w", err))
+		return
+	}
+	wanted, err := posted.silence()
+	if err != nil {
+		refuse(http.StatusBadRequest, fmt.Errorf("invalid silence: %w", err))
+		return
+	}
+	stored, err := s.silences.Set(wanted)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, silence.ErrNotFound) {
+			status = http.StatusNotFound
+		}
+		refuse(status, err)
+		return
+	}
+	log := s.log.With("id", stored.ID, "matchers", shorten(stored.Matchers.String()), "from", stored.StartsAt, "to", stored.EndsAt,
+		"by", shorten(stored.CreatedBy), "comment", shorten(stored.Comment))
+	switch wanted.ID {
+	case "":
+		log.Info("silence created")
+	case stored.ID:
+		log.Info("silence changed")
+	default:
+		log.Info("silence replaced", "old_id", wanted.ID)
+	}
+	write(w, http.StatusOK, map[string]string{"silenceID": stored.ID})
+}
+
+func (s *Service) expireSilence(w http.ResponseWriter, r *http.Request) {
+	ended, err := s.silences.Expire(r.PathValue("id"))
+	if err != nil {
+		write(w, http.StatusNotFound, err.Error())
+		return
+	}
+	s.log.Info("silence ended", "id", ended.ID, "matchers", shorten(ended.Matchers.String()))
+	w.WriteHeader(http.StatusOK)
+}

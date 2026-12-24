@@ -124,10 +124,11 @@ func (r *running) remove(name string) {
 
 func (r *running) request(method, path string) (int, string) {
 	r.t.Helper()
-	request, err := http.NewRequest(method, r.url+path, nil)
-	if err != nil {
-		r.t.Fatal(err)
-	}
+	return r.send(method, path, "")
+}
+
+func (r *running) do(request *http.Request) (int, string) {
+	r.t.Helper()
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		r.t.Fatal(err)

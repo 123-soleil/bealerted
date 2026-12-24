@@ -44,9 +44,13 @@ type Notification struct {
 // group interval.
 type Sender func(ctx context.Context, n Notification) error
 
+// Muter tells whether an alert must not be notified now.
+type Muter func(a *alert.Alert) bool
+
 // Dispatcher holds the groups of alerts.
 type Dispatcher struct {
-	log *slog.Logger
+	mutes Muter
+	log   *slog.Logger
 
 	// mu protects the next fields and the alerts of the groups.
 	mu      sync.Mutex
@@ -86,8 +90,8 @@ type group struct {
 }
 
 // New returns a dispatcher without alerts. Close must be called to stop it.
-func New(c *alertmanager.Config, send Sender, log *slog.Logger) *Dispatcher {
-	d := &Dispatcher{log: log, sent: sentLog{}}
+func New(c *alertmanager.Config, send Sender, mutes Muter, log *slog.Logger) *Dispatcher {
+	d := &Dispatcher{mutes: mutes, log: log, sent: sentLog{}}
 	d.current = newGeneration(c, send)
 	close(d.current.ready)
 	return d
@@ -236,7 +240,7 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 	known := maps.Clone(g.alerts)
 	d.mu.Unlock()
 
-	var alerts, firing []*alert.Alert
+	var alerts []*alert.Alert
 	resolved := map[model.Fingerprint]*alert.Alert{}
 	for fingerprint, a := range known {
 		// The state must not change while the notification is sent.
@@ -245,15 +249,13 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 			resolved[fingerprint] = a
 		} else {
 			fixed.EndsAt = time.Time{}
-			firing = append(firing, &fixed)
 		}
 		alerts = append(alerts, &fixed)
 	}
 	sort.Sort(alert.AlertSlice(alerts))
-	sort.Sort(alert.AlertSlice(firing))
 
-	// Like in Alertmanager, alerts resolved while the route is muted are forgotten.
-	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, firing, now) {
+	// Like in Alertmanager, alerts resolved while they are muted are forgotten.
+	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, now) {
 		return false
 	}
 
@@ -273,7 +275,12 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 
 // notify sends the notification of each channel, if it is due. It tells whether all of
 // them succeed.
-func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.Alert, now time.Time) bool {
+func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now time.Time) bool {
+	alerts := slices.DeleteFunc(slices.Clone(all), d.mutes)
+	if len(alerts) == 0 {
+		return true // What was notified is remembered, for the end of the silence.
+	}
+	firing := slices.DeleteFunc(slices.Clone(alerts), func(a *alert.Alert) bool { return !a.EndsAt.IsZero() })
 	route := g.id.route
 	ctx, cancel := context.WithTimeout(gen.ctx, max(route.GroupInterval, minTimeout))
 	defer cancel()
@@ -281,7 +288,7 @@ func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.A
 		wg          sync.WaitGroup
 		channels    = gen.config.Receiver(route.Receiver).Channels()
 		errs        = make([]error, len(channels))
-		routeLabels = sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, alerts) })
+		routeLabels = sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, all) })
 		state       = newSentState(alerts, now, 2*route.RepeatInterval)
 	)
 	for i, channel := range channels {

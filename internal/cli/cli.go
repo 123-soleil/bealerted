@@ -125,9 +125,6 @@ func checkAlertmanager(file string, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintf(stdout, "%s: valid, routes: %d, receivers: %d, inhibition rules: %d\n", file, c.Route.Count(), len(c.Receivers), len(c.InhibitRules)); err != nil {
 		return 1
 	}
-	if len(c.InhibitRules) > 0 {
-		_, _ = fmt.Fprintf(stderr, "%s: warning: inhibition rules are not applied yet\n", file)
-	}
 	return 0
 }
 
