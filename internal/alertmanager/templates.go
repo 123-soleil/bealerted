@@ -5,11 +5,13 @@ import (
 	htmltemplate "html/template"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 	"text/template/parse"
 
 	amtemplate "github.com/prometheus/alertmanager/template"
+	commoncfg "github.com/prometheus/common/config"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/document"
@@ -88,35 +90,54 @@ type templates struct {
 	root *template.Template
 }
 
-func (t *templates) load(p *parser, n *yaml.Node) {
+// loadTemplates reads the files of all the parsers. The first one is read last, as the last
+// definition of a template wins.
+func loadTemplates(parsers []*parser) {
 	valid := true
-	for i, item := range p.Items(n, "templates") {
-		if i >= len(p.result.Templates) {
-			return // The list is invalid.
+	var last *parser // It has templates.
+	for _, p := range slices.Backward(parsers) {
+		n := p.sections.nodes["templates"]
+		items := p.Items(n, "templates")
+		if len(items) > 0 {
+			last = p
 		}
-		if _, err := filepath.Match(p.result.Templates[i], ""); err != nil {
-			p.Errorf(item, "invalid pattern in templates")
-			valid = false
-			continue
-		}
-		if _, err := amtemplate.FromGlobs(p.result.Templates[i : i+1]); err != nil {
-			p.Errorf(item, "invalid template file: %w", err)
-			valid = false
+		for _, item := range items {
+			var pattern string
+			if err := item.Decode(&pattern); err != nil {
+				p.FieldError(item, "templates", err)
+				valid = false
+				continue
+			}
+			pattern = commoncfg.JoinDir(p.directory, pattern)
+			if _, err := filepath.Match(pattern, ""); err != nil {
+				p.Errorf(item, "invalid pattern in templates")
+				valid = false
+				continue
+			}
+			if _, err := amtemplate.FromGlobs([]string{pattern}); err != nil {
+				p.Errorf(item, "invalid template file: %w", err)
+				valid = false
+			}
+			p.result.Templates = append(p.result.Templates, pattern)
 		}
 	}
 	if !valid {
 		return
 	}
-	loaded, root, err := newTemplate(p.result.Templates)
+	if last == nil {
+		last = parsers[0]
+	}
+	n, t := last.sections.nodes["templates"], last.templates
+	loaded, root, err := newTemplate(last.result.Templates)
 	if err != nil {
-		p.Errorf(n, "invalid template files: %w", err)
+		last.Errorf(n, "invalid template files: %w", err)
 		return
 	}
 	t.root = root
-	p.result.Template = loaded
+	last.result.Template = loaded
 	for _, defined := range root.Templates() {
 		if name := t.missing(defined); name != "" {
-			p.Errorf(n, "template %q uses the template %q, which is not defined", defined.Name(), name)
+			last.Errorf(n, "template %q uses the template %q, which is not defined", defined.Name(), name)
 		}
 	}
 }

@@ -1,0 +1,149 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/config"
+	"github.com/bealerted/bealerted/internal/evaluation"
+	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/template"
+)
+
+// checker reports what is valid on stdout, and the problems on stderr.
+type checker struct {
+	stdout, stderr io.Writer
+	failed         bool
+}
+
+func (c *checker) valid(format string, args ...any) {
+	if _, err := fmt.Fprintf(c.stdout, format+"\n", args...); err != nil {
+		c.failed = true
+	}
+}
+
+func (c *checker) problem(err error) {
+	_, _ = fmt.Fprintln(c.stderr, err)
+	c.failed = true
+}
+
+// checkCommand returns false if the command line is wrong.
+func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
+	flags := flag.NewFlagSet("check", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	configFile := flags.String("config", "", "")
+	alertmanagerFile := flags.String("alertmanager-config", "", "")
+	webFile := flags.String("web-config-file", "", "")
+	templates := repeated(flags, "templates")
+	if err := flags.Parse(args); err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 0, false
+	}
+	if *configFile == "" && *alertmanagerFile == "" && *webFile == "" && len(*templates)+flags.NArg() == 0 {
+		return 0, false
+	}
+	c := &checker{stdout: stdout, stderr: stderr}
+	var (
+		configuration *config.Config // It is nil without a file.
+		configErr     error
+		sections      *alertmanager.Sections
+	)
+	if *configFile != "" {
+		if configuration, configErr = config.Load(*configFile); configuration != nil {
+			sections = configuration.Sections
+		}
+	}
+	c.web(*configFile, *webFile, configuration, configErr)
+	if sections != nil || *alertmanagerFile != "" {
+		c.routing(sections, *configFile, *alertmanagerFile)
+	}
+	if configErr != nil {
+		c.problem(configErr) // Rules cannot be checked without their data sources.
+	} else {
+		if configuration != nil {
+			c.valid("%s: valid, data sources: %d, Alertmanagers: %d", *configFile, len(configuration.Datasources), len(configuration.Alertmanagers))
+		}
+		c.rules(configuration, *templates, flags.Args())
+	}
+	if c.failed {
+		return 1, true
+	}
+	return 0, true
+}
+
+// web checks the protection of the API: the file of the command line, or the one that run
+// would use.
+func (c *checker) web(configFile, webFile string, configuration *config.Config, configErr error) {
+	var settings config.Settings
+	if webFile != "" {
+		settings.WebFile = webFile
+	} else if configuration != nil && configErr == nil {
+		settings = configuration.Settings
+	}
+	web, err := loadWeb(configFile, settings, slog.New(slog.DiscardHandler))
+	switch {
+	case err != nil:
+		c.problem(err)
+	case web != nil:
+		file := settings.WebFile
+		if file == "" {
+			file = configFile
+		}
+		c.valid("%s: valid, HTTPS: %t, users: %d", file, web.TLS(), web.Users())
+	}
+}
+
+func (c *checker) routing(sections *alertmanager.Sections, configFile, alertmanagerFile string) {
+	routing, err := alertmanager.Merge(sections, alertmanagerFile)
+	if err != nil {
+		c.problem(err)
+		return
+	}
+	name := alertmanagerFile
+	switch {
+	case name == "":
+		name = configFile
+	case sections != nil:
+		name = configFile + " with " + alertmanagerFile
+	}
+	c.valid("%s: valid, routes: %d, receivers: %d, inhibition rules: %d", name, routing.Route.Count(), len(routing.Receivers), len(routing.InhibitRules))
+	for _, replaced := range routing.Replaced {
+		c.valid("%s: %s is not used, %s replaces it", alertmanagerFile, replaced, configFile)
+	}
+}
+
+func (c *checker) rules(configuration *config.Config, templatePatterns, patterns []string) {
+	templates, err := template.Load(configuration.TemplatePatterns(templatePatterns)...)
+	if err != nil {
+		c.problem(err) // Without them, valid rules would have errors.
+		return
+	}
+	if templates != nil {
+		for _, file := range templates.Files {
+			c.valid("%s: valid", file)
+		}
+	}
+	var resolve rules.Resolver
+	if configuration != nil {
+		resolve = configuration.Resolve
+	}
+	files, err := rules.Load(resolve, templates, configuration.RulePatterns(patterns)...)
+	if err != nil {
+		c.problem(err)
+	}
+	if configuration != nil {
+		if err := evaluation.Check(configuration, files); err != nil {
+			c.problem(err)
+		}
+	}
+	for _, file := range files {
+		count := 0
+		for _, group := range file.Groups {
+			count += len(group.Rules)
+		}
+		c.valid("%s: valid, groups: %d, rules: %d", file.Path, len(file.Groups), count)
+	}
+}

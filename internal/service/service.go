@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,14 +39,17 @@ import (
 
 // Options tells what the service does.
 type Options struct {
-	// Config is the configuration file, and Rules the patterns of the rule files. Both
-	// are empty to only receive alerts.
+	// Config is the configuration file. It may be empty if there is an Alertmanager file.
 	Config string
-	Rules  []string
-	// Templates are the patterns of the template files that the rules can call.
-	Templates []string
-	// Alertmanager is the file of an Alertmanager to replace. It may be empty.
+	// Rules are the patterns of the rule files, and Templates those of the template files that
+	// the rules can call. If one is empty, the configuration gives it.
+	Rules, Templates []string
+	// Alertmanager is the file of an Alertmanager, which completes the configuration. It may be
+	// empty.
 	Alertmanager string
+	// CommandLine has the names of the settings, as in config.Changed, that the command line
+	// sets: their value in the configuration does not matter.
+	CommandLine []string
 	// ExternalURL is the address of bealerted in the notifications, if the configuration
 	// does not have one.
 	ExternalURL *url.URL
@@ -81,7 +86,7 @@ type Service struct {
 	engine *evaluation.Engine
 	// store has the alerts to notify. Its content survives a reload.
 	store *alertstore.Store
-	// dispatcher groups the alerts. It is nil without an Alertmanager configuration.
+	// dispatcher groups the alerts. It is nil if the configuration has no route.
 	dispatcher *dispatch.Dispatcher
 	// silences and inhibitor mute alerts. They are nil without dispatcher, as the store.
 	silences  *silence.Store
@@ -100,7 +105,7 @@ type Service struct {
 	mu sync.Mutex
 	// config is nil without a configuration file.
 	config *config.Config
-	// routing is the configuration of the Alertmanager to replace, or nil.
+	// routing has the routes and the receivers, or is nil.
 	routing *alertmanager.Config
 	// channels sends the notifications. It is nil without routing.
 	channels *channels.Set
@@ -145,7 +150,7 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			return nil, err
 		}
 	}
-	if len(options.Rules) > 0 {
+	if files.evaluates {
 		var local []notify.Local
 		if files.routing != nil {
 			local = append(local, s.receiveRules)
@@ -170,9 +175,11 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 }
 
 type loaded struct {
-	config  *config.Config
-	rules   []rules.File
-	routing *alertmanager.Config
+	config *config.Config
+	rules  []rules.File
+	// evaluates tells whether there are rule files.
+	evaluates bool
+	routing   *alertmanager.Config
 }
 
 // newChannels prepares the channels of a configuration.
@@ -218,22 +225,55 @@ func load(options Options) (loaded, error) {
 	var (
 		l                          loaded
 		configErr, alertmanagerErr error
+		sections                   *alertmanager.Sections
 	)
 	if options.Config != "" {
 		if l.config, configErr = config.Load(options.Config); configErr == nil {
+			patterns := l.config.RulePatterns(options.Rules)
+			l.evaluates = len(patterns) > 0
 			var templates *template.Set
-			if templates, configErr = template.Load(options.Templates...); configErr == nil {
-				l.rules, configErr = rules.Load(l.config.Resolve, templates, options.Rules...)
+			if templates, configErr = template.Load(l.config.TemplatePatterns(options.Templates)...); configErr == nil {
+				l.rules, configErr = rules.Load(l.config.Resolve, templates, patterns...)
 			}
-			if len(options.Rules) == 0 && len(l.config.Datasources) > 0 {
-				configErr = fmt.Errorf("%s has data sources, but no rule file is given: without rules, it can only have features", options.Config)
+			if !l.evaluates && len(l.config.Datasources) > 0 {
+				configErr = fmt.Errorf("%s has data sources, but no rule file is given: set rule_files, or remove what is about the rules", options.Config)
 			}
 		}
+		if l.config != nil {
+			sections = l.config.Sections
+		}
 	}
-	if options.Alertmanager != "" {
-		l.routing, alertmanagerErr = alertmanager.Load(options.Alertmanager)
+	if sections != nil || options.Alertmanager != "" {
+		l.routing, alertmanagerErr = alertmanager.Merge(sections, options.Alertmanager)
 	}
-	return l, errors.Join(configErr, alertmanagerErr)
+	err := errors.Join(configErr, alertmanagerErr)
+	if err == nil && !l.evaluates && l.routing == nil {
+		err = fmt.Errorf("%s has nothing to do: set rule_files to evaluate rules, or route and receivers to notify alerts", options.Config)
+	}
+	return l, err
+}
+
+// needsRestart reports what a reload cannot change.
+func (s *Service) needsRestart(next loaded) error {
+	s.mu.Lock()
+	current := s.config
+	s.mu.Unlock()
+	var names []string
+	for _, name := range current.Changed(next.config) {
+		if !slices.Contains(s.options.CommandLine, name) {
+			names = append(names, name)
+		}
+	}
+	if next.evaluates != (s.engine != nil) {
+		names = append(names, "whether there are rules")
+	}
+	if (next.routing != nil) != (s.dispatcher != nil) {
+		names = append(names, "whether there is a route")
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%s: a restart is needed to change %s", s.options.Config, strings.Join(names, ", "))
+	}
+	return nil
 }
 
 // enabled tells whether the current configuration enables a feature.
@@ -243,8 +283,12 @@ func (s *Service) enabled(f config.Feature) bool {
 	return s.config.Enabled(f)
 }
 
-// logFeatures tells which features are disabled, as none is by default.
+// logFeatures tells which features are disabled, as none is by default, and what the
+// configuration replaces.
 func (s *Service) logFeatures() {
+	if s.routing != nil && len(s.routing.Replaced) > 0 {
+		s.log.Info("the configuration replaces parts of the Alertmanager file", "file", s.options.Alertmanager, "replaced", s.routing.Replaced)
+	}
 	if disabled := s.config.Disabled(); len(disabled) > 0 {
 		s.log.Info("features disabled by the configuration", "features", disabled)
 	}
@@ -282,6 +326,9 @@ func (s *Service) Reload(ctx context.Context) error {
 			err = fmt.Errorf("%s: a restart is needed to enable or disable the feature %s", s.options.Config, f)
 		}
 	}
+	if err == nil {
+		err = s.needsRestart(files)
+	}
 	err = errors.Join(err, s.options.Web.Reload())
 	var set *channels.Set
 	if err == nil && files.routing != nil {
@@ -315,9 +362,9 @@ func (s *Service) logListening(address net.Addr) {
 	switch {
 	case !ok || tcp.IP.IsLoopback():
 	case web.Users() == 0 && !web.ClientCertificates():
-		s.log.Warn("anyone who can connect to this address can use the API: set passwords with --web-config-file, or limit who can connect")
+		s.log.Warn("anyone who can connect to this address can use the API: set basic_auth_users in the section web of the configuration, or limit who can connect")
 	case !web.TLS():
-		s.log.Warn("the passwords are sent in clear: set a certificate with --web-config-file, or only accept connections from a proxy that uses HTTPS")
+		s.log.Warn("the passwords are sent in clear: set tls_server_config in the section web of the configuration, or only accept connections from a proxy that uses HTTPS")
 	}
 }
 
@@ -402,7 +449,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 		})
 		s.logListening(listener.Addr())
 	}
-	if s.options.Alertmanager != "" {
+	if s.dispatcher != nil {
 		if s.options.LogNotifications {
 			s.log.Warn("the notifications are only logged, not sent")
 		}

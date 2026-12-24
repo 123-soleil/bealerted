@@ -21,9 +21,9 @@ id bealerted
 if systemctl is-active --quiet bealerted; then fail "it starts without a configuration"; fi
 
 step "Start"
-routing before >"$WORK/alertmanager.yml"
-install -m 0640 -g bealerted "$WORK/alertmanager.yml" /etc/bealerted/alertmanager.yml
-sed -i 's|^ARGS=.*|ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml --listen 127.0.0.1:18880"|' /etc/default/bealerted
+configuration before >"$WORK/bealerted.yml"
+install -m 0640 -g bealerted "$WORK/bealerted.yml" /etc/bealerted/bealerted.yml
+echo '# Changed' >>/etc/default/bealerted
 receiver
 systemctl enable --now bealerted
 wait_for "healthy" healthy
@@ -36,8 +36,8 @@ grep -q '^CapEff:	0000000000000000$' "/proc/$pid/status" || fail "it has capabil
 systemd-analyze security bealerted --no-pager | tail -1
 
 step "Reload"
-routing after >"$WORK/alertmanager.yml"
-install -m 0640 -g bealerted "$WORK/alertmanager.yml" /etc/bealerted/alertmanager.yml
+configuration after >"$WORK/bealerted.yml"
+install -m 0640 -g bealerted "$WORK/bealerted.yml" /etc/bealerted/bealerted.yml
 systemctl reload bealerted
 wait_for "new configuration" reloaded after
 [ "$(systemctl show -p MainPID --value bealerted)" = "$pid" ] || fail "it restarted"
@@ -46,7 +46,7 @@ step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE"
 wait_for "healthy" healthy
 [ "$(systemctl show -p MainPID --value bealerted)" != "$pid" ] || fail "the old version still runs"
-grep -q 18880 /etc/default/bealerted || fail "the settings are lost"
+grep -q '^# Changed$' /etc/default/bealerted || fail "the settings are lost"
 wait_for "the silence remains" silenced
 sleep 3
 notifications 1

@@ -21,13 +21,13 @@ user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 step "Start"
 mkdir "$WORK/config"
 chmod 0755 "$WORK" "$WORK/config"
-routing before >"$WORK/config/alertmanager.yml"
-chmod 0644 "$WORK/config/alertmanager.yml"
-docker run --rm -v "$WORK/config:/etc/bealerted:ro" "$IMAGE" check --alertmanager-config /etc/bealerted/alertmanager.yml
+configuration before >"$WORK/config/bealerted.yml"
+chmod 0644 "$WORK/config/bealerted.yml"
+docker run --rm -v "$WORK/config:/etc/bealerted:ro" "$IMAGE" check --config /etc/bealerted/bealerted.yml
 receiver
 docker run -d --name "$NAME" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
 	-v "$WORK/config:/etc/bealerted:ro" -v "$NAME:/var/lib/bealerted" \
-	"$IMAGE" run --alertmanager-config /etc/bealerted/alertmanager.yml --listen 127.0.0.1:18880 >/dev/null
+	"$IMAGE" run --config /etc/bealerted/bealerted.yml >/dev/null
 wait_for "healthy" healthy
 silence
 send A Muted
@@ -41,9 +41,9 @@ sleep 2
 notifications 1
 
 step "Reload"
-routing after >"$WORK/config/new"
+configuration after >"$WORK/config/new"
 chmod 0644 "$WORK/config/new"
-mv "$WORK/config/new" "$WORK/config/alertmanager.yml"
+mv "$WORK/config/new" "$WORK/config/bealerted.yml"
 docker kill -s HUP "$NAME" >/dev/null
 wait_for "new configuration" reloaded after
 

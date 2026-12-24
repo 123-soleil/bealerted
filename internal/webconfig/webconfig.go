@@ -35,7 +35,9 @@ const checkInterval = time.Second
 // Web protects an HTTP server. It follows the changes of its files: certificates can be
 // renewed, and passwords changed, without a restart.
 type Web struct {
-	path    string
+	path string
+	// section is the part of the file to read, or empty if the whole file is about this.
+	section string
 	log     *slog.Logger
 	current atomic.Pointer[settings]
 	// hashing limits the passwords checked at the same time, as this is slow on purpose.
@@ -65,9 +67,12 @@ type settings struct {
 }
 
 // Load reads the file, and the certificates that it names.
-func Load(path string, log *slog.Logger) (*Web, error) {
-	w := &Web{path: path, log: log, hashing: make(chan struct{}, 1), checked: time.Now()}
-	s, seen, err := load(path)
+func Load(path string, log *slog.Logger) (*Web, error) { return LoadSection(path, "", log) }
+
+// LoadSection is like Load for a file where the settings are in a section, next to others.
+func LoadSection(path, section string, log *slog.Logger) (*Web, error) {
+	w := &Web{path: path, section: section, log: log, hashing: make(chan struct{}, 1), checked: time.Now()}
+	s, seen, err := load(path, section)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +121,7 @@ func (w *Web) settings() *settings {
 
 // read tells whether the files changed since the last time.
 func (w *Web) read() (changed bool, err error) {
-	next, seen, err := load(w.path)
+	next, seen, err := load(w.path, w.section)
 	w.checked = time.Now()
 	changed = seen != w.seen
 	w.seen = seen
@@ -226,10 +231,14 @@ type parser struct {
 }
 
 // load also returns a hash of what it read, even if it is invalid.
-func load(path string) (*settings, [sha256.Size]byte, error) {
+func load(path, section string) (*settings, [sha256.Size]byte, error) {
 	p := &parser{Parser: document.NewParser(path), directory: filepath.Dir(path), read: sha256.New()}
 	s := &settings{}
-	data, err := p.file(path)
+	read := p.file
+	if section != "" {
+		read = os.ReadFile // Only the section matters, see below.
+	}
+	data, err := read(path)
 	if err == nil {
 		documents := 0
 		p.Read(data, func(root *yaml.Node) {
@@ -237,9 +246,19 @@ func load(path string) (*settings, [sha256.Size]byte, error) {
 				p.Errorf(root, "the web configuration must be a single YAML document")
 				return
 			}
-			p.settings(root, s)
+			if section != "" {
+				if root = document.Resolve(document.Children(root)[section]); document.IsNull(root) {
+					return
+				}
+				content, err := yaml.Marshal(root)
+				_, _ = fmt.Fprintf(p.read, "%v\n%s", err, content)
+			}
+			p.settings(root, s, section != "")
 		})
 		err = p.Err()
+	}
+	if section != "" && err != nil {
+		_, _ = fmt.Fprintf(p.read, "%v", err)
 	}
 	return s, [sha256.Size]byte(p.read.Sum(nil)), err
 }
@@ -250,11 +269,16 @@ func (p *parser) file(path string) ([]byte, error) {
 	return data, err
 }
 
-func (p *parser) settings(root *yaml.Node, s *settings) {
-	var tlsNode, httpNode, limitNode *yaml.Node
-	found := p.Fields(root, "the web configuration", map[string]any{
+// settings reads the settings. In a section, there may be others, which are already checked.
+func (p *parser) settings(root *yaml.Node, s *settings, section bool) {
+	var tlsNode, httpNode, limitNode, other *yaml.Node
+	targets := map[string]any{
 		"tls_server_config": &tlsNode, "http_server_config": &httpNode, "rate_limit": &limitNode, "basic_auth_users": &s.users,
-	})
+	}
+	if section {
+		targets["listen"], targets["config_file"] = &other, &other
+	}
+	found := p.Fields(root, "the web configuration", targets)
 	http2 := true
 	if !document.IsNull(httpNode) {
 		nodes := p.Fields(httpNode, "http_server_config", map[string]any{"http2": &http2, "headers": &s.headers})

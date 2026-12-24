@@ -347,10 +347,20 @@ func (m *members) post(body string) {
 // want checks the notifications, once all the instances had their turn.
 func (m *members) want(want string) {
 	m.t.Helper()
-	waitForLong(m.t, "notifications "+want, func() bool { return m.server.notified() == want })
+	for range 200 {
+		if m.server.notified() == want {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	time.Sleep(time.Duration(len(m.list)) * time.Second)
 	if got := m.server.notified(); got != want {
 		m.t.Errorf("notifications = %s, want %s", got, want)
+		for i, r := range m.list {
+			if r != nil {
+				m.t.Logf("instance %d:\n%s", i, r.logs)
+			}
+		}
 	}
 }
 
@@ -616,7 +626,7 @@ func TestClusterCLI(t *testing.T) {
 		{[]string{"--alertmanager-config", am, "--cluster-peer", "http://me:secret@localhost"}, 2, "want an address such as"},
 		{[]string{"--alertmanager-config", am, "--cluster-token-file", empty}, 2, "need --cluster-peer"},
 		{[]string{"--alertmanager-config", am, "--cluster-peer-timeout", "3s"}, 2, "need --cluster-peer"},
-		{append(peer, "--config", conf, rule), 2, "needs --alertmanager-config"},
+		{append(peer, "--config", conf, rule), 2, "a cluster needs route and receivers"},
 		{append(peer, "--alertmanager-config", am, "--log-notifications"), 2, "cannot be used with --log-notifications"},
 		{append(peer, "--alertmanager-config", am, "--listen", ""), 2, "needs --listen"},
 		{append(peer, "--alertmanager-config", am, "--cluster-peer-timeout", "10ms"), 2, "at least 1s"},

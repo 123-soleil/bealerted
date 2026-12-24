@@ -42,6 +42,7 @@ contents:
     file_info: { mode: 0644 }
 
 scripts:
+  preinstall: packaging/preinstall.sh
   postinstall: packaging/postinstall.sh
   preremove: packaging/preremove.sh
   postremove: packaging/postremove.sh

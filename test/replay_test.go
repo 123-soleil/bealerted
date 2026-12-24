@@ -479,7 +479,7 @@ func TestCLIReplay(t *testing.T) {
 		{"--config c.yml --from FROM --rules-delay -1s r.yml", 2, "--rules-delay must not be negative"},
 		{"--config c.yml r.yml", 2, "Usage"},
 		{"--from FROM r.yml", 2, "Usage"},
-		{"--config c.yml --from FROM", 2, "Usage"},
+		{"--config c.yml --from FROM", 2, "no rule file is given"},
 	} {
 		args := []string{"replay"}
 		for arg := range strings.FieldsSeq(tt.args) {

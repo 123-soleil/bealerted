@@ -42,7 +42,7 @@ func testRules(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 			return fail(err)
 		}
 	}
-	if options.Templates, err = template.Load(*templatePatterns...); err != nil {
+	if options.Templates, err = template.Load(options.Config.TemplatePatterns(*templatePatterns)...); err != nil {
 		return fail(err)
 	}
 	var paths []string

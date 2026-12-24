@@ -92,7 +92,7 @@ const visit = (base, hash) => page.go(`${base}/ba-ui/?${++visits}#/${hash}`)
 
 try {
   page = await open() // First, to be closed if the rest fails.
-  const [base, alone] = await Promise.all([start('--config', config, '--alertmanager-config', routing, rules), start('--config', config, rules)])
+  const [base, alone] = await Promise.all([start('--config', file('all.yml', fs.readFileSync(config) + 'rule_files: [rules.yml]\n' + fs.readFileSync(routing))), start('--config', config, rules)])
   for (let i = 0; i < 100 && (await (await fetch(base + '/api/v2/alerts')).json()).length < 154; i++) await sleep(50)
 
   // The hash of "browser-test", with the lowest cost.

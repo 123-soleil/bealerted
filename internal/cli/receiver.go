@@ -11,12 +11,14 @@ import (
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/channels"
+	"github.com/bealerted/bealerted/internal/config"
 )
 
 // testReceiver returns false if the command line is wrong.
 func testReceiver(ctx context.Context, args []string, version string, stdout, stderr io.Writer) (int, bool) {
 	flags := flag.NewFlagSet("test-receiver", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	configFile := flags.String("config", "", "")
 	file := flags.String("alertmanager-config", "", "")
 	external := flags.String("external-url", "", "")
 	trial := channels.Trial{}
@@ -27,16 +29,16 @@ func testReceiver(ctx context.Context, args []string, version string, stdout, st
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2, true
 	}
-	if *file == "" || flags.NArg() != 1 {
+	if *file == "" && *configFile == "" || flags.NArg() != 1 {
 		return 0, false
 	}
 	// The default is the address that "run" has by default.
-	address, err := externalAddress(*external, "localhost:8880")
+	address, err := externalAddress(*external, defaultListen)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2, true
 	}
-	results, err := try(ctx, *file, flags.Arg(0), trial, channels.Options{ExternalURL: address, Version: version, Log: slog.New(slog.DiscardHandler)})
+	results, err := try(ctx, *configFile, *file, flags.Arg(0), trial, channels.Options{ExternalURL: address, Version: version, Log: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1, true
@@ -57,8 +59,23 @@ func testReceiver(ctx context.Context, args []string, version string, stdout, st
 	return code, true
 }
 
-func try(ctx context.Context, file, name string, trial channels.Trial, options channels.Options) ([]channels.TrialResult, error) {
-	c, err := alertmanager.Load(file)
+func try(ctx context.Context, configFile, file, name string, trial channels.Trial, options channels.Options) ([]channels.TrialResult, error) {
+	var sections *alertmanager.Sections
+	if configFile != "" {
+		configuration, err := config.Load(configFile)
+		if err != nil {
+			return nil, err
+		}
+		if sections = configuration.Sections; sections == nil && file == "" {
+			return nil, fmt.Errorf("%s has no receivers", configFile)
+		}
+		if address := configuration.External.URL; address != "" {
+			if options.ExternalURL, err = config.BaseAddress(address); err != nil {
+				return nil, err
+			}
+		}
+	}
+	c, err := alertmanager.Merge(sections, file)
 	if err != nil {
 		return nil, err
 	}

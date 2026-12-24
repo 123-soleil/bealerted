@@ -54,7 +54,7 @@ var (
 	discoveryServers  = desc("discovery_servers", "Servers found by the discovery of a data source or of Alertmanagers.", "kind", "name")
 	discoveryFailures = desc("discovery_failures_total", "Requests of the discovery that failed. The servers already found are kept.", "kind", "name")
 
-	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, with an Alertmanager configuration.")
+	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, if the configuration has a route.")
 	alertGroups     = desc("alert_groups", "Groups of alerts of all the routes.")
 	receivedAlerts  = desc("received_alerts_total", "Alerts received by the API, invalid ones included.", "status")
 	receivedInvalid = desc("received_alerts_invalid_total", "Invalid alerts received by the API.")
@@ -197,7 +197,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			send(d.pending, gauge, float64(s.Pending), s.Name)
 		}
 	}
-	if c.service.options.Alertmanager != "" {
+	if c.service.dispatcher != nil {
 		received := &c.service.received
 		send(activeAlerts, gauge, float64(len(c.service.store.Active())))
 		send(alertGroups, gauge, float64(c.service.dispatcher.Count()))

@@ -501,7 +501,7 @@ func TestCLIRun(t *testing.T) {
 		args []string
 	}{
 		"no configuration": {2, []string{"run", file}},
-		"no rule":          {2, []string{"run", "--listen", "", "--config", conf}},
+		"no rule":          {1, []string{"run", "--listen", "", "--config", conf}},
 		"invalid config":   {1, []string{"run", "--listen", "", "--config", bad, file}},
 		"invalid rules":    {1, []string{"run", "--listen", "", "--config", conf, bad}},
 		"no alert":         {1, []string{"run", "--listen", "", "--config", conf, record}},

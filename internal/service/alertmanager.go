@@ -32,9 +32,9 @@ const maxLogText = 1000
 
 // alertmanagerAPI adds the API of Alertmanager, version 2.
 func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
-	if s.options.Alertmanager == "" {
+	if s.dispatcher == nil {
 		mux.HandleFunc("/api/v2/", func(w http.ResponseWriter, _ *http.Request) {
-			write(w, http.StatusNotFound, "bealerted is started without --alertmanager-config")
+			write(w, http.StatusNotFound, "this bealerted only evaluates rules: to receive alerts, its configuration needs route and receivers, or --alertmanager-config a file that has them")
 		})
 		return
 	}
