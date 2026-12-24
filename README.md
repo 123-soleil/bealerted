@@ -5,16 +5,14 @@
 
 [Website](https://bealerted.github.io) · [Documentation](https://bealerted.github.io/docs/)
 
-Open source alerting for Prometheus, VictoriaMetrics and VictoriaLogs. bealerted aims to be
-an alternative to both
-[vmalert](https://docs.victoriametrics.com/victoriametrics/vmalert/) and
-[Prometheus Alertmanager](https://github.com/prometheus/alertmanager), with
-additional features.
+Open source alerting for Prometheus, VictoriaMetrics and VictoriaLogs. bealerted evaluates
+your rules, then groups the alerts and notifies the right people. It replaces
+[vmalert](https://docs.victoriametrics.com/victoriametrics/vmalert/),
+[Prometheus Alertmanager](https://github.com/prometheus/alertmanager), or both, with the
+files you already have.
 
 > [!WARNING]
-> **Early development.** bealerted evaluates alerting rules and sends the alerts
-> to an Alertmanager or directly to people, but it is young and has no release yet.
-> Do not rely on it alone for monitoring.
+> **bealerted is young.** It has no release yet. Do not rely on it alone for monitoring.
 
 ## Status
 
@@ -30,7 +28,7 @@ additional features.
 | Check an Alertmanager configuration file | Available |
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
-| Notifications: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
+| [Notifications](https://bealerted.github.io/docs/channels.html): Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | Debian and RPM packages, Docker image | Ready for the first release |
@@ -161,8 +159,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 - [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):
-  what is supported in an existing file, how to receive
-  alerts, silence them and notify people
+  what is supported in an existing file, how to receive alerts, group them and silence them
+- [Notification channels](https://bealerted.github.io/docs/channels.html): settings of
+  each channel, templates of the messages, test, failures
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 
