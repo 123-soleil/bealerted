@@ -67,14 +67,16 @@ type storedAlert struct {
 	UpdatedAt    time.Time      `json:"updatedAt"`
 	// Timeout tells that the end is not known, but estimated.
 	Timeout bool `json:"timeout,omitempty"`
+	// Receivers are those that the history knows.
+	Receivers []string `json:"receivers,omitempty"`
 }
 
-func newStoredAlerts(alerts []*alert.Alert) []storedAlert {
+func newStoredAlerts(alerts []*alert.Alert, receivers map[model.Fingerprint][]string) []storedAlert {
 	list := make([]storedAlert, len(alerts))
 	for i, a := range alerts {
 		list[i] = storedAlert{
 			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
-			UpdatedAt: a.UpdatedAt, Timeout: a.Timeout,
+			UpdatedAt: a.UpdatedAt, Timeout: a.Timeout, Receivers: receivers[a.Fingerprint()],
 		}
 	}
 	return list
@@ -122,8 +124,14 @@ func (p *persistence) restore() {
 	s.inhibitor.Add(slices.Concat(known, waiting)) // First, as these alerts may mute each other.
 	if s.history != nil {
 		s.history.Add(slices.Concat(known, waiting))
+		for _, a := range slices.Concat(p.read.alerts.Alerts, p.read.alerts.Waiting) {
+			for _, receiver := range a.Receivers {
+				s.history.Notified(receiver, []model.Fingerprint{a.Labels.Fingerprint()})
+			}
+		}
 	}
 	s.dispatcher.Restore(p.read.alerts.Notifications)
+	s.recordSent(p.read.alerts.Notifications)
 	s.dispatcher.Add(known)
 	if s.engine != nil {
 		s.engine.KeepFiring(func(labels map[string]string) (time.Time, bool) { return s.store.StartedAt(labelSet(labels)) })
@@ -191,7 +199,11 @@ func (p *persistence) saveAlerts() {
 			moved[a.Fingerprint()] = true
 		}
 		waiting = slices.DeleteFunc(waiting, func(a *alert.Alert) bool { return moved[a.Fingerprint()] })
-		return storedAlerts{Alerts: newStoredAlerts(alerts), Waiting: newStoredAlerts(waiting), Notifications: sent}
+		var receivers map[model.Fingerprint][]string
+		if p.service.history != nil {
+			receivers = p.service.history.Receivers()
+		}
+		return storedAlerts{Alerts: newStoredAlerts(alerts, receivers), Waiting: newStoredAlerts(waiting, receivers), Notifications: sent}
 	})
 }
 

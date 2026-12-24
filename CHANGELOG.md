@@ -5,6 +5,9 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 ## Unreleased
 
+- Home page in ba-ui, which is now the first one: firing alerts with and without the silenced
+  ones, firing rules, alerts of each level (label `level`: `critical`, `high`, `medium` or
+  `low`), alerts of each day, alerts sent to each receiver, and share of each data source.
 - History of the alerts: a new page of ba-ui has the alerts that are over, with their start,
   their end, their labels and their annotations. It loads 50 alerts at a time, and searches by
   period, state, label or text. The alerts are kept for 90 days in the storage directory, up

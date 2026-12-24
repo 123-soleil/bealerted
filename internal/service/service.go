@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
@@ -120,10 +121,10 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), s.mutes, log)
 		s.store = alertstore.New(func(alerts []*alert.Alert) {
 			s.inhibitor.Add(alerts) // First, as these alerts may mute each other.
-			s.dispatcher.Add(alerts)
 			if s.history != nil {
-				s.history.Add(alerts)
+				s.history.Add(alerts) // Before the notifications about them.
 			}
+			s.dispatcher.Add(alerts)
 		})
 	}
 	if len(options.Peers) > 0 {
@@ -184,7 +185,19 @@ func (s *Service) sender(set *channels.Set) dispatch.Sender {
 	if s.options.LogNotifications {
 		return s.logNotification
 	}
-	return set.Send
+	return func(ctx context.Context, n dispatch.Notification) error {
+		err := set.Send(ctx, n)
+		if err == nil && s.history != nil {
+			var firing []model.Fingerprint
+			for _, a := range n.Alerts {
+				if a.EndsAt.IsZero() {
+					firing = append(firing, a.Fingerprint())
+				}
+			}
+			s.history.Notified(n.Receiver, firing)
+		}
+		return err
+	}
 }
 
 // load reads all the files, and reports the problems of each one.
@@ -305,6 +318,8 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 	}
 	if s.history != nil {
 		wg.Go(func() { s.runHistory(ctx) })
+		// The first count reads all the files: it is done before someone opens the home page.
+		wg.Go(func() { _, _ = s.history.Activity(ctx, time.Now()) })
 	}
 	wg.Go(func() {
 		for {

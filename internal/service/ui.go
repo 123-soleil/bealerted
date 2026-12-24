@@ -18,6 +18,7 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	mux.Handle("GET "+ui.Path, ui.Handler())
 	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
 	mux.HandleFunc("GET /api/ui/v1/datasources", s.uiSources)
+	mux.HandleFunc("GET /api/ui/v1/home", s.uiHome)
 	mux.HandleFunc("GET /api/ui/v1/history", s.uiPastAlerts)
 	mux.HandleFunc("POST /api/ui/v1/receivers/test", s.testReceiver)
 }
