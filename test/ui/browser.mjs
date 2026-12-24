@@ -10,7 +10,7 @@ export async function open({ width = 1400, height = 900 } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-ui-'))
   // Light theme, whatever the settings of the computer.
   fs.writeFileSync(path.join(profile, 'user.js'), 'user_pref("layout.css.prefers-color-scheme.content-override", 1);user_pref("remote.active-protocols", 1);')
-  const firefox = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const firefox = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] })
   const url = await new Promise((resolve, reject) => {
     let output = ''
     firefox.stderr.on('data', data => {
@@ -30,19 +30,20 @@ export async function open({ width = 1400, height = 900 } = {}) {
     if (message.id) {
       const [resolve, reject] = waiting.get(message.id)
       waiting.delete(message.id)
-      message.type === 'error' ? reject(new Error(message.message)) : resolve(message.result)
+      message.type === 'error' ? reject(message.message) : resolve(message.result)
     } else if (message.method === 'log.entryAdded' && ['error', 'warn'].includes(message.params.level)) {
       problems.push(message.params.text)
     }
   }
   let last = 0
   const send = (method, params = {}) => new Promise((resolve, reject) => {
-    waiting.set(++last, [resolve, reject])
+    waiting.set(++last, [resolve, message => reject(new Error(`${method}: ${message}`))])
     socket.send(JSON.stringify({ id: last, method, params }))
   })
   await send('session.new', { capabilities: {} })
   await send('session.subscribe', { events: ['log.entryAdded'] })
-  const context = (await send('browsingContext.getTree')).contexts[0].context
+  // The first tab may have a page of Firefox itself, which refuses to be driven.
+  const { context } = await send('browsingContext.create', { type: 'tab' })
   const size = (width, height) => send('browsingContext.setViewport', { context, viewport: { width, height } })
   await size(width, height)
   const js = async expression => {
