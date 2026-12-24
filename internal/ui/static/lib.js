@@ -13,20 +13,23 @@ export function h(tag, props = {}, ...children) {
   return element
 }
 
+// svg is h for the parts of a drawing.
+export function svg(tag, props = {}, ...children) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
+  for (const [name, value] of Object.entries(props)) {
+    if (value === undefined || value === false) continue
+    if (name.startsWith('on')) element.addEventListener(name.slice(2), value)
+    else element.setAttribute(name, value)
+  }
+  element.append(...children.flat(Infinity).filter(Boolean))
+  return element
+}
+
 const icons = {
   down: 'M6 9l6 6 6-6', refresh: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3',
   close: 'M5 5l14 14M19 5L5 19', plus: 'M12 5v14M5 12h14', menu: 'M3 6h18M3 12h18M3 18h18', mute: 'M11 5L6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6',
 }
-export function icon(name) {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('class', 'icon')
-  svg.setAttribute('aria-hidden', 'true')
-  path.setAttribute('d', icons[name])
-  svg.append(path)
-  return svg
-}
+export const icon = name => svg('svg', { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, svg('path', { d: icons[name] }))
 
 // The settings stay in the browser.
 export const settings = {
@@ -63,10 +66,35 @@ export function toast(text) {
   toast.timer = setTimeout(() => { box.textContent = '' }, 6000)
 }
 
+// tip shows a value next to a mark of a chart, with the pointer or the keyboard.
+const tipBox = h('div', { class: 'tip', 'aria-hidden': 'true', hidden: true })
+export const hideTip = () => { tipBox.hidden = true }
+export function tip(element, value, label) {
+  const show = (x, y) => {
+    if (!tipBox.isConnected) document.body.append(tipBox)
+    tipBox.replaceChildren(h('b', {}, value), h('span', {}, label))
+    tipBox.hidden = false
+    const { width, height } = tipBox.getBoundingClientRect()
+    tipBox.style.left = Math.max(4, Math.min(x - width / 2, document.documentElement.clientWidth - width - 4)) + 'px'
+    tipBox.style.top = (y - height - 12 < 0 ? y + 16 : y - height - 12) + 'px'
+  }
+  element.setAttribute('aria-label', `${label}: ${value}`)
+  element.addEventListener('pointermove', e => show(e.clientX, e.clientY))
+  element.addEventListener('pointerleave', hideTip)
+  element.addEventListener('focus', () => {
+    if (!element.matches(':focus-visible')) return
+    const box = element.getBoundingClientRect()
+    show(box.x + box.width / 2, box.y)
+  })
+  element.addEventListener('blur', hideTip)
+  return element
+}
+
 // Times
 
 const never = value => !value || value.startsWith('0001-')
 export const isUTC = () => settings.get('timezone', 'local') === 'UTC'
+export const zone = () => isUTC() ? 'UTC' : Intl.DateTimeFormat().resolvedOptions().timeZone
 export function time(value) {
   if (never(value)) return 'never'
   return new Intl.DateTimeFormat('en-GB', {

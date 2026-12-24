@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/common/model"
 
+	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/history"
 	"github.com/bealerted/bealerted/internal/notify"
 )
@@ -46,6 +47,22 @@ func (s *Service) recordRules(alerts []notify.Alert) {
 		list[i] = alert.New(a, now, false)
 	}
 	s.history.Add(list)
+}
+
+// recordSent tells the history what a previous run or another instance notified.
+func (s *Service) recordSent(list []dispatch.Sent) {
+	if s.history == nil {
+		return
+	}
+	for _, sent := range list {
+		firing := make([]model.Fingerprint, 0, len(sent.Firing))
+		for _, text := range sent.Firing {
+			if id, err := model.ParseFingerprint(text); err == nil {
+				firing = append(firing, id)
+			}
+		}
+		s.history.Notified(sent.Receiver, firing)
+	}
 }
 
 func (s *Service) runHistory(ctx context.Context) {
@@ -85,6 +102,8 @@ type uiPastAlert struct {
 	StartsAt     time.Time         `json:"startsAt"`
 	EndsAt       time.Time         `json:"endsAt,omitzero"`
 	GeneratorURL string            `json:"generatorURL"`
+	// Receivers are those that were notified.
+	Receivers []string `json:"receivers,omitempty"`
 }
 
 // uiPastAlerts gives a page of the history of the alerts.
@@ -122,7 +141,7 @@ func (s *Service) uiPastAlerts(w http.ResponseWriter, r *http.Request) {
 		if a.EndsAt.IsZero() {
 			state = "firing"
 		}
-		answer.Alerts[i] = uiPastAlert{texts(a.Labels), texts(a.Annotations), state, a.StartsAt, a.EndsAt, a.GeneratorURL}
+		answer.Alerts[i] = uiPastAlert{texts(a.Labels), texts(a.Annotations), state, a.StartsAt, a.EndsAt, a.GeneratorURL, a.Receivers}
 	}
 	write(w, http.StatusOK, answer)
 }

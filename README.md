@@ -37,7 +37,7 @@ files you already have.
 | Silences, alerts and notifications kept across restarts | Available |
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
-| [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: alerts and their history, rules, silences, data sources and notifiers | Available |
+| [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: overview, alerts and their history, rules, silences, data sources and notifiers | Available |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -161,6 +161,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   discovery fails, the servers already found are kept.
 - `--templates 'templates/*.tmpl'` gives template files that the labels and annotations of
   the rules can call, as `-rule.templates` in vmalert.
+- `features` in the configuration disables what you do not use, such as ba-ui or the history:
+  all is enabled by default, see the
+  [list](https://bealerted.github.io/docs/configuration.html#features).
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
   part of them would be ignored.

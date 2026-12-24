@@ -18,10 +18,11 @@ export default {
     return [
       s.reloadFailed && h('p', { class: 'notice error' }, 'The last reload failed: the previous configuration is still used. The logs tell why.'),
       card('bealerted',
-        h('div', { class: 'actions' }, button('Reload the configuration', reload, '', 'refresh')),
+        !s.disabled.includes('http_reload') && h('div', { class: 'actions' }, button('Reload the configuration', reload, '', 'refresh')),
         facts([
           ['Version', s.version], ['Started', `${time(s.startedAt)}, ${since(s.startedAt)} ago`], ['Configuration loaded', time(s.reloadedAt)],
           ['Evaluates rules', s.rules ? 'yes' : 'no'], ['Notifies people', !s.notifications ? 'no' : s.logNotifications ? 'no, only logs the notifications' : 'yes'],
+          s.disabled.length > 0 && ['Disabled features', s.disabled.join(', ')],
         ])),
       (s.notifications || s.storage.length > 0) && card('Storage', s.storage.length
         ? facts(s.storage.map(f => [f.name, badge(f.saved ? 'ok' : 'not saved', f.saved ? 'ok' : 'firing'), ` ${f.savedAt ? 'saved ' + time(f.savedAt) : 'not saved since the start'}`]))

@@ -469,8 +469,9 @@ func TestChannels(t *testing.T) {
 				got, _ := json.MarshalIndent(requests[0].body, "", " ")
 				t.Errorf("body = %s\nwant %s", got, tt.body)
 			}
-			if want := []channels.Status{{Receiver: "ops", Channel: n.notification.Channel.String(), Sent: 1}}; !reflect.DeepEqual(n.set.Status(), want) {
-				t.Errorf("status = %v", n.set.Status())
+			status := n.set.Status()
+			if want := []channels.Status{{Receiver: "ops", Channel: n.notification.Channel.String(), Sent: 1, LastSent: status[0].LastSent}}; status[0].LastSent.IsZero() || !reflect.DeepEqual(status, want) {
+				t.Errorf("status = %v", status)
 			}
 		})
 	}
@@ -595,7 +596,12 @@ func TestChannelRetry(t *testing.T) {
 			if tt.err != "" {
 				status.Sent, status.Failed, status.FailedRequests = 0, 1, uint64(tt.attempts)
 			}
-			if got := n.set.Status()[0]; got != status {
+			got := n.set.Status()[0]
+			if (got.LastError != "") != (tt.err != "") || !strings.Contains(got.LastError, tt.err) || got.LastErrorAt.IsZero() != (tt.err == "") || got.LastSent.IsZero() != (tt.err != "") {
+				t.Errorf("last results = %+v, want the error %q", got, tt.err)
+			}
+			got.LastSent, got.LastError, got.LastErrorAt = time.Time{}, "", time.Time{}
+			if !reflect.DeepEqual(got, status) {
 				t.Errorf("status = %+v, want %+v", got, status)
 			}
 			if strings.Contains(n.logs.String(), "secret") {
@@ -643,7 +649,7 @@ func TestChannelErrors(t *testing.T) {
 			if time.Since(start) > 3*time.Second {
 				t.Errorf("it took %s", time.Since(start))
 			}
-			if got := n.set.Status()[0]; got.Failed != 1 || got.Sent != 0 {
+			if got := n.set.Status()[0]; got.Failed != 1 || got.Sent != 0 || !strings.Contains(got.LastError, tt.want) || strings.Contains(got.LastError, "secret") {
 				t.Errorf("status = %+v", got)
 			}
 		})
@@ -656,12 +662,54 @@ func TestChannelErrors(t *testing.T) {
 	n := newChatNotifier(t, "webhook_configs: [{url: '"+gone+"'}]")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := n.set.Send(ctx, n.notification); err == nil || n.set.Status()[0].Failed != 0 {
+	if err := n.set.Send(ctx, n.notification); err == nil || n.set.Status()[0].Failed != 0 || n.set.Status()[0].LastError != "" {
 		t.Errorf("a stop is a failure: %v, %+v", err, n.set.Status())
 	}
 	c := parseRouting(t, "route: {receiver: a}\nreceivers: [{name: a, webhook_configs: [{url: 'http://a', http_config: {tls_config: {ca_file: /missing}}}]}]")
 	if _, err := channels.New(c, channels.Options{ExternalURL: &url.URL{}}, nil); err == nil || !strings.Contains(err.Error(), `receiver "a": webhook[0]: `) {
 		t.Errorf("error = %v", err)
+	}
+}
+
+// The state of a channel is the one of its last attempt, even before the last retry.
+func TestChannelState(t *testing.T) {
+	server := newChatServer(t, chatAnswer(500, "broken"), chatAnswer(200, ""), chatAnswer(400, "refused"), chatAnswer(200, ""))
+	load := func(settings string, previous *channels.Set) *channels.Set {
+		t.Helper()
+		c := parseRouting(t, "route: {receiver: ops}\nreceivers: [{name: ops, webhook_configs: [{url: '"+server.URL+"'"+settings+"}]}]")
+		set, err := channels.New(c, channels.Options{ExternalURL: &url.URL{}, Log: slog.New(slog.DiscardHandler)}, previous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return set
+	}
+	n := newChatNotifier(t, "webhook_configs: [{url: '"+server.URL+"'}]")
+	n.set = load("", nil)
+	want := func(when, message string, sent bool) {
+		t.Helper()
+		if got := n.set.Status()[0]; !strings.Contains(got.LastError, message) || (got.LastError == "") != (message == "") || got.LastSent.IsZero() == sent {
+			t.Errorf("%s: %+v, want the error %q", when, got, message)
+		}
+	}
+	want("at the start", "", false)
+	done := make(chan error)
+	go func() { done <- n.send(20 * time.Second) }()
+	waitFor(t, "first error", func() bool { return n.set.Status()[0].LastError != "" })
+	want("before the second attempt", "broken", false)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	want("after a retry", "", true)
+	if err := n.send(20 * time.Second); err == nil {
+		t.Fatal("no error")
+	}
+	want("after a refusal", "refused", true)
+	n.set = load("", n.set)
+	want("after a reload", "refused", true)
+	n.set = load(", max_alerts: 5", n.set)
+	want("after a change of the channel", "", false)
+	if got := n.set.Status()[0]; got.Sent != 1 || got.Failed != 1 {
+		t.Errorf("counters after a change: %+v", got)
 	}
 }
 
@@ -887,6 +935,7 @@ func TestNotificationsCLI(t *testing.T) {
 		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --history-retention=1x " + rule, "history-retention"},
+		{"run --config " + conf + " --notifier-retention=1x " + rule, "notifier-retention"},
 		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},
 		{"check --alertmanager-config " + am + " --log-notifications", "Usage"},
 	} {

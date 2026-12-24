@@ -50,6 +50,7 @@ func (s sharedState) Merge(c cluster.Changes) {
 		s.service.silencesChanged()
 	}
 	if s.service.dispatcher.Merge(c.Notifications) {
+		s.service.recordSent(c.Notifications)
 		s.service.cluster.Changed()
 	}
 }

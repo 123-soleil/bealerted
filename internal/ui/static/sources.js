@@ -23,10 +23,12 @@ export default {
       const all = [s.name, address(s), s.lastError, s.lastFailure].join('\n').toLowerCase()
       return (!state || s.state === state) && (!type || s.type === type) && (!name || s.name === name) && words.every(word => all.includes(word))
     })
+    const checked = !page.status.disabled.includes('datasource_checks')
     const up = list => `${list.filter(s => s.state === 'up').length} / ${list.length}`
     return [
       name && h('p', { class: 'notice' }, `Only the data source ${name}. `, h('a', { href: '#/sources' }, 'Show all the data sources')),
-      h('p', { class: 'totals' }, h('span', {}, 'Up: ', h('b', {}, up(kept))), h('span', {}, 'Total up: ', h('b', {}, up(sources)))),
+      !checked && h('p', { class: 'notice' }, 'The configuration disables the checks of the data sources. The failures of the queries of the rules are still counted.'),
+      checked && h('p', { class: 'totals' }, h('span', {}, 'Up: ', h('b', {}, up(kept))), h('span', {}, 'Total up: ', h('b', {}, up(sources)))),
       kept.length === 0 && h('p', { class: 'block empty' }, 'No data source matches the filters.'),
       page.limit(kept, s => h('div', { class: 'block source ' + states[s.state] }, fold(page, 'source ' + s.name, {
         state: states[s.state],
@@ -34,21 +36,21 @@ export default {
         badges: [
           s.failures > 0 && h('span', {}, count(s.failures, 'failed query', 'failed queries')),
           s.lastCheck && h('span', {}, `checked ${since(s.lastCheck)} ago in ${milliseconds(s.checkDuration)}`),
-          badge(s.state, states[s.state]),
+          checked && badge(s.state, states[s.state]),
         ],
-        content: () => details(s),
+        content: () => details(s, checked),
       }))),
     ]
   },
 }
 
-function details(s) {
+function details(s, checked) {
   return h('div', { class: 'details' },
     facts([
       ['Address', address(s)],
       s.discovery && ['Discovery', count(s.discovery.servers, 'server'), s.discovery.error && h('div', { class: 'failure' }, s.discovery.error)],
       ['Query language', s.language],
-      ['Last check', s.lastCheck ? `${time(s.lastCheck)}, in ${milliseconds(s.checkDuration)}` : 'not yet'],
+      checked && ['Last check', s.lastCheck ? `${time(s.lastCheck)}, in ${milliseconds(s.checkDuration)}` : 'not yet'],
       s.since && [s.state === 'up' ? 'Up since' : 'Down since', `${time(s.since)}, ${since(s.since)}`],
       s.lastError && ['Error', h('span', { class: 'failure' }, short(s.lastError))],
       ['Used by', s.rules ? h('a', { href: '#/rules?' + new URLSearchParams({ datasource: s.name }) }, `${count(s.rules, 'rule')} in ${count(s.groups, 'group')}`) : 'no rule'],

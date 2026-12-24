@@ -33,6 +33,8 @@ type source struct {
 	params  url.Values
 	// groups and rules count those that use the data source.
 	groups, rules int
+	// checks tells whether the health is checked.
+	checks bool
 
 	mu     sync.Mutex
 	health SourceHealth
@@ -111,6 +113,9 @@ func (s *source) run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	wg.Go(func() { s.client.Run(ctx) })
+	if !s.checks {
+		return
+	}
 	for {
 		s.mu.Lock()
 		last := s.health.CheckedAt
@@ -162,6 +167,10 @@ func (s *source) adopt(old *source) {
 	if reflect.DeepEqual(s.config, old.config) {
 		s.client.Adopt(old.client)
 		s.health = old.health
+		if !s.checks { // The last result would become wrong.
+			h := &s.health
+			h.CheckedAt, h.CheckDuration, h.CheckError, h.Since = time.Time{}, 0, "", time.Time{}
+		}
 	}
 }
 

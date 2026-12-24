@@ -37,6 +37,9 @@ type segments struct {
 	// size is the one of a segment.
 	size int64
 
+	// counting is held to read or to update the totals.
+	counting sync.Mutex
+
 	mu sync.Mutex
 	// list has the oldest first.
 	list []*segment
@@ -49,6 +52,7 @@ type segment struct {
 	size   int64
 	last   time.Time // When it was written.
 	data   []byte    // Without directory.
+	totals *totals
 }
 
 // position is after the line of an alert. The ones before it are older.
@@ -123,7 +127,7 @@ func (l *segments) open(number int64, last bool) (*segment, error) {
 	if !bytes.HasPrefix(content, []byte(header)) {
 		return nil, fmt.Errorf("%s has a format that this version of bealerted cannot read, move it to start without its content", path)
 	}
-	return &segment{number: number, size: size, last: info.ModTime()}, nil
+	return &segment{number: number, size: size, last: info.ModTime(), totals: &totals{}}, nil
 }
 
 func readStart(path string, size int) ([]byte, error) {
@@ -149,7 +153,7 @@ func (l *segments) append(now time.Time, alerts []Alert) (int, error) {
 			if last != nil {
 				number = max(number, last.number+1)
 			}
-			last = &segment{number: number}
+			last = &segment{number: number, totals: &totals{}}
 		}
 		size := last.size
 		l.mu.Unlock()

@@ -1,13 +1,14 @@
 import alerts from './alerts.js'
 import history from './history.js'
-import { api, button, dialog, h, icon, select, settings } from './lib.js'
+import home from './home.js'
+import { api, button, dialog, h, hideTip, icon, select, settings } from './lib.js'
 import notifiers from './notifiers.js'
 import rules from './rules.js'
 import silences from './silences.js'
 import sources from './sources.js'
 import status from './status.js'
 
-const pages = { alerts, history, rules, silences, sources, notifiers, status }
+const pages = { home, alerts, history, rules, silences, sources, notifiers, status }
 const main = document.getElementById('main'), nav = document.getElementById('nav'), menu = document.getElementById('menu')
 // How many lines are shown before a button.
 const lines = 100
@@ -95,6 +96,7 @@ class Page {
       if (!(e instanceof SyntaxError)) throw e
       content = [h('p', { class: 'notice error', role: 'alert' }, 'Invalid filter: ' + e.message)]
     }
+    hideTip()
     this.content.replaceChildren(...content.flat(Infinity).filter(Boolean))
     if (key) [...this.content.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)?.focus({ preventScroll: true })
   }
@@ -103,6 +105,7 @@ class Page {
 async function route() {
   const mine = ++visit
   document.querySelector('dialog')?.close()
+  hideTip()
   const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
   const parts = path.split('/').map(part => { try { return decodeURIComponent(part) } catch { return part } })
   let state
@@ -115,8 +118,8 @@ async function route() {
     return
   }
   if (mine !== visit) return // Another page was opened meanwhile.
-  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history))
-  if (!visible.includes(parts[0])) parts.splice(0, parts.length, 'alerts')
+  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history) && (name !== 'home' || !state.disabled.includes('home_page')))
+  if (!visible.includes(parts[0])) parts.splice(0, parts.length, visible[0])
   const name = parts[0]
   nav.replaceChildren(...visible.map(p => h('a', { href: '#/' + p, 'aria-current': p === name ? 'page' : undefined }, pages[p].title)))
   document.getElementById('version').textContent = 'bealerted ' + state.version
@@ -146,7 +149,7 @@ function applyTheme() {
 function openSettings() {
   dialog('Settings', () => h('div', { class: 'form' },
     select('Theme', [['system', 'Same as the system'], ['light', 'Light'], ['dark', 'Dark']], settings.get('theme', 'system'), v => { settings.set('theme', v); applyTheme() }),
-    select('Time zone', [['local', 'This browser: ' + Intl.DateTimeFormat().resolvedOptions().timeZone], ['UTC', 'UTC']], settings.get('timezone', 'local'), v => { settings.set('timezone', v); current?.draw() })), 'small')
+    select('Time zone', [['local', 'This browser: ' + Intl.DateTimeFormat().resolvedOptions().timeZone], ['UTC', 'UTC']], settings.get('timezone', 'local'), v => { settings.set('timezone', v); current?.view.remote ? current.refresh() : current?.draw() })), 'small')
 }
 
 document.querySelector('.skip').addEventListener('click', e => { e.preventDefault(); main.focus() })

@@ -5,10 +5,27 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 ## Unreleased
 
+- Home page in ba-ui, which is now the first one: firing alerts with and without the silenced
+  ones, firing rules, alerts of each level (label `level`: `critical`, `high`, `medium` or
+  `low`), alerts of each day, alerts sent to each receiver, and share of each data source.
 - History of the alerts: a new page of ba-ui has the alerts that are over, with their start,
   their end, their labels and their annotations. It loads 50 alerts at a time, and searches by
   period, state, label or text. The alerts are kept for 90 days in the storage directory, up
   to 1 GB: `--history-retention` changes the duration, and `0` disables the history.
+- `features` in the configuration disables the parts that the alerts do not need: web
+  interface, home page, history, tests of the receivers, checks of the data sources, metrics
+  and reload over HTTP. All of them are enabled by default. With `--alertmanager-config`,
+  `--config` no longer needs rules if its file only has `features`.
+- Notifiers in ba-ui: each receiver opens to show its channels. A channel whose last attempt
+  failed is in red, with its error, without opening anything, and a filter shows only those.
+- Results of the notifications of each channel, kept for 30 days in the storage directory:
+  their number sent and lost by hour, and the last 100 failures with their error and their
+  alerts. The home page compares the receivers, Notifiers has the failures, and a restart no
+  longer hides a channel in error. `--notifier-retention` changes the duration, and `0` or the
+  feature `notifier_history` disables it.
+- New metrics of the channels, which a restart does not reset: `bealerted_receiver_in_error`,
+  `bealerted_receiver_recent_notifications`, and the time of the last success and of the last
+  failure.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
 - Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program

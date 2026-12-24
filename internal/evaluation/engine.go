@@ -65,6 +65,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 		if err != nil {
 			return nil, err
 		}
+		s.checks = c.Enabled(config.DatasourceChecks)
 		sources[d.Name] = s
 		ordered = append(ordered, s)
 	}

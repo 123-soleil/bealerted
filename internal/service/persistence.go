@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/common/model"
 
+	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/silence"
 	"github.com/bealerted/bealerted/internal/storage"
@@ -30,12 +31,13 @@ type persistence struct {
 	directory *storage.Directory
 	// read is what the files had at the start.
 	read struct {
-		silences []*silence.Silence
-		alerts   storedAlerts
-		at       time.Time
+		silences  []*silence.Silence
+		alerts    storedAlerts
+		notifiers []channels.Saved
+		at        time.Time
 	}
-	// silences and alerts are nil without dispatcher, and history if there is none.
-	silences, alerts, history *savedFile
+	// silences, alerts and notifiers are nil without dispatcher, and history if there is none.
+	silences, alerts, notifiers, history *savedFile
 }
 
 // savedFile is the state of a file.
@@ -67,14 +69,16 @@ type storedAlert struct {
 	UpdatedAt    time.Time      `json:"updatedAt"`
 	// Timeout tells that the end is not known, but estimated.
 	Timeout bool `json:"timeout,omitempty"`
+	// Receivers are those that the history knows.
+	Receivers []string `json:"receivers,omitempty"`
 }
 
-func newStoredAlerts(alerts []*alert.Alert) []storedAlert {
+func newStoredAlerts(alerts []*alert.Alert, receivers map[model.Fingerprint][]string) []storedAlert {
 	list := make([]storedAlert, len(alerts))
 	for i, a := range alerts {
 		list[i] = storedAlert{
 			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
-			UpdatedAt: a.UpdatedAt, Timeout: a.Timeout,
+			UpdatedAt: a.UpdatedAt, Timeout: a.Timeout, Receivers: receivers[a.Fingerprint()],
 		}
 	}
 	return list
@@ -102,6 +106,10 @@ func (s *Service) openStorage(path string) (*persistence, error) {
 		if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil && !s.options.LogNotifications {
 			p.alerts = &savedFile{name: "alerts"}
 			p.read.at, err = directory.Read(p.alerts.name, &p.read.alerts)
+			if err == nil && s.options.NotifierRetention > 0 {
+				p.notifiers = &savedFile{name: "notifiers"}
+				_, err = directory.Read(p.notifiers.name, &p.read.notifiers)
+			}
 		}
 	}
 	if err != nil {
@@ -118,18 +126,25 @@ func (p *persistence) restore() {
 		return
 	}
 	s.silences.Restore(p.read.silences)
+	s.channelSet().Restore(p.read.notifiers)
 	known, waiting := s.store.Restore(restoreAlerts(p.read.alerts.Alerts), restoreAlerts(p.read.alerts.Waiting), p.read.at)
 	s.inhibitor.Add(slices.Concat(known, waiting)) // First, as these alerts may mute each other.
 	if s.history != nil {
 		s.history.Add(slices.Concat(known, waiting))
+		for _, a := range slices.Concat(p.read.alerts.Alerts, p.read.alerts.Waiting) {
+			for _, receiver := range a.Receivers {
+				s.history.Notified(receiver, []model.Fingerprint{a.Labels.Fingerprint()})
+			}
+		}
 	}
 	s.dispatcher.Restore(p.read.alerts.Notifications)
+	s.recordSent(p.read.alerts.Notifications)
 	s.dispatcher.Add(known)
 	if s.engine != nil {
 		s.engine.KeepFiring(func(labels map[string]string) (time.Time, bool) { return s.store.StartedAt(labelSet(labels)) })
 	}
 	s.log.Info("state restored", "silences", len(p.read.silences), "alerts", len(known)+len(waiting), "notifications", len(p.read.alerts.Notifications))
-	p.read.silences, p.read.alerts = nil, storedAlerts{}
+	p.read.silences, p.read.alerts, p.read.notifiers = nil, storedAlerts{}, nil
 }
 
 // run stores the state regularly until the context is done.
@@ -139,8 +154,9 @@ func (p *persistence) run(ctx context.Context) {
 	}
 	ticker := time.NewTicker(saveInterval)
 	defer ticker.Stop()
-	var saved uint64
+	var saved, savedFailures, savedNotifications uint64
 	last := time.Now()
+	lastNotifiers := last
 	for {
 		select {
 		case <-ctx.Done():
@@ -154,6 +170,13 @@ func (p *persistence) run(ctx context.Context) {
 				p.saveAlerts()
 				saved, last = changes, now
 			}
+			// The successes can wait: a crash only loses their number.
+			set := p.service.channelSet()
+			failures, notifications := set.Changes(), set.Notifications()
+			if failures != savedFailures || notifications != savedNotifications && now.Sub(lastNotifiers) >= alertsInterval || p.notifiers != nil && p.notifiers.hasFailed() {
+				p.saveNotifiers()
+				savedFailures, savedNotifications, lastNotifiers = failures, notifications, now
+			}
 		}
 	}
 }
@@ -163,6 +186,7 @@ func (p *persistence) close() {
 	if p.silences != nil {
 		p.saveSilences()
 		p.saveAlerts()
+		p.saveNotifiers()
 	}
 	if err := p.directory.Close(); err != nil {
 		p.service.log.Error("the storage is not closed properly", "error", err)
@@ -191,8 +215,18 @@ func (p *persistence) saveAlerts() {
 			moved[a.Fingerprint()] = true
 		}
 		waiting = slices.DeleteFunc(waiting, func(a *alert.Alert) bool { return moved[a.Fingerprint()] })
-		return storedAlerts{Alerts: newStoredAlerts(alerts), Waiting: newStoredAlerts(waiting), Notifications: sent}
+		var receivers map[model.Fingerprint][]string
+		if p.service.history != nil {
+			receivers = p.service.history.Receivers()
+		}
+		return storedAlerts{Alerts: newStoredAlerts(alerts, receivers), Waiting: newStoredAlerts(waiting, receivers), Notifications: sent}
 	})
+}
+
+func (p *persistence) saveNotifiers() {
+	if p.notifiers != nil {
+		p.save(p.notifiers, func() any { return p.service.channelSet().Save() })
+	}
 }
 
 func (p *persistence) save(f *savedFile, data func() any) {
@@ -237,7 +271,7 @@ func (p *persistence) status() []savedStatus {
 		return nil
 	}
 	var list []savedStatus
-	for _, f := range []*savedFile{p.silences, p.alerts, p.history} {
+	for _, f := range []*savedFile{p.silences, p.alerts, p.notifiers, p.history} {
 		if f == nil {
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
@@ -54,6 +56,9 @@ type Options struct {
 	// HistoryRetention is how long the alerts are kept after their end. Zero means that there
 	// is no history.
 	HistoryRetention time.Duration
+	// NotifierRetention is how long the results of the notifications are kept. Zero means
+	// that they are not.
+	NotifierRetention time.Duration
 	// Peers are the other instances of the cluster. There is no cluster without them.
 	Peers []*url.URL
 	// PeerToken protects what the instances share, if it is not empty. PeerTimeout is
@@ -93,6 +98,8 @@ type Service struct {
 	reloading sync.Mutex
 
 	mu sync.Mutex
+	// config is nil without a configuration file.
+	config *config.Config
 	// routing is the configuration of the Alertmanager to replace, or nil.
 	routing *alertmanager.Config
 	// channels sends the notifications. It is nil without routing.
@@ -109,8 +116,15 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !files.config.Enabled(config.History) {
+		options.HistoryRetention = 0
+	}
+	if !files.config.Enabled(config.NotifierHistory) {
+		options.NotifierRetention = 0
+	}
 	now := time.Now()
-	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing}
+	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing, config: files.config}
+	s.logFeatures()
 	if files.routing != nil {
 		if s.channels, err = s.newChannels(files); err != nil {
 			return nil, err
@@ -120,10 +134,10 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), s.mutes, log)
 		s.store = alertstore.New(func(alerts []*alert.Alert) {
 			s.inhibitor.Add(alerts) // First, as these alerts may mute each other.
-			s.dispatcher.Add(alerts)
 			if s.history != nil {
-				s.history.Add(alerts)
+				s.history.Add(alerts) // Before the notifications about them.
 			}
+			s.dispatcher.Add(alerts)
 		})
 	}
 	if len(options.Peers) > 0 {
@@ -131,7 +145,7 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			return nil, err
 		}
 	}
-	if files.config != nil {
+	if len(options.Rules) > 0 {
 		var local []notify.Local
 		if files.routing != nil {
 			local = append(local, s.receiveRules)
@@ -177,14 +191,26 @@ func (s *Service) newChannels(files loaded) (*channels.Set, error) {
 	s.mu.Lock()
 	previous := s.channels
 	s.mu.Unlock()
-	return channels.New(files.routing, channels.Options{ExternalURL: external, Version: s.options.Version, Log: s.log}, previous)
+	return channels.New(files.routing, channels.Options{ExternalURL: external, Version: s.options.Version, Log: s.log, Retention: s.options.NotifierRetention}, previous)
 }
 
 func (s *Service) sender(set *channels.Set) dispatch.Sender {
 	if s.options.LogNotifications {
 		return s.logNotification
 	}
-	return set.Send
+	return func(ctx context.Context, n dispatch.Notification) error {
+		err := set.Send(ctx, n)
+		if err == nil && s.history != nil {
+			var firing []model.Fingerprint
+			for _, a := range n.Alerts {
+				if a.EndsAt.IsZero() {
+					firing = append(firing, a.Fingerprint())
+				}
+			}
+			s.history.Notified(n.Receiver, firing)
+		}
+		return err
+	}
 }
 
 // load reads all the files, and reports the problems of each one.
@@ -199,12 +225,35 @@ func load(options Options) (loaded, error) {
 			if templates, configErr = template.Load(options.Templates...); configErr == nil {
 				l.rules, configErr = rules.Load(l.config.Resolve, templates, options.Rules...)
 			}
+			if len(options.Rules) == 0 && len(l.config.Datasources) > 0 {
+				configErr = fmt.Errorf("%s has data sources, but no rule file is given: without rules, it can only have features", options.Config)
+			}
 		}
 	}
 	if options.Alertmanager != "" {
 		l.routing, alertmanagerErr = alertmanager.Load(options.Alertmanager)
 	}
 	return l, errors.Join(configErr, alertmanagerErr)
+}
+
+// enabled tells whether the current configuration enables a feature.
+func (s *Service) enabled(f config.Feature) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config.Enabled(f)
+}
+
+// logFeatures tells which features are disabled, as none is by default.
+func (s *Service) logFeatures() {
+	if disabled := s.config.Disabled(); len(disabled) > 0 {
+		s.log.Info("features disabled by the configuration", "features", disabled)
+	}
+}
+
+func (s *Service) channelSet() *channels.Set {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.channels
 }
 
 // alertmanager returns the current configuration of the Alertmanager to replace.
@@ -228,6 +277,11 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	files, err := load(s.options)
+	for _, f := range []config.Feature{config.History, config.NotifierHistory} {
+		if err == nil && files.config.Enabled(f) != s.enabled(f) {
+			err = fmt.Errorf("%s: a restart is needed to enable or disable the feature %s", s.options.Config, f)
+		}
+	}
 	err = errors.Join(err, s.options.Web.Reload())
 	var set *channels.Set
 	if err == nil && files.routing != nil {
@@ -247,7 +301,8 @@ func (s *Service) Reload(ctx context.Context) error {
 		s.log.Error("reload failed, the previous configuration remains", "error", err)
 		return err
 	}
-	s.routing, s.channels, s.reloadedAt = files.routing, set, time.Now()
+	s.routing, s.channels, s.config, s.reloadedAt = files.routing, set, files.config, time.Now()
+	s.logFeatures()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
 }
@@ -305,6 +360,8 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 	}
 	if s.history != nil {
 		wg.Go(func() { s.runHistory(ctx) })
+		// The first count reads all the files: it is done before someone opens the home page.
+		wg.Go(func() { _, _ = s.history.Activity(ctx, time.Now()) })
 	}
 	wg.Go(func() {
 		for {

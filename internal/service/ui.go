@@ -8,18 +8,26 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/channels"
+	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/ui"
 )
 
 func (s *Service) webInterface(mux *http.ServeMux) {
-	mux.HandleFunc("GET /{$}", ui.Redirect)
-	mux.HandleFunc("GET /ba-ui", ui.Redirect)
-	mux.Handle("GET "+ui.Path, ui.Handler())
-	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
-	mux.HandleFunc("GET /api/ui/v1/datasources", s.uiSources)
-	mux.HandleFunc("GET /api/ui/v1/history", s.uiPastAlerts)
-	mux.HandleFunc("POST /api/ui/v1/receivers/test", s.testReceiver)
+	handle := func(pattern string, next http.Handler, others ...config.Feature) {
+		for _, f := range others {
+			next = s.feature(f, http.StatusNotFound, next)
+		}
+		mux.Handle(pattern, s.feature(config.WebInterface, http.StatusNotFound, next))
+	}
+	handle("GET /{$}", http.HandlerFunc(ui.Redirect))
+	handle("GET /ba-ui", http.HandlerFunc(ui.Redirect))
+	handle("GET "+ui.Path, ui.Handler())
+	handle("GET /api/ui/v1/status", http.HandlerFunc(s.uiStatus))
+	handle("GET /api/ui/v1/datasources", http.HandlerFunc(s.uiSources))
+	handle("GET /api/ui/v1/home", http.HandlerFunc(s.uiHome), config.HomePage)
+	handle("GET /api/ui/v1/history", http.HandlerFunc(s.uiPastAlerts))
+	handle("POST /api/ui/v1/receivers/test", http.HandlerFunc(s.testReceiver), config.ReceiverTests)
 }
 
 type uiChannel struct {
@@ -28,6 +36,16 @@ type uiChannel struct {
 	Sent           uint64 `json:"sent"`
 	Failed         uint64 `json:"failed"`
 	FailedRequests uint64 `json:"failedRequests"`
+	// State is error if the last attempt failed, ok if it succeeded, or unused.
+	State       string    `json:"state"`
+	LastSent    time.Time `json:"lastSent,omitzero"`
+	LastError   string    `json:"lastError"`
+	LastErrorAt time.Time `json:"lastErrorAt,omitzero"`
+	// Failures are the recent ones, the oldest first.
+	Failures []channels.Failure `json:"failures"`
+	// RecentlySent and RecentlyLost count the notifications that are kept.
+	RecentlySent int `json:"recentlySent"`
+	RecentlyLost int `json:"recentlyLost"`
 }
 
 type uiReceiver struct {
@@ -80,7 +98,7 @@ type uiCluster struct {
 // no address of a server or a channel, which may be a secret.
 func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
-	routing, set, failed, reloadedAt := s.routing, s.channels, s.reloadFailed, s.reloadedAt
+	routing, set, failed, reloadedAt, disabled := s.routing, s.channels, s.reloadFailed, s.reloadedAt, s.config.Disabled()
 	s.mu.Unlock()
 	engine := s.status()
 	answer := struct {
@@ -101,10 +119,14 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 		Cluster     *uiCluster    `json:"cluster"`
 		// History is null if it is disabled.
 		History *uiHistory `json:"history"`
+		// NotifierHistory tells how the results of the notifications are kept, or is null.
+		NotifierHistory *uiHistory `json:"notifierHistory"`
+		// Disabled has the features that the configuration disables.
+		Disabled []config.Feature `json:"disabled"`
 	}{
 		Version: s.options.Version, Rules: s.engine != nil, Notifications: routing != nil, LogNotifications: s.options.LogNotifications,
 		StartedAt: s.startedAt, ReloadedAt: reloadedAt, ReloadFailed: failed,
-		Receivers: []uiReceiver{}, Alertmanagers: newUIServers(engine.Alertmanagers), RemoteWrite: newUIServers(engine.RemoteWrite), Storage: []uiFile{},
+		Receivers: []uiReceiver{}, Alertmanagers: newUIServers(engine.Alertmanagers), RemoteWrite: newUIServers(engine.RemoteWrite), Storage: []uiFile{}, Disabled: append([]config.Feature{}, disabled...),
 	}
 	answer.Discoveries = []uiDiscovery{}
 	for _, name := range slices.Sorted(maps.Keys(engine.Discoveries)) {
@@ -114,7 +136,18 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	if routing != nil {
 		counters := map[[2]string]uiChannel{}
 		for _, c := range set.Status() {
-			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests}
+			state := "ok"
+			if c.LastError != "" {
+				state = "error"
+			} else if c.LastSent.IsZero() {
+				state = "unused"
+			}
+			recentlySent, recentlyLost := c.Recent(time.Time{})
+			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{
+				RecentlySent: recentlySent, RecentlyLost: recentlyLost,
+				Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests,
+				State: state, LastSent: c.LastSent, LastError: c.LastError, LastErrorAt: c.LastErrorAt, Failures: append([]channels.Failure{}, c.Failures...),
+			}
 		}
 		for _, receiver := range routing.Receivers {
 			one := uiReceiver{receiver.Name, []uiChannel{}}
@@ -128,6 +161,9 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	for _, f := range s.persistence.status() {
 		answer.Storage = append(answer.Storage, uiFile{f.name, !f.failed, f.savedAt})
+	}
+	if s.dispatcher != nil && s.options.NotifierRetention > 0 && !s.options.LogNotifications {
+		answer.NotifierHistory = &uiHistory{s.persistence != nil, s.options.NotifierRetention.Seconds()}
 	}
 	if s.history != nil {
 		answer.History = &uiHistory{s.history.Stored(), s.history.Retention().Seconds()}

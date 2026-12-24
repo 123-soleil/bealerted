@@ -49,7 +49,8 @@ Commands:
            that the labels and annotations of the rules can call.
            With --alertmanager-config <file>, bealerted replaces an
            Alertmanager: it receives alerts, groups them and notifies the
-           receivers. Then --config and the rules are optional.
+           receivers. Then --config and the rules are optional. Without
+           rules, the configuration can only have "features".
            --external-url <address> is the address of bealerted in the
            notifications, if the configuration has no external_url.
            --log-notifications logs the notifications instead of sending them.
@@ -60,6 +61,9 @@ Commands:
            default.
            --history-retention <duration> is how long the history keeps an alert
            that is over, 90d by default. 0 disables the history.
+           --notifier-retention <duration> is how long the successes and the
+           failures of the notifications are kept, 30d by default. 0 does not
+           keep them.
            --cluster-peer <address>, repeated for each other instance, shares the
            silences and the notifications with bealerted that receive the same
            alerts. The address is the one of their API.
@@ -123,7 +127,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		webFile := flags.String("web-config-file", "", "")
 		templates := repeated(flags, "templates")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
-		var retention model.Duration
+		var retention, notifierRetention model.Duration
 		var instances clusterOptions
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
@@ -132,6 +136,8 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			storage = flags.String("storage-path", "data", "")
 			_ = retention.Set("90d")
 			flags.Var(&retention, "history-retention", "")
+			_ = notifierRetention.Set("30d")
+			flags.Var(&notifierRetention, "notifier-retention", "")
 			instances.define(flags)
 		}
 		if err := flags.Parse(args[1:]); err != nil {
@@ -139,7 +145,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			break
 		}
 		patterns := flags.Args()
-		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
+		if args[0] == "run" && (*alertmanagerFile != "" || *configFile != "" && len(patterns) > 0) && (*configFile != "" || len(patterns) == 0) {
 			storageSet := false
 			flags.Visit(func(f *flag.Flag) { storageSet = storageSet || f.Name == "storage-path" })
 			if *alertmanagerFile == "" && (*external != "" || *logNotifications) {
@@ -165,7 +171,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			}
 			options := service.Options{
 				Config: *configFile, Rules: patterns, Templates: *templates, Alertmanager: *alertmanagerFile,
-				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, HistoryRetention: time.Duration(retention), Version: version,
+				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, HistoryRetention: time.Duration(retention), NotifierRetention: time.Duration(notifierRetention), Version: version,
 			}
 			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
 			return run(ctx, options, *address, instances, webOptions{*webFile, *external == ""}, stderr)
@@ -420,7 +426,7 @@ func run(ctx context.Context, options service.Options, address string, instances
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	if options.Config == "" && address == "" {
+	if len(options.Rules) == 0 && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
 	}
 	if web.file != "" {

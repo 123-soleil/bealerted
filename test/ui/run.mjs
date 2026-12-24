@@ -84,6 +84,7 @@ const fill = (label, value, inside = 'body') => page.js(`(() => {
 const has = text => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`)
 const hasNot = text => page.until(`!document.body.innerText.includes(${JSON.stringify(text)})`)
 const names = selector => page.js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(e => e.innerText.split('\\n')[0])`)
+const figures = () => page.js(`[...document.querySelectorAll('.figure strong')].map(e => e.innerText)`)
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, name + '.png'))
 let visits = 0
 // The query forces to load the page, not only to change the part after #.
@@ -325,6 +326,154 @@ try {
       await click('team: db', 'main')
       await page.until(`document.querySelector('input[type=search]').value === 'team="db"'`)
     },
+    async 'home: figures, days, receivers and sources'() {
+      const day = 86400000, now = Date.now()
+      const home = await start('--history-retention', '400d', '--storage-path', 'home', '--alertmanager-config', file('home-routing.yml', `route:
+  {receiver: team-web, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: team-db}, {matchers: [team="none"], receiver: nobody}]}
+receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${source}/2"}]}, {name: team-db, webhook_configs: [{url: "${source}"}, {url: "http://a/{{ index .Alerts 9 }}"}]}, {name: nobody}]
+`), '--config', file('home.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}, {name: spare, type: prometheus, url: "${source}"}, {name: unused, type: prometheus, url: "${source}"}]\nremote_write: [{name: metrics, url: "${source}/write"}]\nrestore_from: metrics\nevaluation_interval: 1s\n`),
+      file('home-rules.yml', `groups:
+  - {name: a, datasource: metrics, rules: [{alert: Latency, expr: latency > 0, labels: {level: high}}, {alert: Quiet, expr: nothing}, {alert: Quiet2, expr: nothing}]}
+  - {name: b, datasource: spare, rules: [{alert: Attack, expr: attack, labels: {level: Critical}}]}
+`))
+      const send = list => fetch(home + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) })
+      const alert = (name, start, end, team) => ({ labels: { alertname: name, team }, startsAt: new Date(now - start).toISOString(), ...(end !== undefined && { endsAt: new Date(now - end).toISOString() }) })
+      await send([...Array.from({ length: 300 }, (_, i) => alert(`Past${i}`, Math.floor((i * i) % 320) * day + 2000, Math.floor((i * i) % 320) * day + 1000, 'none')), alert('Disk', 5000, undefined, 'db'), alert('Disk2', 5000, undefined, 'db'), alert('Lonely', 5000, undefined, 'none')])
+      const answer = async () => (await fetch(home + '/api/ui/v1/home?zone=UTC')).json()
+      for (let i = 0; i < 100; i++) {
+        const { activity } = await answer()
+        if (activity.receivers[0]?.alerts === 4 && activity.receivers[1].alerts === 2) break
+        await sleep(100)
+      }
+      await fetch(home + '/api/v2/silences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ matchers: [{ name: 'alertname', value: 'Disk', isRegex: false }], startsAt: new Date(now).toISOString(), endsAt: new Date(now + day).toISOString(), createdBy: 'alex', comment: 'x' }) })
+      await page.go(home + '/ba-ui/') // The first page.
+      await has('without silence / in total')
+      assert.equal(await page.js('document.title'), 'Home - ba-ui')
+      assert.deepEqual(await figures(), ['6 / 7', '2 / 4', '1', '3', '0', '0'])
+      assert.deepEqual(await names('.level'), ['Critical', 'High', 'Medium', 'Low'])
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.bars:not(.notifications) li')].map(e => e.innerText.split(/\\s+/).join(' '))`), ['team-web 4', 'team-db 2', 'nobody 0'])
+      assert.deepEqual(await names('.notifications li'), ['team-web', 'team-db'])
+      assert.match(await page.js(`document.querySelectorAll('.notifications li')[1].innerText`), /\d+ \+ \d+ lost/)
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [...e.querySelectorAll('.bar')].map(b => b.className))`), [['bar sent'], ['bar sent', 'bar lost']])
+      assert.deepEqual(await names('.card h2'), ['Alerts by day', 'Alerts sent by receiver', 'Notifications by receiver', 'Firing alerts by data source', 'Rules by data source'])
+      const rows = () => page.js(`[...document.querySelectorAll('.pie')].map(p => [...p.querySelectorAll('tr')].map(e => e.innerText.trim().split(/\\s+/).join(' ')))`)
+      assert.deepEqual(await rows(), [['metrics 3 75%', 'spare 1 25%', 'unused 0 0%'], ['metrics 3 75%', 'spare 1 25%', 'unused 0 0%']])
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.pie')].map(p => p.querySelectorAll('.slice').length)`), [2, 2])
+      assert.equal(await page.js(`document.querySelectorAll('.day').length`), 90)
+      await shot('home')
+      // The keyboard gives the values too.
+      await page.js(`(document.querySelector('.day[tabindex="0"]').focus({ focusVisible: true }), document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true })))`)
+      assert.equal(await page.js(`[...document.querySelectorAll('.day')].indexOf(document.activeElement)`), 88)
+      await page.js(`document.querySelector('.bars li').dispatchEvent(new PointerEvent('pointermove', { clientX: 5, clientY: 5 }))`)
+      assert.equal(await page.js(`document.querySelector('.tip').innerText.split(/\\s+/).join(' ')`), '4 alerts team-web')
+      await page.js(`(s => { s.value = '365'; s.dispatchEvent(new Event('change')) })(document.querySelector('.card-head select'))`)
+      await page.until(`document.querySelectorAll('.day').length === 365`)
+      await has('307 alerts started')
+      await hasNot('true')
+      await shot('home-year')
+      await page.js(`document.querySelector('[aria-label="Settings"]').click()`)
+      await fill('Theme', 'dark', 'dialog')
+      await click('', 'dialog .dialog-title')
+      await shot('home-dark')
+      await page.size(380, 1500)
+      await visit(home, 'home')
+      await has('Rules by data source')
+      assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), 'wider than the screen')
+      await page.until(`document.querySelector('.scroll').scrollLeft > 0`) // The last days are visible.
+      await shot('home-narrow')
+      await page.size(1400, 900)
+      await page.js('localStorage.clear()')
+      // The links give the same alerts.
+      await page.js(`document.querySelector('.level.high').click()`)
+      await has('Alerts/groups: 3 / 1')
+      await visit(home, 'home')
+      await has('Rules by data source')
+      await click('spare', '.pie')
+      await has('Rules/groups: 1 / 1')
+      await visit(home, 'home')
+      await has('Alerts by day')
+      await page.js(`document.querySelector('.day[tabindex="0"]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))`)
+      await has('Disk2')
+      assert.match(await page.js('location.hash'), /period=custom&from=.*T.*&to=/)
+      await page.js(`document.querySelector('.logo').click()`)
+      await has('Alerts by day')
+    },
+    async 'home: many data sources'() {
+      const list = Array.from({ length: 10 }, (_, i) => `s${i}`)
+      const many = await start('--history-retention', '0', '--config', file('many.yml', `datasources: [${list.map(name => `{name: ${name}, type: prometheus, url: "${source}"}`)}]\n`),
+        file('many-rules.yml', 'groups:\n' + list.map(name => `  - {name: ${name}, datasource: ${name}, rules: [{alert: Quiet, expr: nothing}]}\n`).join('')))
+      await visit(many, 'home')
+      await has('No alert of a rule fires.')
+      // Seven have their color, and the others share a slice.
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.pie')].map(p => [p.querySelectorAll('.slice').length, p.querySelectorAll('tr').length])`), [[0, 10], [8, 10]])
+      assert.equal(await page.js(`document.querySelector('.slice.series-other').getAttribute('aria-label')`), 'Other data sources: 3 (30%)')
+      assert.deepEqual(await names('.card h2'), ['Firing alerts by data source', 'Rules by data source'])
+      await shot('home-sources')
+    },
+    async 'disabled features'() {
+      const features = (name, ...list) => file(name, `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nfeatures: {${list.map(f => f + ': false')}}\n`)
+      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'history', 'receiver_tests', 'datasource_checks', 'http_reload'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      await page.go(less + '/ba-ui/')
+      await has('Alerts/groups') // The next page is the first one.
+      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Silences', 'Data sources', 'Notifiers', 'Status'])
+      await visit(less, 'home')
+      await has('Alerts/groups')
+      await visit(less, 'sources')
+      await has('The configuration disables the checks')
+      await hasNot('unknown')
+      await visit(less, 'notifiers')
+      await has('are counted since')
+      await click('team', 'main')
+      await has('webhook[0]')
+      await hasNot('Send a test')
+      await visit(less, 'status')
+      await has('datasource_checks, history, home_page, http_reload, receiver_tests')
+      await hasNot('Reload the configuration')
+    },
+    async 'notifiers: channels in error'() {
+      // It refuses the first notification of this channel, answers to the second one, then stops.
+      let requests = 0
+      const server = http.createServer((request, response) => { request.resume(); response.writeHead(++requests === 2 ? 200 : 500).end('broken') })
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+      const broken = `http://127.0.0.1:${server.address().port}`
+      const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: db}]}
+receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+`))
+      await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"A"}},{"labels":{"alertname":"B","team":"db"}}]' })
+      for (let i = 0; i < 100 && requests < 2; i++) await sleep(50)
+      server.close()
+      server.closeAllConnections()
+      await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"C"}}]' })
+      await visit(notifiers, 'notifiers')
+      await page.until(`(document.querySelector('[aria-label="Refresh now"]').click(), document.body.innerText.includes('Channels in error: 1 / 4') && document.body.innerText.includes('ok'))`)
+      // An error is visible without opening anything.
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('main .source')].map(e => [e.querySelector('.name').innerText.split('\\n')[0], e.querySelector('.badge')?.innerText ?? ''])`),
+        [['ops', 'in error: 1'], ['db', 'ok'], ['later', 'not used yet'], ['nobody', '']])
+      assert.match(await page.js(`document.querySelector('main .failure').innerText`), /^webhook\[1\]: .*connection refused/)
+      assert.equal((await names('.items .item')).length, 0)
+      await click('ops', 'main')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.items .item')].map(e => [e.querySelector('.name').innerText.split('\\n')[0], e.querySelector('.badge').innerText, e.classList.contains('firing')])`),
+        [['webhook[0]', 'ok', false], ['webhook[1]', 'in error', true]])
+      await click('webhook[1]', '.items')
+      await has('Last error')
+      await has('Recent failures')
+      await has('sent later')
+      await has('Kept for 30d.')
+      assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
+      await shot('notifiers-error')
+      for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {
+        await fill(label, value)
+        assert.deepEqual(await names('main .source > .item > .fold > .name'), want, value)
+      }
+      await has('No receiver matches the filters.')
+      await fill('Search', '')
+      await visit(notifiers, 'home')
+      await has('Notifications by receiver')
+      await shot('home-notifications')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [e.querySelectorAll('.bar').length, e.querySelector('.bar-name').innerText])`), [[1, 'ops'], [1, 'db'], [0, 'later']])
+      await page.js(`document.querySelector('.notifications li a').click()`)
+      await has('Receivers: 1 / 4')
+    },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')
       await has('No channel: its alerts are not notified')
@@ -386,7 +535,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     },
     async 'narrow screen'() {
       await page.size(380, 800)
-      for (const name of ['alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
+      for (const name of ['home', 'alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
         await visit(base, name)
         await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
         await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')
@@ -394,7 +543,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
       }
       assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
       assert(await page.js('document.querySelector("header").offsetHeight < 60'), 'the header takes two lines')
-      await page.size(1070, 800) // The narrowest with the whole menu.
+      await page.size(1190, 800) // The narrowest with the whole menu.
       await page.until('getComputedStyle(document.querySelector("nav")).display !== "none"')
       assert(await page.js('document.querySelector("header").offsetHeight < 60 && document.documentElement.scrollWidth <= innerWidth'), 'the header is too wide')
       await page.size(380, 800)
@@ -406,8 +555,12 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     },
     async 'without Alertmanager configuration'() {
       await visit(alone, 'silences')
+      await has('in total') // The page is not there: it is the home page.
+      assert.deepEqual(await names('nav a'), ['Home', 'Alerts', 'History', 'Rules', 'Data sources', 'Notifiers', 'Status'])
+      assert.deepEqual(await figures(), ['154', '3 / 7'])
+      assert.deepEqual(await names('.card h2'), ['Alerts by day', 'Firing alerts by data source', 'Rules by data source'])
+      await visit(alone, 'alerts')
       await has('Alerts/groups: 155 / 2')
-      assert.deepEqual(await names('nav a'), ['Alerts', 'History', 'Rules', 'Data sources', 'Notifiers', 'Status'])
       await hasNot('New silence')
       await fill('State', 'pending')
       await has('Alerts/groups: 1 / 1')

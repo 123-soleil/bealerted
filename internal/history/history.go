@@ -28,6 +28,8 @@ type Alert struct {
 	// EndsAt is zero if the alert fires.
 	EndsAt       time.Time `json:"endsAt,omitzero"`
 	GeneratorURL string    `json:"generatorURL,omitempty"`
+	// Receivers are those that were notified that the alert fires.
+	Receivers []string `json:"receivers,omitempty"`
 }
 
 // Options tells what to keep.
@@ -51,11 +53,17 @@ type Store struct {
 
 	mu sync.Mutex
 	// firing has the alerts that are not over, with their last state.
-	firing map[model.Fingerprint]*alert.Alert
+	firing map[model.Fingerprint]*occurrence
 	// ended has the last occurrence of the alerts that ended recently.
 	ended map[model.Fingerprint]period
 	// unsaved has the alerts that are over, in the order of their end.
 	unsaved []Alert
+}
+
+// occurrence is an alert that is not over.
+type occurrence struct {
+	*alert.Alert
+	receivers []string
 }
 
 type period struct{ start, end, seen time.Time }
@@ -66,7 +74,7 @@ func Open(options Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{log: log, options: options, firing: map[model.Fingerprint]*alert.Alert{}, ended: map[model.Fingerprint]period{}}
+	s := &Store{log: log, options: options, firing: map[model.Fingerprint]*occurrence{}, ended: map[model.Fingerprint]period{}}
 	now := time.Now()
 	from := now.Add(-resendTime)
 	err = log.read(log.end(), from, func(a Alert, _ position) bool {
@@ -110,11 +118,39 @@ func (s *Store) Add(alerts []*alert.Alert) {
 			changed.StartsAt = old.StartsAt
 			a = &changed
 		}
-		s.firing[id] = a
+		next := &occurrence{Alert: a}
+		if old != nil {
+			next.receivers = old.receivers
+		}
+		s.firing[id] = next
 	}
 }
 
-func (s *Store) finish(id model.Fingerprint, a *alert.Alert, now time.Time) {
+// Notified tells that a receiver knows that alerts fire.
+func (s *Store) Notified(receiver string, alerts []model.Fingerprint) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range alerts {
+		if a := s.firing[id]; a != nil && !slices.Contains(a.receivers, receiver) {
+			a.receivers = slices.Sorted(slices.Values(append(slices.Clone(a.receivers), receiver)))
+		}
+	}
+}
+
+// Receivers returns the receivers of the alerts that are not over.
+func (s *Store) Receivers() map[model.Fingerprint][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	all := map[model.Fingerprint][]string{}
+	for id, a := range s.firing {
+		if len(a.receivers) > 0 {
+			all[id] = a.receivers // It is replaced, never changed.
+		}
+	}
+	return all
+}
+
+func (s *Store) finish(id model.Fingerprint, a *occurrence, now time.Time) {
 	delete(s.firing, id)
 	if last, ok := s.ended[id]; ok && a.StartsAt.Equal(last.start) && !a.EndsAt.After(last.end) {
 		return // It is already there: a crash may give an older state.
@@ -126,8 +162,8 @@ func (s *Store) finish(id model.Fingerprint, a *alert.Alert, now time.Time) {
 	s.unsaved = append(s.unsaved, newAlert(a, a.EndsAt))
 }
 
-func newAlert(a *alert.Alert, end time.Time) Alert {
-	return Alert{Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: end, GeneratorURL: a.GeneratorURL}
+func newAlert(a *occurrence, end time.Time) Alert {
+	return Alert{Receivers: a.receivers, Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: end, GeneratorURL: a.GeneratorURL}
 }
 
 // Flush stores the alerts that are over, and removes the oldest ones. After an error, they
@@ -137,13 +173,13 @@ func (s *Store) Flush() error {
 	defer s.flushing.Unlock()
 	now := time.Now()
 	s.mu.Lock()
-	var over []*alert.Alert
+	var over []*occurrence
 	for _, a := range s.firing {
 		if a.ResolvedAt(now) {
 			over = append(over, a)
 		}
 	}
-	slices.SortFunc(over, func(a, b *alert.Alert) int {
+	slices.SortFunc(over, func(a, b *occurrence) int {
 		return cmp.Or(a.EndsAt.Compare(b.EndsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
 	})
 	for _, a := range over {

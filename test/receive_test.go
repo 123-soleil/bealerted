@@ -385,7 +385,7 @@ func TestReceiveCLI(t *testing.T) {
 		{[]string{"--alertmanager-config", am, "--listen", ""}, 1, "--listen must have an address"},
 		{[]string{"--alertmanager-config", rule, "--listen", "127.0.0.1:0", "--storage-path", ""}, 1, `unknown field "groups"`},
 		{[]string{"--alertmanager-config", am, rule}, 2, "Usage"},
-		{[]string{"--alertmanager-config", am, "--config", rule}, 2, "Usage"},
+		{[]string{"--alertmanager-config", am, "--config", rule}, 1, `unknown field "groups"`},
 	} {
 		var stderr bytes.Buffer
 		if code := runCLI(context.Background(), &stderr, append([]string{"run"}, tt.args...)...); code != tt.code || !strings.Contains(stderr.String(), tt.want) {
