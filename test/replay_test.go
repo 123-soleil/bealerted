@@ -101,6 +101,13 @@ func newPast(t *testing.T, answers ...string) *pastServer {
 	return p
 }
 
+// all returns the requests. The server may still receive some that were canceled.
+func (p *pastServer) all() []url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.requests)
+}
+
 // replayRules replays rules, and returns the logs.
 func replayRules(t *testing.T, conf, text string, options evaluation.ReplayOptions) (string, error) {
 	t.Helper()
@@ -172,7 +179,7 @@ func TestReplayMatchesRun(t *testing.T) {
 				t.Fatalf("%v\n%s", err, logs)
 			}
 			// Nobody reads the annotations.
-			if slices.ContainsFunc(server.requests, func(r url.Values) bool { return r.Get("query") == "never" }) {
+			if slices.ContainsFunc(server.all(), func(r url.Values) bool { return r.Get("query") == "never" }) {
 				t.Error("query of an annotation")
 			}
 			var got []string
@@ -230,7 +237,7 @@ func TestReplayRequests(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got []string
-			for i, r := range server.requests {
+			for i, r := range server.all() {
 				got = append(got, r.Get("start"), r.Get("end"))
 				if server.paths[i] != "/api/v1/query_range" || r.Get("step") != "30" || r.Get("extra") != "e" || server.header.Get("X-Tenant") != "t" || r.Has("nocache") != (tt.kind == "victoriametrics") {
 					t.Errorf("request %s %v, %v", server.paths[i], r, server.header)
@@ -254,7 +261,7 @@ func TestReplayUntilNow(t *testing.T) {
 		evaluation.ReplayOptions{From: now.Add(-time.Minute), To: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	end, err := time.Parse(time.RFC3339, server.requests[0].Get("end"))
+	end, err := time.Parse(time.RFC3339, server.all()[0].Get("end"))
 	if delay := now.Sub(end); err != nil || delay < 29*time.Second || delay > 32*time.Second {
 		t.Errorf("end = %s, now = %s, want 30s before", end, now)
 	}
@@ -296,8 +303,8 @@ func TestReplayErrors(t *testing.T) {
 			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("error = %v, want %q", err, tt.want)
 			}
-			if len(server.requests) != tt.queries {
-				t.Errorf("%d queries, want %d", len(server.requests), tt.queries)
+			if len(server.all()) != tt.queries {
+				t.Errorf("%d queries, want %d", len(server.all()), tt.queries)
 			}
 			if tt.want != "" && len(tt.storage) == 0 && storage.count() > 0 {
 				t.Errorf("series written after an error: %v", storage.all())
@@ -318,8 +325,8 @@ func TestReplayLogErrors(t *testing.T) {
 	if _, err := replayRules(t, pastConf("victorialogs", server.URL, storage.URL), rule, options); err == nil || !strings.Contains(err.Error(), "HTTP status 503") || storage.count() > 0 {
 		t.Errorf("error = %v, %d requests to the storage", err, storage.count())
 	}
-	if len(server.requests) > 5*8 {
-		t.Errorf("%d queries, want none after the first failure of a period", len(server.requests))
+	if len(server.all()) > 5*8 {
+		t.Errorf("%d queries, want none after the first failure of a period", len(server.all()))
 	}
 }
 
@@ -378,8 +385,8 @@ func TestReplayBatches(t *testing.T) {
 		}
 		total += count
 	}
-	if len(server.requests) != 2 || storage.count() < 3 || total < 15_000 {
-		t.Errorf("%d queries, %d requests, %d samples", len(server.requests), storage.count(), total)
+	if len(server.all()) != 2 || storage.count() < 3 || total < 15_000 {
+		t.Errorf("%d queries, %d requests, %d samples", len(server.all()), storage.count(), total)
 	}
 }
 
@@ -401,8 +408,8 @@ func TestReplayStops(t *testing.T) {
 	// The second rule waits for the series of the first one.
 	waitFor(t, "first rule", func() bool { return storage.count() > 0 })
 	cancel()
-	if err := <-done; err == nil || len(server.requests) != 1 {
-		t.Errorf("error = %v, %d queries, want 1", err, len(server.requests))
+	if err := <-done; err == nil || len(server.all()) != 1 {
+		t.Errorf("error = %v, %d queries, want 1", err, len(server.all()))
 	}
 	for text, change := range map[string]func(){
 		"the start of the replay must be before its end": func() { options.To = options.From },
