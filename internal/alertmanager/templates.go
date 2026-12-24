@@ -27,7 +27,31 @@ const ownDefaults = `
 {{- define "gotify.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
 {{- define "ntfy.default.title" }}{{ template "__subject" . }}{{ end }}
 {{- define "ntfy.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
-{{- define "ntfy.default.tags" }}{{ if eq .Status "firing" }}rotating_light{{ else }}white_check_mark{{ end }}{{ end }}`
+{{- define "ntfy.default.tags" }}{{ if eq .Status "firing" }}rotating_light{{ else }}white_check_mark{{ end }}{{ end }}
+{{- define "__bealerted_message" }}{{ template "__subject" . }}
+{{ template "__bealerted_text" . }}{{ end }}
+{{- define "__bealerted_html_list" }}{{ range . }}<li>{{ range .Labels.SortedPairs }}<b>{{ .Name }}</b>={{ .Value }} {{ end }}
+{{- range .Annotations.SortedPairs }}<br>{{ .Name }}: {{ .Value }}{{ end }}{{ if .GeneratorURL }}<br><a href="{{ .GeneratorURL }}">Source</a>{{ end }}</li>{{ end }}{{ end }}
+{{- define "apprise.default.title" }}{{ template "__subject" . }}{{ end }}
+{{- define "apprise.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
+{{- define "apprise.default.type" }}{{ if eq .Status "firing" }}failure{{ else }}success{{ end }}{{ end }}
+{{- define "dingtalk.default.title" }}{{ template "__subject" . }}{{ end }}
+{{- define "dingtalk.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
+{{- define "feishu.default.title" }}{{ template "__subject" . }}{{ end }}
+{{- define "feishu.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
+{{- define "feishu.default.color" }}{{ if eq .Status "firing" }}red{{ else }}green{{ end }}{{ end }}
+{{- define "line.default.message" }}{{ template "__bealerted_message" . }}{{ end }}
+{{- define "matrix.default.text" }}{{ template "__bealerted_message" . }}{{ end }}
+{{- define "matrix.default.html" }}<p><b>{{ template "__subject" . }}</b></p>
+{{- if .Alerts.Firing }}<p>Firing:</p><ul>{{ template "__bealerted_html_list" .Alerts.Firing }}</ul>{{ end }}
+{{- if .Alerts.Resolved }}<p>Resolved:</p><ul>{{ template "__bealerted_html_list" .Alerts.Resolved }}</ul>{{ end }}{{ end }}
+{{- define "nextcloudtalk.default.message" }}{{ template "__bealerted_message" . }}{{ end }}
+{{- define "signal.default.message" }}{{ template "__bealerted_message" . }}{{ end }}
+{{- define "sms.default.message" }}{{ template "__subject" . }}{{ range .Alerts }}{{ with or .Annotations.summary .Annotations.description }}
+{{ . }}{{ end }}{{ end }}{{ end }}
+{{- define "zulip.default.topic" }}{{ range $i, $value := .GroupLabels.SortedPairs.Values }}{{ if $i }} {{ end }}{{ $value }}{{ else }}Alerts{{ end }}{{ end }}
+{{- define "zulip.default.message" }}**{{ template "__subject" . }}**
+{{ template "__bealerted_text" . }}{{ end }}`
 
 // NewTemplate reads the default templates, then those of the files.
 func NewTemplate(patterns []string) (*amtemplate.Template, error) {

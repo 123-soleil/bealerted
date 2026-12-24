@@ -40,9 +40,18 @@ func (r Receiver) Channels() []Channel {
 		list("webex", r.Webex, func(c Webex) bool { return c.SendResolved }),
 		list("webhook", r.Webhook, func(c Webhook) bool { return c.SendResolved }),
 		list("wechat", r.WeChat, func(c WeChat) bool { return c.SendResolved }),
+		list("apprise", r.Apprise, func(c Apprise) bool { return c.SendResolved }),
+		list("dingtalk", r.DingTalk, func(c DingTalk) bool { return c.SendResolved }),
+		list("feishu", r.Feishu, func(c Feishu) bool { return c.SendResolved }),
 		list("googlechat", r.GoogleChat, func(c GoogleChat) bool { return c.SendResolved }),
 		list("gotify", r.Gotify, func(c Gotify) bool { return c.SendResolved }),
+		list("line", r.Line, func(c Line) bool { return c.SendResolved }),
+		list("matrix", r.Matrix, func(c Matrix) bool { return c.SendResolved }),
+		list("nextcloudtalk", r.NextcloudTalk, func(c NextcloudTalk) bool { return c.SendResolved }),
 		list("ntfy", r.Ntfy, func(c Ntfy) bool { return c.SendResolved }),
+		list("signal", r.Signal, func(c Signal) bool { return c.SendResolved }),
+		list("sms", r.SMS, func(c SMS) bool { return c.SendResolved }),
+		list("zulip", r.Zulip, func(c Zulip) bool { return c.SendResolved }),
 	)
 }
 

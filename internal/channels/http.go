@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,8 @@ type request struct {
 	body any
 	// accept checks an answer with a successful status. It may be nil.
 	accept func(r reply) error
-	// refused explains an answer with another status, if it can. It may be nil.
+	// refused explains an answer with another status, if it can. It returns errAlreadySent
+	// if there is nothing to send anymore. It may be nil.
 	refused func(r reply) error
 }
 
@@ -85,6 +87,20 @@ func (p poster) request(r request) (attempt, error) {
 		return nil, errAddress
 	}
 	return func(ctx context.Context) error { return p.send(ctx, r, content, contentType) }, nil
+}
+
+// now sends a request at once, for a content that depends on the time or on another answer.
+func (p poster) now(ctx context.Context, r request) error {
+	send, err := p.request(r)
+	if err != nil {
+		return permanent(err)
+	}
+	return send(ctx)
+}
+
+// basic returns the header of a user name and a password.
+func basic(user, password string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+password))
 }
 
 func (p poster) send(ctx context.Context, r request, body []byte, contentType string) error {
@@ -118,7 +134,9 @@ func (p poster) send(ctx context.Context, r request, body []byte, contentType st
 		return r.accept(answer)
 	}
 	if r.refused != nil {
-		if err := r.refused(answer); err != nil {
+		if err := r.refused(answer); errors.Is(err, errAlreadySent) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 	}
@@ -168,9 +186,8 @@ func under(base *alertmanager.URL, path string) *url.URL {
 // retryAfter reads how long the server asks to wait.
 func retryAfter(header http.Header) time.Duration {
 	text := header.Get("Retry-After")
-	if seconds, err := strconv.ParseFloat(text, 64); err == nil {
-		const day = 86400
-		return time.Duration(min(max(seconds, 0), day) * float64(time.Second))
+	if n, err := strconv.ParseFloat(text, 64); err == nil {
+		return seconds(n)
 	}
 	date, err := http.ParseTime(text)
 	if err != nil {
@@ -202,4 +219,10 @@ func secret(value commoncfg.Secret, file string) (string, error) {
 func readFile(name string) (string, error) {
 	data, err := os.ReadFile(name)
 	return strings.TrimSpace(string(data)), err
+}
+
+// seconds reads a duration given by a server.
+func seconds(n float64) time.Duration {
+	const day = 86400
+	return time.Duration(min(max(n, 0), day) * float64(time.Second))
 }

@@ -8,6 +8,8 @@ change the configuration or the behavior: read its notes before an upgrade.
 - All the channels of Alertmanager 0.35 are available. The new ones are Amazon SNS,
   incident.io, Jira, Mattermost, Opsgenie, PagerDuty, Pushover, Splunk On-Call (VictorOps),
   Webex and WeChat.
+- Nine channels that Alertmanager does not have: Apprise, DingTalk, Lark / Feishu, LINE,
+  Matrix, Nextcloud Talk, Signal, SMS (Free Mobile, OVHcloud and Twilio) and Zulip.
 
 ## 0.1.0 - 2026-12-24
 

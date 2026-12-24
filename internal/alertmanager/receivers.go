@@ -41,9 +41,18 @@ type Receiver struct {
 
 	// Alertmanager does not have the next ones.
 
-	GoogleChat []GoogleChat
-	Gotify     []Gotify
-	Ntfy       []Ntfy
+	Apprise       []Apprise
+	DingTalk      []DingTalk
+	Feishu        []Feishu
+	GoogleChat    []GoogleChat
+	Gotify        []Gotify
+	Line          []Line
+	Matrix        []Matrix
+	NextcloudTalk []NextcloudTalk
+	Ntfy          []Ntfy
+	Signal        []Signal
+	SMS           []SMS
+	Zulip         []Zulip
 }
 
 // The texts of the channels are templates, except when told otherwise. HTTP is never
@@ -331,6 +340,22 @@ type global struct {
 	NtfyURL                  *URL              `yaml:"ntfy_url"`
 	NtfyToken                commoncfg.Secret  `yaml:"ntfy_token"`
 	NtfyTokenFile            string            `yaml:"ntfy_token_file"`
+	MatrixURL                *URL              `yaml:"matrix_url"`
+	MatrixAccessToken        commoncfg.Secret  `yaml:"matrix_access_token"`
+	MatrixAccessTokenFile    string            `yaml:"matrix_access_token_file"`
+	ZulipURL                 *URL              `yaml:"zulip_url"`
+	ZulipBotEmail            string            `yaml:"zulip_bot_email"`
+	ZulipAPIKey              commoncfg.Secret  `yaml:"zulip_api_key"`
+	ZulipAPIKeyFile          string            `yaml:"zulip_api_key_file"`
+	SignalURL                *URL              `yaml:"signal_url"`
+	SignalNumber             string            `yaml:"signal_number"`
+	NextcloudURL             *URL              `yaml:"nextcloud_url"`
+	NextcloudUsername        string            `yaml:"nextcloud_username"`
+	NextcloudPassword        commoncfg.Secret  `yaml:"nextcloud_password"`
+	NextcloudPasswordFile    string            `yaml:"nextcloud_password_file"`
+	AppriseURL               *URL              `yaml:"apprise_url"`
+	LineAccessToken          commoncfg.Secret  `yaml:"line_access_token"`
+	LineAccessTokenFile      string            `yaml:"line_access_token_file"`
 }
 
 const slackMessageURL = "https://slack.com/api/chat.postMessage"
@@ -384,7 +409,7 @@ func (p *parser) readGlobal(n *yaml.Node) {
 		"smtp_auth_password", "smtp_auth_secret", "slack_api_url", "slack_app_token",
 		"telegram_bot_token", "rocketchat_token", "rocketchat_token_id",
 		"opsgenie_api_key", "victorops_api_key", "wechat_api_secret", "mattermost_webhook_url",
-		"gotify_token", "ntfy_token",
+		"gotify_token", "ntfy_token", "matrix_access_token", "zulip_api_key", "nextcloud_password", "line_access_token",
 	} {
 		p.orFile(found, name)
 	}
@@ -424,7 +449,8 @@ func (p *parser) orFile(found map[string]*yaml.Node, name string) {
 
 var channelTypes = []string{
 	"discord", "email", "incidentio", "jira", "mattermost", "msteams", "msteamsv2", "opsgenie", "pagerduty", "pushover", "rocketchat",
-	"slack", "sns", "telegram", "victorops", "webex", "webhook", "wechat", "googlechat", "gotify", "ntfy",
+	"slack", "sns", "telegram", "victorops", "webex", "webhook", "wechat",
+	"apprise", "dingtalk", "feishu", "googlechat", "gotify", "line", "matrix", "nextcloudtalk", "ntfy", "signal", "sms", "zulip",
 }
 
 func (p *parser) readReceivers(n *yaml.Node) {
@@ -488,9 +514,18 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		each("webex", func(n *yaml.Node) { r.Webex = append(r.Webex, p.webex(n)) })
 		each("webhook", func(n *yaml.Node) { r.Webhook = append(r.Webhook, p.webhook(n)) })
 		each("wechat", func(n *yaml.Node) { r.WeChat = append(r.WeChat, p.wechat(n)) })
+		each("apprise", func(n *yaml.Node) { r.Apprise = append(r.Apprise, p.apprise(n)) })
+		each("dingtalk", func(n *yaml.Node) { r.DingTalk = append(r.DingTalk, p.dingtalk(n)) })
+		each("feishu", func(n *yaml.Node) { r.Feishu = append(r.Feishu, p.feishu(n)) })
 		each("googlechat", func(n *yaml.Node) { r.GoogleChat = append(r.GoogleChat, p.googlechat(n)) })
 		each("gotify", func(n *yaml.Node) { r.Gotify = append(r.Gotify, p.gotify(n)) })
+		each("line", func(n *yaml.Node) { r.Line = append(r.Line, p.line(n)) })
+		each("matrix", func(n *yaml.Node) { r.Matrix = append(r.Matrix, p.matrix(n)) })
+		each("nextcloudtalk", func(n *yaml.Node) { r.NextcloudTalk = append(r.NextcloudTalk, p.nextcloudtalk(n)) })
 		each("ntfy", func(n *yaml.Node) { r.Ntfy = append(r.Ntfy, p.ntfy(n)) })
+		each("signal", func(n *yaml.Node) { r.Signal = append(r.Signal, p.signal(n)) })
+		each("sms", func(n *yaml.Node) { r.SMS = append(r.SMS, p.sms(n)) })
+		each("zulip", func(n *yaml.Node) { r.Zulip = append(r.Zulip, p.zulip(n)) })
 		p.result.Receivers = append(p.result.Receivers, r)
 	}
 }

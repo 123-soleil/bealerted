@@ -1,6 +1,7 @@
 package test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -42,6 +43,7 @@ type chatRequest struct {
 	uri    string
 	header http.Header
 	body   map[string]any
+	raw    string
 }
 
 func chatAnswer(status int, body string, headers ...string) func(w http.ResponseWriter) {
@@ -59,7 +61,12 @@ func newChatServer(t *testing.T, answers ...func(w http.ResponseWriter)) *chatSe
 	s := &chatServer{answers: answers}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		request := chatRequest{at: time.Now(), method: r.Method, uri: r.RequestURI, header: r.Header}
-		var err error
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		request.raw = string(raw)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "application/x-www-form-urlencoded") {
 			err = r.ParseForm()
 			request.body = map[string]any{}
@@ -385,6 +392,59 @@ func TestChannels(t *testing.T) {
 			chatAnswer(200, "{}"), "/", map[string]string{"Authorization": "Bearer s"},
 			`{"topic": "db", "title": "t", "message": "` + text + `", "priority": 4, "tags": ["a", "firing"], "click": "http://c", "icon": "http://i", "markdown": true}`,
 		},
+		"apprise": {
+			"apprise_configs: [{url: 'SERVER/x/', key: '{{ .GroupLabels.team }}', tag: 'a, b', title: t, message: '" + all + "'}]", chatAnswer(200, "{}"), "/x/notify/db", nil,
+			`{"title": "t", "body": "` + text + `", "type": "failure", "format": "text", "tag": "a, b"}`,
+		},
+		"apprise with addresses": {
+			"apprise_configs: [{url: SERVER, urls_file: " + secretFile + ", title: t, message: '<b>{{ .CommonAnnotations.summary }}</b>', type: warning, format: html}]", chatAnswer(200, "{}"), "/notify/", nil,
+			`{"title": "t", "body": "<b>a &lt;b&gt; &amp; é</b>", "type": "warning", "format": "html", "urls": "from-file"}`,
+		},
+		"dingtalk": {
+			"dingtalk_configs: [{webhook_url: 'SERVER/robot/send?access_token=a', title: t, message: \"" + `a\n{{ .Status }}` + "\", mentions: '+86-1, all,2'}]",
+			chatAnswer(200, `{"errcode": 0, "errmsg": "ok"}`), "/robot/send?access_token=a", nil,
+			`{"msgtype": "markdown", "markdown": {"title": "t", "text": "### t  \n  \na  \nfiring  \n@+86-1 @2"}, "at": {"atMobiles": ["+86-1", "2"], "isAtAll": true}}`,
+		},
+		"feishu": {
+			"feishu_configs: [{webhook_url: 'SERVER/hook/a', title: t, message: '" + all + "'}]", chatAnswer(200, `{"StatusCode": 0, "code": 0, "msg": "success"}`), "/hook/a", nil,
+			`{"msg_type": "interactive", "card": {"header": {"title": {"tag": "plain_text", "content": "t"}, "template": "red"}, "elements": [{"tag": "markdown", "content": "` + text + `"}]}}`,
+		},
+		"line": {
+			"line_configs: [{access_token: s, to: '{{ .GroupLabels.team }}', message: '" + all + "', silent: true, PROXY}]", chatAnswer(200, "{}"), "/v2/bot/message/push",
+			map[string]string{"Authorization": "Bearer s"},
+			`{"to": "db", "messages": [{"type": "text", "text": "` + text + `"}], "notificationDisabled": true}`,
+		},
+		"nextcloud talk": {
+			"nextcloudtalk_configs: [{url: 'SERVER/cloud/', username: u, password_file: " + secretFile + ", conversation: '{{ .GroupLabels.team }}', message: '" + all + "', silent: true}]",
+			chatAnswer(201, "{}"), "/cloud/ocs/v2.php/apps/spreed/api/v1/chat/db", map[string]string{"Authorization": "Basic dTpmcm9tLWZpbGU=", "Ocs-Apirequest": "true"},
+			`{"message": "` + text + `", "silent": true}`,
+		},
+		"signal": {
+			"signal_configs: [{url: SERVER, number: '+331', to: '{{ .GroupLabels.team }}', message: '" + all + "', styled: true}]", chatAnswer(201, "{}"), "/v2/send", nil,
+			`{"number": "+331", "recipients": ["db"], "message": "` + text + `", "text_mode": "styled"}`,
+		},
+		"free mobile": {
+			"sms_configs: [{freemobile: {user: 12345678, password_file: " + secretFile + "}, message: '" + all + "', PROXY}]", chatAnswer(200, ""), "/sendmsg", nil,
+			`{"user": "12345678", "pass": "from-file", "msg": "` + text + `"}`,
+		},
+		"twilio": {
+			"sms_configs: [{twilio: {account_sid: AC1, auth_token: s, from: '+1'}, to: '+33 6 12', message: '{{ .Status }}é', max_length: 5, PROXY}]", chatAnswer(201, "{}"),
+			"/2010-04-01/Accounts/AC1/Messages.json", map[string]string{"Authorization": "Basic QUMxOnM="},
+			`{"To": "+33612", "From": "+1", "Body": "fi..."}`,
+		},
+		"twilio service": {
+			"sms_configs: [{twilio: {account_sid: AC1, auth_token: s, messaging_service_sid: MG1}, to: '+1', PROXY}]", chatAnswer(201, "{}"), "/2010-04-01/Accounts/AC1/Messages.json", nil,
+			`{"To": "+1", "MessagingServiceSid": "MG1", "Body": "[FIRING:1] db \na <b> & é\na <b> & é"}`,
+		},
+		"zulip": {
+			"zulip_configs: [{url: SERVER, bot_email: b@a, api_key: s, channel: '{{ .GroupLabels.team }}', message: '" + all + "'}]", chatAnswer(200, "{}"), "/api/v1/messages",
+			map[string]string{"Authorization": "Basic YkBhOnM="},
+			`{"type": "stream", "to": "db", "topic": "db", "content": "` + text + `"}`,
+		},
+		"zulip to users": {
+			"zulip_configs: [{url: SERVER, bot_email: b@a, api_key: s, to: 'a@a, b@a', message: a}]", chatAnswer(200, "{}"), "/api/v1/messages", nil,
+			`{"type": "private", "to": "[\"a@a\",\"b@a\"]", "content": "a"}`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := newChatServer(t, tt.answer)
@@ -432,8 +492,12 @@ func TestChannelResolved(t *testing.T) {
 		"pagerduty_configs: [{service_key: a, PROXY}]":                               `"event_type":"resolve"`,
 		"pushover_configs: [{user_key: a, token: b, PROXY}]":                         `"priority":"0"`,
 		"victorops_configs: [{api_url: SERVER, api_key: a, routing_key: b}]":         `"message_type":"RECOVERY"`,
+		"apprise_configs: [{url: SERVER, key: a}]":                                   `"type":"success"`,
+		"feishu_configs: [{webhook_url: SERVER}]":                                    `"template":"green"`,
+		"matrix_configs: [{url: SERVER, access_token: a, room: '!a'}]":               `[RESOLVED] db (B)\nResolved:\nLabels:`,
+		"zulip_configs: [{url: SERVER, bot_email: a, api_key: b, channel: c}]":       `**[RESOLVED] db (B)**\nResolved:`,
 	} {
-		server := newChatServer(t)
+		server := newChatServer(t, chatAnswer(200, `{"code": 0}`))
 		n := newChatNotifier(t, strings.NewReplacer("SERVER", server.URL, "PROXY", server.viaProxy(t)).Replace(settings))
 		n.notification.Alerts = n.notification.Alerts[1:]
 		if err := n.send(5 * time.Second); err != nil {
@@ -452,6 +516,12 @@ func TestChannelRetry(t *testing.T) {
 		telegram = "telegram_configs: [{api_url: SERVER, bot_token: secret, chat_id: 1}]"
 		rocket   = "rocketchat_configs: [{api_url: SERVER, token_id: a, token: secret, channel: x}]"
 		webhook  = "webhook_configs: [{url: SERVER/secret}]"
+		matrix   = "matrix_configs: [{url: SERVER, access_token: secret, room: '!a'}]"
+		zulip    = "zulip_configs: [{url: SERVER, bot_email: a, api_key: secret, channel: b}]"
+		signal   = "signal_configs: [{url: SERVER, number: a, to: b}]"
+		apprise  = "apprise_configs: [{url: SERVER, key: a}]"
+		line     = "line_configs: [{access_token: secret, to: a, PROXY}]"
+		ovh      = "sms_configs: [{ovh: {service_name: a, application_key: b, application_secret: secret, consumer_key: secret}, to: '+1', PROXY}]"
 	)
 	ok, jsonType := chatAnswer(200, "ok"), []string{"Content-Type", "application/json; charset=utf-8"}
 	for name, tt := range map[string]struct {
@@ -480,6 +550,26 @@ func TestChannelRetry(t *testing.T) {
 		"pagerduty 1":        {"pagerduty_configs: [{service_key: secret, PROXY}]", []func(w http.ResponseWriter){chatAnswer(403, "slow down"), ok}, 2, "", 500 * time.Millisecond},
 		"pagerduty 1 bad":    {"pagerduty_configs: [{service_key: secret, PROXY}]", []func(w http.ResponseWriter){chatAnswer(400, "bad")}, 1, "HTTP status 400 Bad Request: bad", 0},
 		"pushover":           {"pushover_configs: [{user_key: secret, token: secret, PROXY}]", []func(w http.ResponseWriter){chatAnswer(500, ""), chatAnswer(429, `{"errors":["quota"]}`)}, 2, "quota", 0},
+		"matrix":             {matrix, []func(w http.ResponseWriter){chatAnswer(403, `{"errcode": "M_FORBIDDEN"}`)}, 1, "M_FORBIDDEN", 0},
+		"matrix slow down":   {matrix, []func(w http.ResponseWriter){chatAnswer(429, `{"retry_after_ms": 1000}`), ok}, 2, "", time.Second},
+		"zulip slow down":    {zulip, []func(w http.ResponseWriter){chatAnswer(429, `{"retry-after": 1.0}`), ok}, 2, "", time.Second},
+		"zulip busy":         {zulip, []func(w http.ResponseWriter){chatAnswer(409, `{"code": "IDEMPOTENCY_KEY_IN_USE"}`), ok}, 2, "", 0},
+		"zulip refused":      {zulip, []func(w http.ResponseWriter){chatAnswer(400, `{"code": "STREAM_DOES_NOT_EXIST"}`)}, 1, "STREAM_DOES_NOT_EXIST", 0},
+		"signal network":     {signal, []func(w http.ResponseWriter){chatAnswer(400, `{"error": "Failed to send message"}`), chatAnswer(201, "")}, 2, "", 0},
+		"signal unknown":     {signal, []func(w http.ResponseWriter){chatAnswer(400, `{"error": "Unregistered user"}`)}, 1, "Unregistered user", 0},
+		"signal invalid":     {signal, []func(w http.ResponseWriter){chatAnswer(400, `{"error": "Couldn't process request - invalid request"}`)}, 1, "invalid request", 0},
+		"nextcloud":          {"nextcloudtalk_configs: [{url: SERVER, username: a, password: secret, conversation: b}]", []func(w http.ResponseWriter){chatAnswer(503, ""), chatAnswer(404, "")}, 2, "404 Not Found", 0},
+		"apprise empty":      {apprise, []func(w http.ResponseWriter){chatAnswer(204, "")}, 1, "no configuration for this key", 0},
+		"apprise services":   {apprise, []func(w http.ResponseWriter){chatAnswer(424, "discord://secret")}, 1, "failed for at least one service", 0},
+		"apprise":            {apprise, []func(w http.ResponseWriter){chatAnswer(503, ""), chatAnswer(401, "")}, 2, "401 Unauthorized", 0},
+		"feishu":             {"feishu_configs: [{webhook_url: SERVER/secret}]", []func(w http.ResponseWriter){chatAnswer(200, `{"code": 11232, "msg": "slow"}`), chatAnswer(200, "<html>"), chatAnswer(200, `{"code": 19024, "msg": "Key Words Not Found"}`)}, 3, "refused by Feishu: Key Words Not Found (19024)", 0},
+		"dingtalk":           {"dingtalk_configs: [{webhook_url: SERVER/secret}]", []func(w http.ResponseWriter){chatAnswer(200, `{"errcode": 130101, "errmsg": "slow"}`), chatAnswer(200, `{"errcode": -1}`), chatAnswer(200, `{"errcode": 310000, "errmsg": "sign not match"}`)}, 3, "refused by DingTalk: sign not match (310000)", 0},
+		"line":               {line, []func(w http.ResponseWriter){chatAnswer(500, ""), chatAnswer(409, "{}", "X-Line-Accepted-Request-Id", "1")}, 2, "", 0},
+		"line conflict":      {line, []func(w http.ResponseWriter){chatAnswer(409, "{}")}, 1, "409 Conflict", 0},
+		"line quota":         {line, []func(w http.ResponseWriter){chatAnswer(429, `{"message": "You have reached your monthly limit."}`)}, 1, "monthly limit", 0},
+		"free mobile":        {"sms_configs: [{freemobile: {user: a, password: secret}, PROXY}]", []func(w http.ResponseWriter){chatAnswer(500, ""), chatAnswer(403, "")}, 2, "the option is not active", 0},
+		"ovh numbers":        {ovh, []func(w http.ResponseWriter){chatAnswer(200, `{"validReceivers": [], "invalidReceivers": ["+1"]}`)}, 1, "the phone numbers are not valid", 0},
+		"ovh":                {ovh, []func(w http.ResponseWriter){chatAnswer(403, `{"message": "This credential is not valid"}`)}, 1, "This credential is not valid", 0},
 		"teams":              {"msteams_configs: [{webhook_url: SERVER/secret}]", []func(w http.ResponseWriter){chatAnswer(200, "Webhook message delivery failed with error: Microsoft Teams endpoint returned HTTP error 429"), ok}, 2, "", 0},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -520,25 +610,30 @@ func TestChannelErrors(t *testing.T) {
 	closed.Close()
 	slow := newChatServer(t, func(http.ResponseWriter) { time.Sleep(300 * time.Millisecond) })
 	for name, tt := range map[string]struct{ settings, want string }{
-		"template":    {"webhook_configs: [{url: 'http://a/{{ index .Alerts 9 }}'}]", "invalid template"},
-		"unavailable": {"telegram_configs: [{api_url: '" + closed.URL + "', bot_token: secret, chat_id: 1}]", "connection refused"},
-		"slow":        {"webhook_configs: [{url: '" + slow.URL + "/secret', timeout: 50ms}]", "no response within 50ms"},
-		"no file":     {"discord_configs: [{webhook_url_file: /missing}]", "/missing"},
-		"address":     {"webhook_configs: [{url: 'secret{{ .Status }}'}]", "invalid address of the server"},
-		"priority":    {"gotify_configs: [{url: 'http://a', token: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
-		"ntfy":        {"ntfy_configs: [{topic: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
-		"payload":     {"webhook_configs: [{url: 'http://a', payload: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
-		"routing key": {"pagerduty_configs: [{routing_key: '{{ .CommonLabels.none }}'}]", "the routing key is empty"},
-		"service key": {"pagerduty_configs: [{service_key: '{{ .CommonLabels.none }}'}]", "the service key is empty"},
-		"key":         {"opsgenie_configs: [{api_key: 'secret{{ index .Alerts 9 }}'}]", "invalid template in a key"},
-		"details":     {"pagerduty_configs: [{routing_key: a, details: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
-		"jira 3":      {"jira_configs: [{api_url: 'https://a/rest/api/3', project: a, issue_type: b}]", "wants a description in JSON"},
-		"jira fields": {"jira_configs: [{api_url: 'https://a', project: a, issue_type: b, fields: {c: '{{ index .Alerts 9 }}'}}]", "invalid template"},
-		"jira":        {"jira_configs: [{api_url: '" + closed.URL + "', project: a, issue_type: b}]", "search of the issue: "},
-		"wechat":      {"wechat_configs: [{api_url: '" + closed.URL + "', api_secret: secret, corp_id: b}]", "connection refused"},
-		"sns address": {"sns_configs: [{topic_arn: a, api_url: 'secret{{ .Status }}'}]", "invalid address of the server"},
-		"sns":         {"sns_configs: [{topic_arn: a, api_url: '" + closed.URL + "', sigv4: {region: a, access_key: b, secret_key: secret}}]", "connection refused"},
-		"chat":        {"telegram_configs: [{bot_token: secret, chat_id_file: /dev/null}]", "must be a number"},
+		"template":     {"webhook_configs: [{url: 'http://a/{{ index .Alerts 9 }}'}]", "invalid template"},
+		"unavailable":  {"telegram_configs: [{api_url: '" + closed.URL + "', bot_token: secret, chat_id: 1}]", "connection refused"},
+		"slow":         {"webhook_configs: [{url: '" + slow.URL + "/secret', timeout: 50ms}]", "no response within 50ms"},
+		"no file":      {"discord_configs: [{webhook_url_file: /missing}]", "/missing"},
+		"address":      {"webhook_configs: [{url: 'secret{{ .Status }}'}]", "invalid address of the server"},
+		"priority":     {"gotify_configs: [{url: 'http://a', token: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
+		"ntfy":         {"ntfy_configs: [{topic: a, priority: '{{ .Status }}'}]", `invalid priority "firing"`},
+		"payload":      {"webhook_configs: [{url: 'http://a', payload: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
+		"routing key":  {"pagerduty_configs: [{routing_key: '{{ .CommonLabels.none }}'}]", "the routing key is empty"},
+		"service key":  {"pagerduty_configs: [{service_key: '{{ .CommonLabels.none }}'}]", "the service key is empty"},
+		"key":          {"opsgenie_configs: [{api_key: 'secret{{ index .Alerts 9 }}'}]", "invalid template in a key"},
+		"details":      {"pagerduty_configs: [{routing_key: a, details: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
+		"jira 3":       {"jira_configs: [{api_url: 'https://a/rest/api/3', project: a, issue_type: b}]", "wants a description in JSON"},
+		"jira fields":  {"jira_configs: [{api_url: 'https://a', project: a, issue_type: b, fields: {c: '{{ index .Alerts 9 }}'}}]", "invalid template"},
+		"jira":         {"jira_configs: [{api_url: '" + closed.URL + "', project: a, issue_type: b}]", "search of the issue: "},
+		"wechat":       {"wechat_configs: [{api_url: '" + closed.URL + "', api_secret: secret, corp_id: b}]", "connection refused"},
+		"sns address":  {"sns_configs: [{topic_arn: a, api_url: 'secret{{ .Status }}'}]", "invalid address of the server"},
+		"sns":          {"sns_configs: [{topic_arn: a, api_url: '" + closed.URL + "', sigv4: {region: a, access_key: b, secret_key: secret}}]", "connection refused"},
+		"apprise type": {"apprise_configs: [{url: 'http://a', key: a, type: '{{ .Status }}'}]", `invalid type "firing"`},
+		"no recipient": {"signal_configs: [{url: 'http://a', number: a, to: '{{ .CommonLabels.none }}'}]", "there is no recipient"},
+		"no phone":     {"sms_configs: [{ovh: {service_name: a, application_key: b, application_secret: secret, consumer_key: secret}, to: ' ,'}]", "there is no recipient"},
+		"matrix alias": {"matrix_configs: [{url: '" + closed.URL + "', access_token: secret, room: '#a:b'}]", "search of the room: "},
+		"matrix":       {"matrix_configs: [{url: '" + closed.URL + "', access_token: secret, room: '!a', html: '{{ index .Alerts 9 }}'}]", "invalid template"},
+		"chat":         {"telegram_configs: [{bot_token: secret, chat_id_file: /dev/null}]", "must be a number"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			n := newChatNotifier(t, tt.settings)
@@ -598,10 +693,35 @@ func TestChannelLongTexts(t *testing.T) {
 			return body["payload"].(map[string]any)["summary"].(string), 1024
 		},
 		"victorops_configs: [{api_url: SERVER, api_key: a, routing_key: b, state_message: LONG}]": func(body map[string]any) (string, int) { return body["state_message"].(string), 20480 },
-		`ntfy_configs: [{url: SERVER, topic: a, message: '{{ printf "%04092d" 1 }}éééé'}]`:        func(body map[string]any) (string, int) { return body["message"].(string), 4093 },
+		"zulip_configs: [{url: SERVER, bot_email: a, api_key: b, channel: c, topic: LONG, message: LONG}]": func(body map[string]any) (string, int) {
+			if n := len([]rune(body["topic"].(string))); n != 60 {
+				return fmt.Sprintf("topic of %d", n), 0
+			}
+			return body["content"].(string), 10000
+		},
+		"nextcloudtalk_configs: [{url: SERVER, username: a, password: b, conversation: c, message: LONG}]": func(body map[string]any) (string, int) { return body["message"].(string), 32000 },
+		"line_configs: [{access_token: a, to: b, message: LONG, PROXY}]": func(body map[string]any) (string, int) {
+			return body["messages"].([]any)[0].(map[string]any)["text"].(string), 5000
+		},
+		"line_configs: [{access_token: a, to: b, message: '{{ printf \"%04998d\" 1 }}😀😀', PROXY}]": func(body map[string]any) (string, int) {
+			return body["messages"].([]any)[0].(map[string]any)["text"].(string), 4999
+		},
+		"dingtalk_configs: [{webhook_url: SERVER, message: LONG}]": func(body map[string]any) (string, int) {
+			return body["markdown"].(map[string]any)["text"].(string), 14995
+		},
+		"feishu_configs: [{webhook_url: SERVER, message: LONG}]": func(body map[string]any) (string, int) {
+			return body["card"].(map[string]any)["elements"].([]any)[0].(map[string]any)["content"].(string), 14995
+		},
+		"matrix_configs: [{url: SERVER, access_token: a, room: '!b', text: LONG, html: LONG}]": func(body map[string]any) (string, int) {
+			if body["formatted_body"] != nil {
+				return "HTML", 0
+			}
+			return body["body"].(string), 15995
+		},
+		`ntfy_configs: [{url: SERVER, topic: a, message: '{{ printf "%04092d" 1 }}éééé'}]`: func(body map[string]any) (string, int) { return body["message"].(string), 4093 },
 	} {
-		server := newChatServer(t, chatAnswer(200, `{"ok": true}`))
-		n := newChatNotifier(t, strings.NewReplacer("SERVER", server.URL, "LONG", long).Replace(settings))
+		server := newChatServer(t, chatAnswer(200, `{"ok": true, "code": 0, "errcode": 0}`))
+		n := newChatNotifier(t, strings.NewReplacer("SERVER", server.URL, "LONG", long, "PROXY", server.viaProxy(t)).Replace(settings))
 		if err := n.send(5 * time.Second); err != nil {
 			t.Errorf("%s: %v", settings, err)
 			continue

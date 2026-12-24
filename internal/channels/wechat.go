@@ -107,7 +107,7 @@ func (c *weChat) forget(login string) {
 func (c *weChat) call(ctx context.Context, method, path, query string, body any, answer *weChatAnswer) error {
 	u := under(c.APIURL, path)
 	u.RawQuery = query
-	send, err := c.request(request{method: method, address: u.String(), body: body, accept: func(r reply) error {
+	return c.now(ctx, request{method: method, address: u.String(), body: body, accept: func(r reply) error {
 		if err := json.Unmarshal(r.body, answer); err != nil {
 			return errors.New("the answer is not the one of WeChat")
 		}
@@ -119,10 +119,6 @@ func (c *weChat) call(ctx context.Context, method, path, query string, body any,
 		}
 		return permanent(weChatError(answer))
 	}})
-	if err != nil {
-		return permanent(err)
-	}
-	return send(ctx)
 }
 
 func weChatError(answer *weChatAnswer) error {

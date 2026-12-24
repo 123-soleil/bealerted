@@ -251,6 +251,69 @@ receivers:
 	}
 }
 
+// The secrets of global are only for the server of global.
+func TestAlertmanagerGlobalSecrets(t *testing.T) {
+	c := parseAlertmanager(t, `
+global:
+  http_config: {basic_auth: {username: u, password: p}}
+  matrix_url: https://matrix
+  matrix_access_token_file: /run/matrix
+  zulip_url: https://zulip
+  zulip_bot_email: bot@zulip
+  zulip_api_key: key
+  signal_url: https://signal
+  signal_number: '+331'
+  nextcloud_url: https://cloud
+  nextcloud_username: bot
+  nextcloud_password: pass
+  apprise_url: https://apprise
+  line_access_token: line
+route: {receiver: a}
+receivers:
+  - name: a
+    matrix_configs: [{room: '#a:b'}, {room: '!a', url: 'https://matrix/x', access_token: own}]
+    zulip_configs: [{channel: a}, {channel: a, bot_email: other, api_key: own}]
+    signal_configs: [{to: a}]
+    nextcloudtalk_configs: [{conversation: a}, {conversation: a, bot_secret: b}]
+    apprise_configs: [{key: a}]
+    line_configs: [{to: a}]
+    sms_configs: [{ovh: {service_name: a, application_key: b, application_secret: c, consumer_key: d}, to: '+1'}]
+`)
+	r := c.Receivers[0]
+	if m := r.Matrix[0]; m.URL.String() != "https://matrix" || m.HTTP.Authorization.CredentialsFile != "/run/matrix" || m.HTTP.BasicAuth != nil || m.MessageType != "text" {
+		t.Errorf("Matrix = %+v", m)
+	}
+	if m := r.Matrix[1]; m.URL.String() != "https://matrix/x" || string(m.HTTP.Authorization.Credentials) != "own" || m.HTTP.Authorization.CredentialsFile != "" {
+		t.Errorf("Matrix = %+v", m)
+	}
+	if z := r.Zulip; z[0].BotEmail != "bot@zulip" || z[0].APIKey != "key" || z[1].BotEmail != "other" || z[1].APIKey != "own" {
+		t.Errorf("Zulip = %+v", z)
+	}
+	if s := r.Signal[0]; s.URL.String() != "https://signal" || s.Number != "+331" {
+		t.Errorf("Signal = %+v", s)
+	}
+	if n := r.NextcloudTalk; n[0].Username != "bot" || n[0].Password != "pass" || n[1].Username != "" || n[1].Password != "" {
+		t.Errorf("Nextcloud Talk = %+v", n)
+	}
+	if r.Apprise[0].URL.String() != "https://apprise" || string(r.Line[0].HTTP.Authorization.Credentials) != "line" {
+		t.Errorf("Apprise = %+v, LINE = %+v", r.Apprise[0], r.Line[0])
+	}
+	if s := r.SMS[0]; s.OVH.Endpoint != "ovh-eu" || s.MaxLength != 459 || s.Twilio != nil || s.FreeMobile != nil {
+		t.Errorf("SMS = %+v", s)
+	}
+
+	const global = "matrix_url: 'https://a', matrix_access_token: secret, zulip_url: 'https://a', zulip_bot_email: a, zulip_api_key: secret, nextcloud_url: 'https://a', nextcloud_username: a, nextcloud_password: secret"
+	for _, channel := range []string{
+		"matrix_configs: [{url: 'https://b', room: '!a'}]", "matrix_configs: [{url: 'http://a', room: '!a'}]",
+		"zulip_configs: [{url: 'https://b', bot_email: a, channel: a}]", "zulip_configs: [{bot_email: b, channel: a}]",
+		"nextcloudtalk_configs: [{url: 'https://b', username: a, conversation: a}]", "nextcloudtalk_configs: [{username: b, conversation: a}]",
+	} {
+		if _, err := alertmanager.Parse("am.yml", []byte(inReceiver(global, channel))); err == nil || !strings.Contains(err.Error(), "required") {
+			t.Errorf("%s: the global secret is given to another server or account: %v", channel, err)
+		}
+	}
+}
+
 func TestAlertmanagerMoreChannels(t *testing.T) {
 	c := parseAlertmanager(t, `
 global:
@@ -360,12 +423,12 @@ func TestAlertmanagerOwnTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"googlechat.default.text", "gotify.default.message", "ntfy.default.message"} {
+	for _, name := range []string{"googlechat.default.text", "gotify.default.message", "ntfy.default.message", "apprise.default.message", "dingtalk.default.message", "feishu.default.message", "line.default.message", "matrix.default.text", "nextcloudtalk.default.message", "signal.default.message", "zulip.default.message"} {
 		if text := expand(templates, name, list...); !strings.Contains(text, "Firing:\nLabels:\n - alertname = Up") || !strings.Contains(text, "Resolved:\nLabels:\n - alertname = Down") {
 			t.Errorf("%s = %q", name, text)
 		}
 	}
-	for _, name := range []string{"googlechat.default.text", "gotify.default.title", "ntfy.default.title"} {
+	for _, name := range []string{"googlechat.default.text", "gotify.default.title", "ntfy.default.title", "apprise.default.title", "dingtalk.default.title", "feishu.default.title", "line.default.message", "matrix.default.html", "nextcloudtalk.default.message", "signal.default.message", "sms.default.message", "zulip.default.message"} {
 		if text := expand(templates, name, list[0]); !strings.Contains(text, "[FIRING:1] Up") {
 			t.Errorf("%s = %q", name, text)
 		}
@@ -538,6 +601,39 @@ func TestAlertmanagerErrors(t *testing.T) {
 		{"gotify url", receiver("gotify_configs: [{token: a}]"), "url is required"},
 		{"gotify token", receiver("gotify_configs: [{url: 'https://a'}]"), "token is required"},
 		{"gotify priority", receiver("gotify_configs: [{url: 'https://a', token: b, priority: high}]"), "priority must be a positive number"},
+		{"matrix url", receiver("matrix_configs: [{access_token: a, room: '!b'}]"), "url is required, here or as matrix_url"},
+		{"matrix token", receiver("matrix_configs: [{url: 'https://a', room: '!b'}]"), "access_token is required"},
+		{"matrix room", receiver("matrix_configs: [{url: 'https://a', access_token: b}]"), "room is required"},
+		{"matrix room name", receiver("matrix_configs: [{url: 'https://a', access_token: b, room: c}]"), "room must be an identifier that starts with !"},
+		{"matrix type", receiver("matrix_configs: [{url: 'https://a', access_token: b, room: '!c', message_type: html}]"), "message_type must be text or notice"},
+		{"matrix authentication", receiver("matrix_configs: [{url: 'https://a', access_token: b, room: '!c', http_config: {bearer_token: d}}]"), "access_token cannot be used with another authentication"},
+		{"zulip bot", receiver("zulip_configs: [{url: 'https://a', api_key: b, channel: c}]"), "bot_email is required"},
+		{"zulip key", receiver("zulip_configs: [{url: 'https://a', bot_email: b, channel: c}]"), "api_key is required"},
+		{"zulip target", receiver("zulip_configs: [{url: 'https://a', bot_email: b, api_key: c, channel: d, to: e}]"), "one of channel and to is required"},
+		{"signal number", receiver("signal_configs: [{url: 'https://a', to: b}]"), "number is required"},
+		{"signal to", receiver("signal_configs: [{url: 'https://a', number: b}]"), "to is required"},
+		{"nextcloud", receiver("nextcloudtalk_configs: [{url: 'https://a', username: b, conversation: c}]"), "username and password, or bot_secret, are required"},
+		{"nextcloud bot", receiver("nextcloudtalk_configs: [{url: 'https://a', username: b, bot_secret: c, conversation: d}]"), "bot_secret cannot be used with username"},
+		{"nextcloud conversation", receiver("nextcloudtalk_configs: [{url: 'https://a', bot_secret: c}]"), "conversation is required"},
+		{"apprise", receiver("apprise_configs: [{url: 'https://a'}]"), "one of key and urls is required"},
+		{"apprise both", receiver("apprise_configs: [{url: 'https://a', key: b, urls: c}]"), "one of key and urls is required"},
+		{"apprise tag", receiver("apprise_configs: [{url: 'https://a', urls: b, tag: c}]"), "tag can only be used with key"},
+		{"apprise type", receiver("apprise_configs: [{url: 'https://a', key: b, type: c}]"), "type must be one of: info"},
+		{"apprise format", receiver("apprise_configs: [{url: 'https://a', key: b, format: c}]"), "format must be one of: text"},
+		{"feishu", receiver("feishu_configs: [{}]"), "webhook_url or webhook_url_file is required"},
+		{"feishu secret", receiver("feishu_configs: [{webhook_url: 'https://a', secret: b, secret_file: c}]"), "secret_file cannot be used with secret"},
+		{"dingtalk", receiver("dingtalk_configs: [{}]"), "webhook_url or webhook_url_file is required"},
+		{"line token", receiver("line_configs: [{to: a}]"), "access_token is required"},
+		{"line to", receiver("line_configs: [{access_token: a}]"), "to is required"},
+		{"sms", receiver("sms_configs: [{to: a}]"), "one of freemobile, ovh and twilio is required"},
+		{"sms two", receiver("sms_configs: [{freemobile: {user: a, password: b}, twilio: {account_sid: a, auth_token: b, from: c}}]"), "one of freemobile, ovh and twilio is required"},
+		{"sms to", receiver("sms_configs: [{twilio: {account_sid: a, auth_token: b, from: c}}]"), "to is required"},
+		{"sms length", receiver("sms_configs: [{freemobile: {user: a, password: b}, max_length: 1601}]"), "max_length must be from 1 to 1600"},
+		{"free mobile", receiver("sms_configs: [{freemobile: {user: a, password: b}, to: c}]"), "to cannot be used with freemobile"},
+		{"free mobile password", receiver("sms_configs: [{freemobile: {user: a}}]"), "password or password_file is required"},
+		{"ovh", receiver("sms_configs: [{ovh: {service_name: a, application_secret: b, consumer_key: c}, to: d}]"), "application_key is required"},
+		{"ovh endpoint", receiver("sms_configs: [{ovh: {endpoint: ovh-us, service_name: a, application_key: a, application_secret: b, consumer_key: c}, to: d}]"), "endpoint must be ovh-eu or ovh-ca"},
+		{"twilio from", receiver("sms_configs: [{twilio: {account_sid: a, auth_token: b}, to: d}]"), "one of from and messaging_service_sid is required"},
 		{"ntfy topic", receiver("ntfy_configs: [{}]"), "topic is required"},
 		{"ntfy priority", receiver("ntfy_configs: [{topic: a, priority: 6}]"), "priority must be one of: 1, 2"},
 		{"ntfy tokens", receiver("ntfy_configs: [{topic: a, token: b, token_file: c}]"), "token_file cannot be used with token"},
@@ -664,7 +760,16 @@ receivers:
     webhook_configs: [{url: "http://a", send_resolved: false}]
     googlechat_configs: [{webhook_url: "http://a"}]
     gotify_configs: [{url: "http://a", token: a}]
-    ntfy_configs: [{topic: a}]`)
+    ntfy_configs: [{topic: a}]
+    apprise_configs: [{url: "http://a", key: a}]
+    dingtalk_configs: [{webhook_url: "http://a"}]
+    feishu_configs: [{webhook_url: "http://a"}]
+    line_configs: [{access_token: a, to: a}]
+    matrix_configs: [{url: "http://a", access_token: a, room: "!a"}]
+    nextcloudtalk_configs: [{url: "http://a", bot_secret: a, conversation: a}]
+    signal_configs: [{url: "http://a", number: a, to: a}]
+    sms_configs: [{freemobile: {user: a, password: a}}]
+    zulip_configs: [{url: "http://a", bot_email: a, api_key: a, channel: a, send_resolved: false}]`)
 	var got []string
 	for _, channel := range c.Receiver("a").Channels() {
 		got = append(got, fmt.Sprintf("%s %T %v", channel, channel.Config, channel.SendResolved))
@@ -676,8 +781,10 @@ receivers:
 		"pushover[0] alertmanager.Pushover true", "rocketchat[0] alertmanager.RocketChat false", "slack[0] alertmanager.Slack false",
 		"slack[1] alertmanager.Slack true", "sns[0] alertmanager.SNS true", "telegram[0] alertmanager.Telegram true",
 		"victorops[0] alertmanager.VictorOps true", "webex[0] alertmanager.Webex true", "webhook[0] alertmanager.Webhook false",
-		"wechat[0] alertmanager.WeChat false", "googlechat[0] alertmanager.GoogleChat true", "gotify[0] alertmanager.Gotify true",
-		"ntfy[0] alertmanager.Ntfy true",
+		"wechat[0] alertmanager.WeChat false", "apprise[0] alertmanager.Apprise true", "dingtalk[0] alertmanager.DingTalk true",
+		"feishu[0] alertmanager.Feishu true", "googlechat[0] alertmanager.GoogleChat true", "gotify[0] alertmanager.Gotify true",
+		"line[0] alertmanager.Line true", "matrix[0] alertmanager.Matrix true", "nextcloudtalk[0] alertmanager.NextcloudTalk true",
+		"ntfy[0] alertmanager.Ntfy true", "signal[0] alertmanager.Signal true", "sms[0] alertmanager.SMS true", "zulip[0] alertmanager.Zulip false",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("channels:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))

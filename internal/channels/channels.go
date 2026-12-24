@@ -125,12 +125,30 @@ func newSender(channel alertmanager.Channel, agent string) (sender, error) {
 		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return webhook{c, p} })
 	case alertmanager.WeChat:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return &weChat{WeChat: c, poster: p} })
+	case alertmanager.Apprise:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return apprise{c, p} })
+	case alertmanager.DingTalk:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return dingTalk{c, p} })
+	case alertmanager.Feishu:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return feishu{c, p} })
 	case alertmanager.GoogleChat:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return googleChat{c, p} })
 	case alertmanager.Gotify:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return gotify{c, p} })
+	case alertmanager.Line:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return line{c, p} })
+	case alertmanager.Matrix:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return matrix{c, p} })
+	case alertmanager.NextcloudTalk:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return nextcloudTalk{c, p} })
 	case alertmanager.Ntfy:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return ntfy{c, p} })
+	case alertmanager.Signal:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return signal{c, p} })
+	case alertmanager.SMS:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return sms{c, p} })
+	case alertmanager.Zulip:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return zulip{c, p} })
 	}
 	return nil, fmt.Errorf("the channel %s is not supported", channel.Type)
 }
