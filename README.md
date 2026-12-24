@@ -161,6 +161,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   discovery fails, the servers already found are kept.
 - `--templates 'templates/*.tmpl'` gives template files that the labels and annotations of
   the rules can call, as `-rule.templates` in vmalert.
+- `features` in the configuration disables what you do not use, such as ba-ui or the history:
+  all is enabled by default, see the
+  [list](https://bealerted.github.io/docs/configuration.html#features).
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
   part of them would be ignored.

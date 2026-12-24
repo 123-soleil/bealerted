@@ -30,7 +30,8 @@ type Config struct {
 	EvaluationInterval time.Duration
 	// External describes this instance to the templates.
 	External template.External
-	// Datasources has at least one element. Names are unique.
+	// Datasources has at least one element, except in a file that only has features. Names are
+	// unique.
 	Datasources []datasource.Config
 	// Alertmanagers receive the alerts. There may be none. Names are unique.
 	Alertmanagers []notify.Config
@@ -45,6 +46,8 @@ type Config struct {
 	// RestoreFrom is the name of the data source that holds the state of the alerts.
 	// It is empty if there is none.
 	RestoreFrom string
+
+	disabled map[Feature]bool
 }
 
 // Load reads a configuration file.
@@ -135,8 +138,8 @@ type parser struct {
 
 func (p *parser) config(root *yaml.Node) {
 	var (
-		sources, alertmanagers, remoteWrite, externalLabels, relabeling *yaml.Node
-		externalURL                                                     string
+		sources, alertmanagers, remoteWrite, externalLabels, relabeling, features *yaml.Node
+		externalURL                                                               string
 	)
 	interval := document.Duration(defaultInterval)
 	resend := document.Duration(defaultResendDelay)
@@ -151,6 +154,7 @@ func (p *parser) config(root *yaml.Node) {
 		"resend_delay":          &resend,
 		"remote_write":          &remoteWrite,
 		"restore_from":          &p.result.RestoreFrom,
+		"features":              &features,
 	})
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
@@ -170,8 +174,11 @@ func (p *parser) config(root *yaml.Node) {
 			p.result.External.URL, p.result.External.Path = u.String(), u.Path
 		}
 	}
+	p.features(features)
 	items := p.Items(sources, "datasources")
-	if len(items) == 0 && p.Count() == before {
+	// An instance that only receives alerts has no data source.
+	onlyFeatures := features != nil && len(found) == 1
+	if len(items) == 0 && !onlyFeatures && p.Count() == before {
 		p.Errorf(root, "%w", errNoDatasource)
 	}
 	names := map[string]bool{}

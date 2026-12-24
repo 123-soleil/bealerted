@@ -20,7 +20,7 @@ export default {
           block: true,
           name: [r.name, h('small', {}, r.channels.length ? r.channels.map(c => c.name).join(', ') : 'No channel: its alerts are not notified')],
           badges: [badge(`sent: ${sum('sent')}`, 'ok'), sum('failed') ? badge(`failed: ${sum('failed')}`, 'firing') : null],
-          content: () => h('div', { class: 'details' }, r.channels.length > 0 && !status.logNotifications && h('div', { class: 'actions' }, button('Send a test', () => testForm(r))), table(['Channel', 'Resolved alerts', 'Sent', 'Failed', 'Failed attempts'],
+          content: () => h('div', { class: 'details' }, r.channels.length > 0 && !status.logNotifications && !status.disabled.includes('receiver_tests') && h('div', { class: 'actions' }, button('Send a test', () => testForm(r))), table(['Channel', 'Resolved alerts', 'Sent', 'Failed', 'Failed attempts'],
             r.channels.map(c => [c.name, c.sendResolved ? 'yes' : 'no', c.sent, c.failed, c.failedRequests]))),
         })
       }),

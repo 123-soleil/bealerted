@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -94,6 +95,8 @@ type Service struct {
 	reloading sync.Mutex
 
 	mu sync.Mutex
+	// config is nil without a configuration file.
+	config *config.Config
 	// routing is the configuration of the Alertmanager to replace, or nil.
 	routing *alertmanager.Config
 	// channels sends the notifications. It is nil without routing.
@@ -110,8 +113,12 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !files.config.Enabled(config.History) {
+		options.HistoryRetention = 0
+	}
 	now := time.Now()
-	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing}
+	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing, config: files.config}
+	s.logFeatures()
 	if files.routing != nil {
 		if s.channels, err = s.newChannels(files); err != nil {
 			return nil, err
@@ -132,7 +139,7 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			return nil, err
 		}
 	}
-	if files.config != nil {
+	if len(options.Rules) > 0 {
 		var local []notify.Local
 		if files.routing != nil {
 			local = append(local, s.receiveRules)
@@ -212,12 +219,29 @@ func load(options Options) (loaded, error) {
 			if templates, configErr = template.Load(options.Templates...); configErr == nil {
 				l.rules, configErr = rules.Load(l.config.Resolve, templates, options.Rules...)
 			}
+			if len(options.Rules) == 0 && len(l.config.Datasources) > 0 {
+				configErr = fmt.Errorf("%s has data sources, but no rule file is given: without rules, it can only have features", options.Config)
+			}
 		}
 	}
 	if options.Alertmanager != "" {
 		l.routing, alertmanagerErr = alertmanager.Load(options.Alertmanager)
 	}
 	return l, errors.Join(configErr, alertmanagerErr)
+}
+
+// enabled tells whether the current configuration enables a feature.
+func (s *Service) enabled(f config.Feature) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.config.Enabled(f)
+}
+
+// logFeatures tells which features are disabled, as none is by default.
+func (s *Service) logFeatures() {
+	if disabled := s.config.Disabled(); len(disabled) > 0 {
+		s.log.Info("features disabled by the configuration", "features", disabled)
+	}
 }
 
 // alertmanager returns the current configuration of the Alertmanager to replace.
@@ -241,6 +265,9 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	files, err := load(s.options)
+	if err == nil && files.config.Enabled(config.History) != s.enabled(config.History) {
+		err = fmt.Errorf("%s: a restart is needed to enable or disable the feature %s", s.options.Config, config.History)
+	}
 	err = errors.Join(err, s.options.Web.Reload())
 	var set *channels.Set
 	if err == nil && files.routing != nil {
@@ -260,7 +287,8 @@ func (s *Service) Reload(ctx context.Context) error {
 		s.log.Error("reload failed, the previous configuration remains", "error", err)
 		return err
 	}
-	s.routing, s.channels, s.reloadedAt = files.routing, set, time.Now()
+	s.routing, s.channels, s.config, s.reloadedAt = files.routing, set, files.config, time.Now()
+	s.logFeatures()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
 }

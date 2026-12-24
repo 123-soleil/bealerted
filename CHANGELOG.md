@@ -12,6 +12,10 @@ change the configuration or the behavior: read its notes before an upgrade.
   their end, their labels and their annotations. It loads 50 alerts at a time, and searches by
   period, state, label or text. The alerts are kept for 90 days in the storage directory, up
   to 1 GB: `--history-retention` changes the duration, and `0` disables the history.
+- `features` in the configuration disables the parts that the alerts do not need: web
+  interface, home page, history, tests of the receivers, checks of the data sources, metrics
+  and reload over HTTP. All of them are enabled by default. With `--alertmanager-config`,
+  `--config` no longer needs rules if its file only has `features`.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
 - Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program

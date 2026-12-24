@@ -49,7 +49,8 @@ Commands:
            that the labels and annotations of the rules can call.
            With --alertmanager-config <file>, bealerted replaces an
            Alertmanager: it receives alerts, groups them and notifies the
-           receivers. Then --config and the rules are optional.
+           receivers. Then --config and the rules are optional. Without
+           rules, the configuration can only have "features".
            --external-url <address> is the address of bealerted in the
            notifications, if the configuration has no external_url.
            --log-notifications logs the notifications instead of sending them.
@@ -139,7 +140,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			break
 		}
 		patterns := flags.Args()
-		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
+		if args[0] == "run" && (*alertmanagerFile != "" || *configFile != "" && len(patterns) > 0) && (*configFile != "" || len(patterns) == 0) {
 			storageSet := false
 			flags.Visit(func(f *flag.Flag) { storageSet = storageSet || f.Name == "storage-path" })
 			if *alertmanagerFile == "" && (*external != "" || *logNotifications) {
@@ -420,7 +421,7 @@ func run(ctx context.Context, options service.Options, address string, instances
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	if options.Config == "" && address == "" {
+	if len(options.Rules) == 0 && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
 	}
 	if web.file != "" {

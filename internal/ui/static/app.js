@@ -118,8 +118,8 @@ async function route() {
     return
   }
   if (mine !== visit) return // Another page was opened meanwhile.
-  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history))
-  if (!visible.includes(parts[0])) parts.splice(0, parts.length, 'home')
+  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history) && (name !== 'home' || !state.disabled.includes('home_page')))
+  if (!visible.includes(parts[0])) parts.splice(0, parts.length, visible[0])
   const name = parts[0]
   nav.replaceChildren(...visible.map(p => h('a', { href: '#/' + p, 'aria-current': p === name ? 'page' : undefined }, pages[p].title)))
   document.getElementById('version').textContent = 'bealerted ' + state.version

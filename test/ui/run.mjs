@@ -407,6 +407,26 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       assert.deepEqual(await names('.card h2'), ['Firing alerts by data source', 'Rules by data source'])
       await shot('home-sources')
     },
+    async 'disabled features'() {
+      const features = (name, ...list) => file(name, `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nfeatures: {${list.map(f => f + ': false')}}\n`)
+      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'history', 'receiver_tests', 'datasource_checks', 'http_reload'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      await page.go(less + '/ba-ui/')
+      await has('Alerts/groups') // The next page is the first one.
+      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Silences', 'Data sources', 'Notifiers', 'Status'])
+      await visit(less, 'home')
+      await has('Alerts/groups')
+      await visit(less, 'sources')
+      await has('The configuration disables the checks')
+      await hasNot('unknown')
+      await visit(less, 'notifiers')
+      await has('Counted since')
+      await click('team', 'main')
+      await has('webhook[0]')
+      await hasNot('Send a test')
+      await visit(less, 'status')
+      await has('datasource_checks, history, home_page, http_reload, receiver_tests')
+      await hasNot('Reload the configuration')
+    },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')
       await has('No channel: its alerts are not notified')

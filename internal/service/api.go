@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/cluster"
+	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 )
 
@@ -23,19 +24,30 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/alerts", s.alerts)
 	s.alertmanagerAPI(mux)
 	s.webInterface(mux)
-	mux.Handle("GET /metrics", s.metrics())
+	mux.Handle("GET /metrics", s.feature(config.Metrics, http.StatusNotFound, s.metrics()))
 	for _, path := range healthPaths {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
-	mux.HandleFunc("POST /-/reload", func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /-/reload", s.feature(config.HTTPReload, http.StatusForbidden, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Reload(r.Context()); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		_, _ = io.WriteString(w, "OK\n")
-	})
+	})))
 	// Web pages of other sites must not reload the configuration.
 	return s.options.Web.Handler(http.NewCrossOriginProtection().Handler(mux), s.open)
+}
+
+// feature answers with an error while the configuration disables a feature.
+func (s *Service) feature(f config.Feature, status int, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.enabled(f) {
+			http.Error(w, "the feature "+string(f)+" is disabled in the configuration", status)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // open tells which requests need no password: the health checks, which say nothing else, and
