@@ -39,6 +39,10 @@ image: ## Build the Docker image bealerted:dev
 test: ## Run the tests with the race detector
 	go test -race -shuffle=on ./...
 
+.PHONY: test-ui
+test-ui: build ## Test ba-ui in a browser, needs Node.js and Firefox
+	node --experimental-websocket --no-warnings test/ui/run.mjs $(BIN_DIR)/$(BINARY)
+
 .PHONY: cover
 cover: ## Measure test coverage
 	go test -coverpkg=./... -coverprofile=coverage.out ./test/...

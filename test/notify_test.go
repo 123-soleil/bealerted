@@ -172,7 +172,7 @@ func TestNotifyRequest(t *testing.T) {
 	// An external label does not replace the one of the alert.
 	want := sentAlert{
 		Labels:      labels{"alertname": "A", "host": "a", "region": "eu"},
-		Annotations: labels{"summary": "s"}, GeneratorURL: "https://alerts.example.com",
+		Annotations: labels{"summary": "s"}, GeneratorURL: "https://alerts.example.com/ba-ui/#/rules?group=&rule=A",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("alert = %+v, want %+v", got, want)

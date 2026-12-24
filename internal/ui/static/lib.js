@@ -1,0 +1,170 @@
+// Tools for the pages. All the texts of the API go through text nodes, never HTML.
+
+export function h(tag, props = {}, ...children) {
+  const element = document.createElement(tag)
+  for (const [name, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue
+    if (name.startsWith('on')) element.addEventListener(name.slice(2), value)
+    else if (name === 'value') element.value = value
+    else element.setAttribute(name, value === true ? '' : value)
+  }
+  element.append(...children.flat(Infinity).filter(c => c !== undefined && c !== null && c !== false && c !== ''))
+  if (tag === 'select' && props.value !== undefined) element.value = props.value // Its options are here now.
+  return element
+}
+
+const icons = {
+  down: 'M6 9l6 6 6-6', refresh: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3',
+  close: 'M5 5l14 14M19 5L5 19', plus: 'M12 5v14M5 12h14', menu: 'M3 6h18M3 12h18M3 18h18', mute: 'M11 5L6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6',
+}
+export function icon(name) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('class', 'icon')
+  svg.setAttribute('aria-hidden', 'true')
+  path.setAttribute('d', icons[name])
+  svg.append(path)
+  return svg
+}
+
+// The settings stay in the browser.
+export const settings = {
+  get(name, fallback) {
+    try { return localStorage.getItem('ba-ui.' + name) ?? fallback } catch { return fallback }
+  },
+  set(name, value) {
+    try { localStorage.setItem('ba-ui.' + name, value) } catch { /* It only lasts for this page. */ }
+  },
+}
+
+// The addresses are relative, as a proxy may add a prefix.
+export async function api(path, options) {
+  let response
+  try {
+    response = await fetch('../' + path, options)
+  } catch {
+    throw new Error('bealerted does not answer.')
+  }
+  const text = await response.text()
+  let body = text
+  try { body = JSON.parse(text) } catch { /* It is a text. */ }
+  if (!response.ok) {
+    throw new Error((typeof body === 'string' ? body : body?.error ?? body?.message)?.trim() || `Error ${response.status}`)
+  }
+  return body
+}
+
+export function toast(text) {
+  const box = document.getElementById('toast')
+  box.textContent = text
+  clearTimeout(toast.timer)
+  toast.timer = setTimeout(() => { box.textContent = '' }, 6000)
+}
+
+// Times
+
+const never = value => !value || value.startsWith('0001-')
+export const isUTC = () => settings.get('timezone', 'local') === 'UTC'
+export function time(value) {
+  if (never(value)) return 'never'
+  return new Intl.DateTimeFormat('en-GB', {
+    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: isUTC() ? 'UTC' : undefined,
+  }).format(new Date(value)).replace(',', '')
+}
+export function duration(seconds) {
+  let rest = Math.round(Math.abs(seconds))
+  const parts = []
+  for (const [unit, size] of [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]]) {
+    if (rest >= size && parts.length < 2) parts.push(Math.floor(rest / size) + unit)
+    rest %= size
+  }
+  return parts.join(' ') || '0s'
+}
+export const since = value => duration((Date.now() - new Date(value)) / 1000)
+const offset = date => isUTC() ? 0 : date.getTimezoneOffset() * 60000
+// Texts of the fields datetime-local, in the chosen time zone.
+export const toField = date => new Date(date - offset(date)).toISOString().slice(0, 16)
+export const fromField = text => isUTC() ? new Date(text + 'Z') : new Date(text)
+
+// Labels
+
+export const operators = ['=', '!=', '=~', '!~']
+const plainName = /^[a-zA-Z_][a-zA-Z0-9_]*$/
+export const matcherText = m => (plainName.test(m.name) ? m.name : JSON.stringify(m.name)) + m.op + JSON.stringify(m.value)
+export const fromAPI = m => ({ name: m.name, value: m.value, op: m.isRegex ? (m.isEqual === false ? '!~' : '=~') : (m.isEqual === false ? '!=' : '=') })
+export const toAPI = m => ({ name: m.name, value: m.value, isRegex: m.op.endsWith('~'), isEqual: !m.op.startsWith('!') })
+const unquote = text => {
+  if (!text.startsWith('"')) return text
+  try { return JSON.parse(text) } catch { return text.slice(1, -1) }
+}
+// parseFilter reads matchers, such as team="db", severity=~"page|high", in braces or not. The
+// rest is words to search.
+export function parseFilter(text) {
+  const matchers = []
+  const rest = text.replace(/("(?:[^"\\]|\\.)*"|[^\s=!~,{}"]+)\s*(=~|!~|!=|=)\s*("(?:[^"\\]|\\.)*"|[^\s,{}"]*)/g, (_, name, op, value) => {
+    matchers.push({ name: unquote(name), op, value: unquote(value) })
+    return ' '
+  })
+  return { matchers, words: rest.toLowerCase().split(/[\s,{}]+/).filter(Boolean) }
+}
+// labelFilter returns a function that tells whether labels match, and throws if a regular
+// expression is invalid.
+export function labelFilter(text) {
+  const { matchers, words } = parseFilter(text)
+  const tests = matchers.map(({ name, op, value }) => {
+    if (!op.endsWith('~')) return labels => ((labels[name] ?? '') === value) === (op === '=')
+    const insensitive = value.startsWith('(?i)')
+    const expression = new RegExp(`^(?:${insensitive ? value.slice(4) : value})$`, insensitive ? 'i' : '')
+    return labels => expression.test(labels[name] ?? '') === (op === '=~')
+  })
+  return (labels, ...others) => tests.every(test => test(labels)) && (words.length === 0 || (() => {
+    const all = [...Object.entries(labels).map(([name, value]) => `${name}: ${value}`), ...others].join('\n').toLowerCase()
+    return words.every(word => all.includes(word))
+  })())
+}
+
+// Parts of the pages
+
+export const field = (label, input, className = '') => h('label', { class: 'field ' + className }, h('span', {}, label), input)
+export const select = (label, options, value, onchange) => field(label, h('select', { value, onchange: e => onchange(e.target.value) },
+  options.map(([key, text]) => h('option', { value: key }, text))))
+export const search = (label, placeholder, value, oninput) => field(label, h('input', {
+  type: 'search', value, placeholder, spellcheck: 'false', autocomplete: 'off', oninput: e => oninput(e.target.value),
+}), 'grow')
+export const button = (text, onclick, className = '', iconName) => h('button', { type: 'button', class: 'button ' + className, onclick }, iconName && icon(iconName), text)
+export const badge = (text, state = '') => h('span', { class: 'badge ' + state }, text)
+export const facts = rows => h('dl', { class: 'facts' }, rows.filter(row => row && row[1] !== undefined).map(([name, ...value]) => [h('dt', {}, name), h('dd', {}, value)]))
+export const labelChips = (labels, onclick) => h('div', { class: 'chips' }, Object.entries(labels).sort(([a], [b]) => a < b ? -1 : 1).map(([name, value]) => onclick
+  ? h('button', { type: 'button', class: 'chip', title: 'Add to the filter', onclick: () => onclick(name, value) }, `${name}: ${value}`)
+  : h('span', { class: 'chip' }, `${name}: ${value}`)))
+export const matcherChips = matchers => h('span', { class: 'chips' }, matchers.map(m => h('span', { class: 'chip' }, matcherText(m))))
+// An address of an alert may be anything: only follow web pages.
+export const link = address => /^https?:\/\//i.test(address) ? h('a', { href: address, rel: 'noreferrer' }, address) : address
+export const annotated = text => h('span', {}, String(text).split(/(https?:\/\/[^\s<>"]+)/i).map((part, i) => i % 2 ? link(part) : part))
+
+// fold is a line that opens. The opened ones are kept by the page.
+export function fold(page, key, { name, badges = [], state, content, block = false }) {
+  const open = page.opened.has(key)
+  const head = h('button', {
+    type: 'button', class: 'fold', 'aria-expanded': String(open), 'data-key': key,
+    onclick: () => { open ? page.opened.delete(key) : page.opened.add(key); page.draw() },
+  }, h('span', { class: 'name' }, name), badges, icon('down'))
+  return h('div', { class: (block ? 'block ' : `item ${state ?? ''} `) + (open ? 'open' : '') }, head, open && content())
+}
+
+export function dialog(title, content, className = '') {
+  const box = h('dialog', { class: className, 'aria-labelledby': 'dialog-title', onclose: () => box.remove() })
+  box.append(h('div', { class: 'dialog-title' }, h('h2', { id: 'dialog-title' }, title),
+    h('button', { type: 'button', 'aria-label': 'Close', onclick: () => box.close() }, icon('close'))), content(box))
+  document.body.append(box)
+  box.showModal()
+  return box
+}
+
+export function confirm(title, text, action, run) {
+  dialog(title, box => h('div', { class: 'form' }, h('p', {}, text), h('div', { class: 'actions' },
+    button('Cancel', () => box.close(), 'plain'), button(action, () => { box.close(); run() }, 'danger'))), 'small')
+}
+
+export const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`

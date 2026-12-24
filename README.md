@@ -33,7 +33,7 @@ files you already have.
 | Silences, alerts and notifications kept across restarts | Available |
 | Debian and RPM packages, Docker image | Ready for the first release |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
-| Web interface | Planned |
+| [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: alerts, rules, silences and notifiers | Available |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -113,7 +113,7 @@ curl http://localhost:8880/api/v2/alerts/groups
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 
-While it runs, <http://localhost:8880/api/v1/alerts> lists the active alerts, and
+While it runs, open <http://localhost:8880> to see ba-ui, its web interface.
 <http://localhost:8880/metrics> has the metrics of bealerted. After a change of the
 files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload`.
 
@@ -135,7 +135,7 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   may be repeated.
 - An alert that expired while bealerted was stopped is only considered resolved if there
   is no news of it for 5 minutes: its source could not say that it continues.
-- The API has no authentication, so it only listens on `localhost` by default.
+- The API and ba-ui have no authentication, so bealerted only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
@@ -164,6 +164,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   each channel, templates of the messages, test, failures
 - [High availability](https://bealerted.github.io/docs/high-availability.html): several
   instances that work together
+- [Web interface](https://bealerted.github.io/docs/web-interface.html): the pages of
+  ba-ui, and how to open it to other machines
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

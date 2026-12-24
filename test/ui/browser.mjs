@@ -1,0 +1,73 @@
+// A small driver for Firefox, with its WebDriver BiDi protocol, to need no dependency.
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+
+export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+export async function open({ width = 1400, height = 900 } = {}) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-ui-'))
+  // Light theme, whatever the settings of the computer.
+  fs.writeFileSync(path.join(profile, 'user.js'), 'user_pref("layout.css.prefers-color-scheme.content-override", 1);user_pref("remote.active-protocols", 1);')
+  const firefox = spawn(process.env.FIREFOX ?? 'firefox', ['--headless', '--no-remote', '--profile', profile, '--remote-debugging-port', '0'], { stdio: ['ignore', 'ignore', 'pipe'] })
+  const url = await new Promise((resolve, reject) => {
+    let output = ''
+    firefox.stderr.on('data', data => {
+      output += data
+      const found = output.match(/BiDi listening on (ws:\S+)/)
+      if (found) resolve(found[1])
+    })
+    firefox.on('error', reject)
+    firefox.on('exit', () => reject(new Error('Firefox stopped: ' + output)))
+  })
+  const socket = new WebSocket(url + '/session')
+  await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject })
+  const waiting = new Map()
+  const problems = [] // Errors of the page and refused files.
+  socket.onmessage = event => {
+    const message = JSON.parse(event.data)
+    if (message.id) {
+      const [resolve, reject] = waiting.get(message.id)
+      waiting.delete(message.id)
+      message.type === 'error' ? reject(new Error(message.message)) : resolve(message.result)
+    } else if (message.method === 'log.entryAdded' && ['error', 'warn'].includes(message.params.level)) {
+      problems.push(message.params.text)
+    }
+  }
+  let last = 0
+  const send = (method, params = {}) => new Promise((resolve, reject) => {
+    waiting.set(++last, [resolve, reject])
+    socket.send(JSON.stringify({ id: last, method, params }))
+  })
+  await send('session.new', { capabilities: {} })
+  await send('session.subscribe', { events: ['log.entryAdded'] })
+  const context = (await send('browsingContext.getTree')).contexts[0].context
+  const size = (width, height) => send('browsingContext.setViewport', { context, viewport: { width, height } })
+  await size(width, height)
+  const js = async expression => {
+    const answer = await send('script.evaluate', { expression: `(async () => JSON.stringify(await (${expression})))()`, target: { context }, awaitPromise: true })
+    if (answer.type === 'exception') throw new Error(`${answer.exceptionDetails.text} in ${expression}`)
+    return answer.result.value === undefined ? undefined : JSON.parse(answer.result.value)
+  }
+  return {
+    problems, size, js,
+    go: url => send('browsingContext.navigate', { context, url, wait: 'complete' }),
+    async until(expression) {
+      for (let i = 0; i < 150; i++) {
+        if (await js(expression)) return
+        await sleep(50)
+      }
+      throw new Error(`Not true after a while: ${expression}\nThe page has: ${await js('document.body.innerText')}`)
+    },
+    async shot(file) {
+      fs.writeFileSync(file, Buffer.from((await send('browsingContext.captureScreenshot', { context })).data, 'base64'))
+    },
+    async close() {
+      await send('browser.close').catch(() => {})
+      firefox.kill()
+      await sleep(300)
+      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+    },
+  }
+}

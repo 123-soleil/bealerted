@@ -1,0 +1,329 @@
+// Uses ba-ui in Firefox, on a real bealerted: make test-ui.
+// With SHOTS=directory, it also writes images of the pages.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import net from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { open, sleep } from './browser.mjs'
+
+const program = path.resolve(process.argv[2] ?? 'bin/bealerted')
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-ui-'))
+const file = (name, content) => { fs.writeFileSync(path.join(directory, name), content); return path.join(directory, name) }
+const freePort = () => new Promise(resolve => {
+  const server = net.createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)) })
+})
+
+// A text that would run a script if a page took it as HTML.
+const attack = '<img src=x onerror="document.title=1">'
+const series = {
+  latency: ['web1', 'web2', 'web3'].map((host, i) => ({ metric: { host, team: 'web' }, value: [1, String(0.5 + i / 4)] })),
+  attack: [{ metric: { host: attack }, value: [1, '1'] }],
+  many: Array.from({ length: 150 }, (_, i) => ({ metric: { n: String(i) }, value: [1, '1'] })),
+}
+const metrics = http.createServer((request, response) => {
+  let body = ''
+  request.on('data', data => { body += data })
+  request.on('end', () => {
+    const query = new URLSearchParams(body || request.url.split('?')[1]).get('query') ?? ''
+    const failed = query.startsWith('broken')
+    response.writeHead(failed ? 422 : 200, { 'Content-Type': 'application/json' })
+    response.end(JSON.stringify(failed ? { status: 'error', errorType: 'execution', error: 'too many series' }
+      : { status: 'success', data: { resultType: 'vector', result: series[query.split(' ')[0]] ?? [] } }))
+  })
+})
+await new Promise(resolve => metrics.listen(0, '127.0.0.1', resolve))
+const source = `http://127.0.0.1:${metrics.address().port}`
+
+const config = file('bealerted.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nremote_write: [{name: metrics, url: "${source}/write"}]\nevaluation_interval: 1s\n`)
+const rules = file('rules.yml', `groups:
+  - name: api
+    rules:
+      - {alert: HighLatency, expr: latency > 0, labels: {severity: page}, annotations: {summary: "{{ $labels.host }} is slow", runbook: "https://example.com/runbook", bad: "javascript:alert(1)"}}
+      - {alert: Broken, expr: broken}
+      - {alert: Quiet, expr: nothing}
+      - {record: "a:b", expr: nothing}
+  - name: other
+    rules:
+      - {alert: Attack, expr: attack, annotations: {summary: '{{ $labels.host }}'}}
+      - {alert: Many, expr: many}
+      - {alert: Waiting, expr: attack, for: 1h}
+`)
+const routing = file('alertmanager.yml', `route: {receiver: team, group_by: [alertname], group_wait: 1h}
+receivers: [{name: team, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+`)
+
+const children = []
+async function start(...args) {
+  const address = `127.0.0.1:${await freePort()}`
+  const child = spawn(program, ['run', '--listen', address, ...args], { cwd: directory, stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.on('data', data => fs.appendFileSync(path.join(directory, 'log'), data))
+  children.push(child)
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(`http://${address}/-/ready`).then(r => r.ok, () => false)) return `http://${address}`
+    await sleep(50)
+  }
+  throw new Error('bealerted does not start: ' + fs.readFileSync(path.join(directory, 'log')))
+}
+
+let page
+const click = (text, inside = 'body') => page.js(`(() => {
+  const found = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('button, a')].find(e => e.textContent.includes(${JSON.stringify(text)}))
+  if (!found) throw new Error('no button ' + ${JSON.stringify(text)})
+  found.click()
+})()`)
+const fill = (label, value, inside = 'body') => page.js(`(() => {
+  const input = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('.field')].find(e => e.firstChild.textContent === ${JSON.stringify(label)}).children[1]
+  input.value = ${JSON.stringify(value)}
+  input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+})()`)
+const has = text => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`)
+const hasNot = text => page.until(`!document.body.innerText.includes(${JSON.stringify(text)})`)
+const names = selector => page.js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(e => e.innerText.split('\\n')[0])`)
+const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, name + '.png'))
+let visits = 0
+// The query forces to load the page, not only to change the part after #.
+const visit = (base, hash) => page.go(`${base}/ba-ui/?${++visits}#/${hash}`)
+
+try {
+  let base, alone;
+  [page, base, alone] = await Promise.all([open(), start('--config', config, '--alertmanager-config', routing, rules), start('--config', config, rules)])
+  for (let i = 0; i < 100 && (await (await fetch(base + '/api/v2/alerts')).json()).length < 154; i++) await sleep(50)
+
+  const steps = {
+    async 'alerts: groups, details, no HTML'() {
+      // The links of the notifications have no /ba-ui/.
+      await page.go(base + '/#/alerts?receiver=team')
+      await has('Alerts/groups: 154 / 3')
+      assert.equal(await page.js('location.hash'), '#/alerts?receiver=team')
+      assert.equal(await page.js('location.pathname'), '/ba-ui/')
+      await click('alertname: Attack')
+      await click('Attack', '.items')
+      await has('Active since')
+      await has(attack)
+      assert.equal(await page.js('document.title'), 'Alerts - ba-ui')
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      await click('alertname: HighLatency')
+      await click('web2 is slow')
+      const links = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
+      assert(links.includes('https://example.com/runbook'))
+      assert(!links.some(l => l.startsWith('javascript')))
+      await shot('alerts')
+    },
+    async 'alerts: long lists'() {
+      await visit(base, 'alerts?filter=alertname%3D%22Many%22')
+      await has('Alerts/groups: 150 / 1')
+      await click('alertname: Many')
+      assert.equal((await names('.item')).length, 100)
+      await click('Show more (50)')
+      assert.equal((await names('.item')).length, 150)
+    },
+    async 'alerts: filters'() {
+      await visit(base, 'alerts?filter=%7Bhost%3D~%22web%5B12%5D%22%7D&receiver=team&silenced=false')
+      await has('Alerts/groups: 2 / 1')
+      for (const [filter, want] of [['host="web1"', '1 / 1'], ['team!="web"', '151 / 2'], ['alertname!~"Many|Attack"', '3 / 1'], ['web3 is slow', '1 / 1'], ['severity=page, host=web1', '1 / 1'], ['', '154 / 3']]) {
+        await fill('Filter', filter)
+        await has('Alerts/groups: ' + want)
+      }
+      await fill('Filter', 'host=~"("')
+      await has('Invalid filter')
+      await fill('Filter', 'nothing-like-this')
+      await has('No alert matches the filters.')
+      assert.match(await page.js('location.hash'), /filter=nothing-like-this/)
+    },
+    async 'alerts: opened lines and focus stay after a refresh'() {
+      await visit(base, 'alerts')
+      await has('alertname: HighLatency')
+      await page.js('[...document.querySelectorAll(".fold")].find(e => e.innerText.includes("HighLatency")).focus()')
+      await click('alertname: HighLatency')
+      await page.js(`(window.before = document.querySelector('.fold'), document.querySelector('[aria-label="Refresh now"]').click())`)
+      await fetch(base + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"New"},"generatorURL":"https://example.com/source"},{"labels":{"alertname":"New","bad":"yes"},"generatorURL":"javascript:alert(1)"}]' })
+      await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
+      await has('alertname: New')
+      assert.equal((await names('.item')).length, 3)
+      assert.match(await page.js('document.activeElement.dataset.key ?? ""'), /HighLatency/)
+      await click('alertname: New')
+      await page.js('[...document.querySelectorAll(".item .fold")].slice(-2).map(e => e.dataset.key).forEach(key => [...document.querySelectorAll(".fold")].find(e => e.dataset.key === key).click())')
+      await has('javascript:alert(1)') // As a text.
+      const sources = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
+      assert.deepEqual(sources, ['https://example.com/source'])
+    },
+    async 'silences: create from an alert, edit, end, create again'() {
+      await visit(base, 'alerts')
+      await has('alertname: HighLatency')
+      await click('alertname: HighLatency')
+      await click('web2 is slow')
+      await click('Silence', '.details')
+      assert.equal((await names('dialog .matcher')).length, 5)
+      await click('Preview', 'dialog')
+      await has('1 current alert matches')
+      await fill('Created by', 'alex', 'dialog')
+      await fill('Comment', 'Maintenance ' + attack, 'dialog')
+      await shot('silence')
+      await click('Create', 'dialog')
+      await has('The silence is created.')
+      await has('silenced: 1')
+      const [created] = await (await fetch(base + '/api/v2/silences')).json()
+      const hours = (new Date(created.endsAt) - new Date(created.startsAt)) / 3600000
+      assert(Math.abs(hours - 2) < 0.01, `lasts ${hours}h`)
+      await fill('State', 'silenced')
+      await has('Alerts/groups: 1 / 1')
+
+      await visit(base, 'silences/' + created.id)
+      await has('1 current alert matches')
+      await shot('silences')
+      await click('Edit')
+      await click('1d', 'dialog')
+      await click('Save', 'dialog')
+      await has('The silence is changed.')
+      await has('ends in 23h')
+      const [edited] = await (await fetch(base + '/api/v2/silences')).json()
+      assert.equal(edited.id, created.id)
+      assert.equal(edited.startsAt, created.startsAt)
+      assert.deepEqual(edited.matchers, created.matchers)
+      await click('End now')
+      await click('End now', 'dialog')
+      await has('ended 0s ago')
+      await click('Create again')
+      assert.equal(await page.js('document.querySelector("dialog textarea").value'), 'Maintenance ' + attack)
+      await click('Cancel', 'dialog')
+    },
+    async 'silences: link of Alertmanager, refused silence'() {
+      await visit(base, 'silences/new?filter=%7Balertname%3D%22A%22%2C%20host%21~%22a%5C%5C.b%22%7D&comment=Why')
+      await page.until('document.querySelectorAll("dialog .matcher").length === 2')
+      assert.deepEqual(await page.js('[...document.querySelectorAll("dialog .matcher input, dialog .matcher select")].map(e => e.value)'), ['alertname', '=', 'A', 'host', '!~', 'a\\.b'])
+      assert.equal(await page.js('document.querySelector("dialog textarea").value'), 'Why')
+      await page.js('(document.querySelectorAll("dialog .label-value")[1].value = "(", 1)')
+      await fill('Created by', 'alex', 'dialog')
+      await click('Create', 'dialog')
+      await page.until('document.querySelector("dialog .failure").textContent !== ""')
+      assert.equal(await page.js('document.querySelector("dialog [type=submit]").disabled'), false)
+    },
+    async 'rules: states, filters and links'() {
+      await visit(base, 'rules')
+      await has('Rules/groups: 7 / 2')
+      await click('api')
+      await click('Broken')
+      await has('too many series')
+      await click('HighLatency')
+      await has('{{ $labels.host }} is slow')
+      assert.equal((await names('tbody tr')).length, 3)
+      await shot('rules')
+      for (const [label, value, want] of [['State', 'error', '1 / 1'], ['State', 'pending', '1 / 1'], ['State', 'firing', '3 / 2'], ['State', '', '7 / 2'], ['Rule type', 'recording', '1 / 1'], ['Rule type', '', '7 / 2'], ['Search', 'LATENCY', '1 / 1']]) {
+        await fill(label, value)
+        await has('Rules/groups: ' + want)
+      }
+      await visit(base, 'rules?group=api&rule=Quiet')
+      await has('Rules/groups: 1 / 1')
+      await has('Last evaluation')
+      await click('Show all the rules')
+      await has('Rules/groups: 7 / 2')
+    },
+    async 'notifiers and status'() {
+      await visit(base, 'notifiers')
+      await has('No channel: its alerts are not notified')
+      await click('team', 'main')
+      await has('webhook[0]')
+      await shot('notifiers')
+      await visit(base, 'status')
+      await has('Storage')
+      await click('Reload the configuration')
+      await has('The configuration is reloaded.')
+      const content = fs.readFileSync(rules)
+      fs.writeFileSync(rules, 'groups: [{')
+      await click('Reload the configuration')
+      await has('The last reload failed')
+      await has('Nothing changed: ')
+      fs.writeFileSync(rules, content)
+      await shot('status')
+    },
+    async 'settings: theme and time zone'() {
+      await visit(base, 'status')
+      await has('Storage')
+      await page.js(`document.querySelector('[aria-label="Settings"]').click()`)
+      await fill('Theme', 'dark', 'dialog')
+      await fill('Time zone', 'UTC', 'dialog')
+      const { startedAt } = await (await fetch(base + '/api/ui/v1/status')).json()
+      await has(new Date(startedAt).toISOString().slice(11, 19))
+      await visit(base, 'alerts')
+      await has('Alerts/groups')
+      assert.equal(await page.js('document.documentElement.dataset.theme'), 'dark')
+      await shot('dark')
+      await page.js('localStorage.clear()')
+    },
+    async 'narrow screen'() {
+      await page.size(380, 800)
+      for (const name of ['alerts', 'rules', 'silences', 'notifiers', 'status']) {
+        await visit(base, name)
+        await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
+        await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')
+        assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), name + ' is wider than the screen')
+      }
+      assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
+      await page.js('document.getElementById("menu").click()')
+      await shot('narrow')
+      await click('Rules', 'nav')
+      await has('Rules/groups')
+      await page.size(1400, 900)
+    },
+    async 'without Alertmanager configuration'() {
+      await visit(alone, 'silences')
+      await has('Alerts/groups: 155 / 2')
+      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Notifiers', 'Status'])
+      await hasNot('New silence')
+      await fill('State', 'pending')
+      await has('Alerts/groups: 1 / 1')
+    },
+    async 'behind a proxy that adds a path'() {
+      const proxy = http.createServer((request, response) => {
+        if (!request.url.startsWith('/alerts/')) return response.writeHead(404).end()
+        const target = http.request(base + request.url.slice('/alerts'.length), { method: request.method, headers: request.headers }, answer => {
+          response.writeHead(answer.statusCode, answer.headers)
+          answer.pipe(response)
+        })
+        request.pipe(target)
+      })
+      await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+      try {
+        const address = `http://127.0.0.1:${proxy.address().port}/alerts/`
+        await page.go(address + '#/status')
+        await has('Storage')
+        assert.equal(await page.js('location.pathname'), '/alerts/ba-ui/')
+        await click('Reload the configuration')
+        await has('The configuration is reloaded.')
+        await hasNot('The last reload failed')
+      } finally {
+        proxy.close()
+        proxy.closeAllConnections()
+      }
+    },
+    async 'bealerted stops'() {
+      await visit(alone, 'alerts?state=pending')
+      await has('Alerts/groups: 1 / 1')
+      children[1].kill()
+      await sleep(300)
+      await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
+      await has('This page is not up to date.')
+      await has('Alerts/groups: 1 / 1')
+    },
+  }
+  for (const [name, step] of Object.entries(steps)) {
+    try {
+      await step()
+    } catch (error) {
+      error.message = `${name}: ${error.message}`
+      throw error
+    }
+    console.log('ok  ', name)
+  }
+  assert.deepEqual(page.problems, [], 'errors in the console')
+} finally {
+  children.forEach(child => child.kill())
+  metrics.close()
+  metrics.closeAllConnections()
+  await page?.close()
+  await sleep(300)
+  fs.rmSync(directory, { recursive: true, force: true })
+}
