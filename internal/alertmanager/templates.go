@@ -46,8 +46,11 @@ func newTemplate(patterns []string) (*amtemplate.Template, *template.Template, e
 		_, htmlErr := html.Parse(ownDefaults)
 		defaultErr = errors.Join(textErr, htmlErr)
 	})
-	if err = errors.Join(defaultErr, err); err != nil {
+	if err != nil {
 		return nil, nil, err
+	}
+	if defaultErr != nil {
+		return nil, nil, defaultErr
 	}
 	// The library requires an address.
 	t.ExternalURL = &url.URL{}
