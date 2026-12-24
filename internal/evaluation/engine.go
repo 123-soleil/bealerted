@@ -44,7 +44,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 	if err := Check(c, files); err != nil {
 		return nil, err
 	}
-	notifier, err := notify.New(c.Alertmanagers, c.External.Labels, c.External.URL, log, local...)
+	notifier, err := notify.New(c.Alertmanagers, c.External.Labels, c.AlertRelabel, c.External.URL, log, local...)
 	if err != nil {
 		return nil, err
 	}

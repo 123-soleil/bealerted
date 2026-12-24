@@ -63,8 +63,8 @@ func (e *Engine) apply(next *Engine) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(e.config.Alertmanagers, next.config.Alertmanagers) {
-		// A new server must receive all the alerts.
+	if !reflect.DeepEqual(e.config.Alertmanagers, next.config.Alertmanagers) || !reflect.DeepEqual(e.config.AlertRelabel, next.config.AlertRelabel) {
+		// A new server must receive all the alerts, and all of them the new labels.
 		for _, group := range next.groups {
 			for _, rule := range group.rules {
 				rule.sent = map[string]sending{}

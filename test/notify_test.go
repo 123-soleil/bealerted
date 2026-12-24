@@ -118,7 +118,7 @@ func newNotifier(t *testing.T, log *slog.Logger, edit func(*notify.Config), addr
 		}
 		configs = append(configs, c)
 	}
-	m, err := notify.New(configs, labels{"region": "eu", "host": "external"}, "https://alerts.example.com", log)
+	m, err := notify.New(configs, labels{"region": "eu", "host": "external"}, nil, "https://alerts.example.com", log)
 	if err != nil {
 		t.Fatal(err)
 	}

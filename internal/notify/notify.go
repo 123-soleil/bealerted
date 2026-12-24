@@ -16,6 +16,7 @@ import (
 	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/relabel"
 )
 
 const (
@@ -29,6 +30,8 @@ type Config struct {
 	// Name identifies the Alertmanager in the logs.
 	Name string
 	httpclient.Config
+	// Relabel is only for this Alertmanager, after the common rules.
+	Relabel relabel.Rules
 }
 
 // Alert is the state of an alert to send.
@@ -50,25 +53,28 @@ type Alert struct {
 // Manager sends each alert to every Alertmanager.
 type Manager struct {
 	labels  map[string]string
+	relabel relabel.Rules
 	source  string
 	senders []*sender
 	local   []Local
+	// merged is about the alerts for local, each sender has its own.
+	merged merged
 }
 
 // Local receives the alerts inside the program. It must not wait.
 type Local func(alerts []Alert)
 
 // New returns a manager that is not started. The external labels are added to the
-// alerts that do not have them. The source is the address of bealerted, for the
-// links of the alerts. It may be empty.
-func New(configs []Config, externalLabels map[string]string, source string, log *slog.Logger, local ...Local) (*Manager, error) {
-	m := &Manager{labels: externalLabels, source: source, local: local}
+// alerts that do not have them, then the rules are applied. The source is the address
+// of bealerted, for the links of the alerts. It may be empty.
+func New(configs []Config, externalLabels map[string]string, rules relabel.Rules, source string, log *slog.Logger, local ...Local) (*Manager, error) {
+	m := &Manager{labels: externalLabels, relabel: rules, source: source, local: local}
 	for _, config := range configs {
 		client, err := httpclient.New(config.Config)
 		if err != nil {
 			return nil, fmt.Errorf("Alertmanager %q: %w", config.Name, err) //nolint:staticcheck // It is a name.
 		}
-		s := &sender{name: config.Name, client: client, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
+		s := &sender{name: config.Name, client: client, relabel: config.Relabel, merges: len(rules)+len(config.Relabel) > 0, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
 		s.loop = delivery.New("alerts", s.log, s.sendBatch)
 		m.senders = append(m.senders, s)
 	}
@@ -88,34 +94,67 @@ func (m *Manager) Send(alerts ...Alert) {
 	if len(alerts) == 0 || len(m.senders)+len(m.local) == 0 {
 		return
 	}
-	items := make(map[string]*item, len(alerts))
-	complete := make([]Alert, 0, len(alerts))
+	complete := make([]labeled, 0, len(alerts))
 	for _, alert := range alerts {
 		labels := maps.Clone(m.labels)
 		if labels == nil {
 			labels = map[string]string{}
 		}
 		maps.Copy(labels, alert.Labels)
-		alert.Labels, alert.GeneratorURL = labels, m.link(alert.Labels)
-		complete = append(complete, alert)
+		original := relabel.Key(labels)
+		alert.GeneratorURL = m.link(alert.Labels) // The labels of the rule may be changed below.
+		if alert.Labels = m.relabel.Apply(labels); alert.Labels != nil {
+			complete = append(complete, labeled{original: original, tenant: fmt.Sprintf("%q", alert.Headers), Alert: alert})
+		}
+	}
+	for _, s := range m.senders {
+		s.send(complete)
+	}
+	if len(m.local) == 0 {
+		return
+	}
+	if len(m.relabel) > 0 {
+		for i := range complete {
+			complete[i].tenant = "" // Local does not know the headers.
+		}
+		complete = m.merged.add(complete)
+	}
+	list := make([]Alert, len(complete))
+	for i, alert := range complete {
+		list[i] = alert.Alert
+	}
+	for _, receive := range m.local {
+		receive(list)
+	}
+}
+
+// send plans the sending of alerts to this server.
+func (s *sender) send(alerts []labeled) {
+	if len(s.relabel) > 0 {
+		relabeled := make([]labeled, 0, len(alerts))
+		for _, alert := range alerts {
+			if alert.Labels = s.relabel.Apply(alert.Labels); alert.Labels != nil {
+				relabeled = append(relabeled, alert)
+			}
+		}
+		alerts = relabeled
+	}
+	if s.merges {
+		alerts = s.merged.add(alerts)
+	}
+	items := make(map[string]*item, len(alerts))
+	for _, alert := range alerts {
 		i := &item{
 			payload: payload{
-				Labels: labels, Annotations: alert.Annotations, StartsAt: alert.StartsAt, EndsAt: alert.EndsAt, GeneratorURL: alert.GeneratorURL,
+				Labels: alert.Labels, Annotations: alert.Annotations, StartsAt: alert.StartsAt, EndsAt: alert.EndsAt, GeneratorURL: alert.GeneratorURL,
 			},
 			expiresAt: alert.ExpiresAt,
 			headers:   alert.Headers,
-			tenant:    fmt.Sprintf("%q", alert.Headers),
+			tenant:    alert.tenant,
 		}
-		// A map is encoded with sorted keys, so the same labels give the same key.
-		key, _ := json.Marshal(labels)
-		items[i.tenant+string(key)] = i
+		items[i.tenant+relabel.Key(alert.Labels)] = i
 	}
-	for _, s := range m.senders {
-		s.add(items)
-	}
-	for _, receive := range m.local {
-		receive(complete)
-	}
+	s.add(items)
 }
 
 // Run sends the alerts until the context is done. Those that remain wait for Flush
@@ -140,6 +179,7 @@ func (m *Manager) Flush() {
 // Adopt takes what the servers with the same names did not receive from a previous
 // one, which must be stopped. It must be called before Run.
 func (m *Manager) Adopt(old *Manager) {
+	m.merged.adopt(&old.merged)
 	for _, s := range m.senders {
 		for _, previous := range old.senders {
 			if s.name == previous.name {
@@ -180,6 +220,11 @@ type item struct {
 type sender struct {
 	name   string
 	client *httpclient.Client
+	// relabel is only for this server.
+	relabel relabel.Rules
+	// merges tells whether relabeling can make alerts identical.
+	merges bool
+	merged merged
 	log    *slog.Logger
 	loop   *delivery.Loop
 
@@ -196,6 +241,7 @@ func (s *sender) add(items map[string]*item) {
 
 func (s *sender) adopt(old *sender) {
 	s.loop.Counters.Adopt(&old.loop.Counters)
+	s.merged.adopt(&old.merged)
 	old.mu.Lock()
 	pending := old.pending
 	old.pending = map[string]*item{}

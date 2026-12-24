@@ -17,6 +17,7 @@ import (
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/query"
+	"github.com/bealerted/bealerted/internal/relabel"
 	"github.com/bealerted/bealerted/internal/remotewrite"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
@@ -32,6 +33,9 @@ type Config struct {
 	Datasources []datasource.Config
 	// Alertmanagers receive the alerts. There may be none. Names are unique.
 	Alertmanagers []notify.Config
+	// AlertRelabel changes the labels of the alerts, external ones included, wherever they
+	// are sent.
+	AlertRelabel relabel.Rules
 	// ResendDelay is how often an alert that does not change is sent again.
 	ResendDelay time.Duration
 	// RemoteWrite receives the series of the recording rules and the state of the
@@ -130,21 +134,22 @@ type parser struct {
 
 func (p *parser) config(root *yaml.Node) {
 	var (
-		sources, alertmanagers, remoteWrite, externalLabels *yaml.Node
-		externalURL                                         string
+		sources, alertmanagers, remoteWrite, externalLabels, relabeling *yaml.Node
+		externalURL                                                     string
 	)
 	interval := document.Duration(defaultInterval)
 	resend := document.Duration(defaultResendDelay)
 	before := p.Count()
 	found := p.Fields(root, "configuration", map[string]any{
-		"evaluation_interval": &interval,
-		"external_url":        &externalURL,
-		"external_labels":     &externalLabels,
-		"datasources":         &sources,
-		"alertmanagers":       &alertmanagers,
-		"resend_delay":        &resend,
-		"remote_write":        &remoteWrite,
-		"restore_from":        &p.result.RestoreFrom,
+		"evaluation_interval":   &interval,
+		"external_url":          &externalURL,
+		"external_labels":       &externalLabels,
+		"datasources":           &sources,
+		"alertmanagers":         &alertmanagers,
+		"alert_relabel_configs": &relabeling,
+		"resend_delay":          &resend,
+		"remote_write":          &remoteWrite,
+		"restore_from":          &p.result.RestoreFrom,
 	})
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
@@ -154,6 +159,7 @@ func (p *parser) config(root *yaml.Node) {
 	}
 	p.result.ResendDelay = time.Duration(resend)
 	p.result.EvaluationInterval = time.Duration(interval)
+	p.result.AlertRelabel = relabel.Parse(p.Parser, relabeling, "alert_relabel_configs")
 	p.result.External = template.External{Labels: p.Names(externalLabels, "label", nil)}
 	if externalURL != "" {
 		u, err := url.Parse(strings.TrimRight(externalURL, "/"))
@@ -225,7 +231,9 @@ func (p *parser) datasource(n *yaml.Node) datasource.Config {
 func (p *parser) alertmanager(n *yaml.Node) notify.Config {
 	var a notify.Config
 	defer func() { p.Context = "" }()
-	p.server(n, "Alertmanager", &a.Name, &a.Config, defaultNotifyTimeout, nil)
+	var relabeling *yaml.Node
+	p.server(n, "Alertmanager", &a.Name, &a.Config, defaultNotifyTimeout, map[string]any{"alert_relabel_configs": &relabeling})
+	a.Relabel = relabel.Parse(p.Parser, relabeling, "alert_relabel_configs")
 	return a
 }
 
