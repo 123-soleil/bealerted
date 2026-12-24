@@ -11,6 +11,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -354,4 +355,81 @@ func (p *Parser) Names(n *yaml.Node, what string, check func(text string) error)
 		}
 	}
 	return values
+}
+
+// Struct decodes a mapping into a struct that already holds the default values. Its
+// fields have yaml tags, those without a tag are left alone. More has other targets,
+// as in Fields. A null value replaces the default one.
+func (p *Parser) Struct(n *yaml.Node, what string, target any, more map[string]any) map[string]*yaml.Node {
+	targets := maps.Clone(more)
+	if targets == nil {
+		targets = map[string]any{}
+	}
+	v := reflect.ValueOf(target).Elem()
+	fields := map[string]reflect.Value{}
+	for i := range v.NumField() {
+		if name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ","); name != "" && name != "-" {
+			fields[name] = v.Field(i)
+			targets[name] = v.Field(i).Addr().Interface()
+		}
+	}
+	found := p.Fields(n, what, targets)
+	for name, value := range found {
+		if field, ok := fields[name]; ok && IsNull(Resolve(value)) {
+			field.SetZero()
+		}
+	}
+	return found
+}
+
+// Known reports the unknown fields of a mapping that a type of another library
+// decodes by itself, and those of the mappings inside.
+func (p *Parser) Known(n *yaml.Node, what string, t reflect.Type) {
+	n = Resolve(n)
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if IsNull(n) || n.Kind != yaml.MappingNode || t.Kind() != reflect.Struct {
+		return
+	}
+	types := map[string]reflect.Type{}
+	others := structFields(t, types)
+	for i := 0; i < len(n.Content); i += 2 {
+		if key := n.Content[i]; !isMerge(key) && types[key.Value] == nil && others == nil {
+			p.Errorf(key, "unknown field %q in %s", key.Value, what)
+		}
+	}
+	for name, value := range p.Children(n) {
+		if known := cmp.Or(types[name], others); known != nil {
+			p.Known(value, name, known)
+		}
+	}
+}
+
+// structFields gathers the types of the fields. It returns the type of those that can
+// have any name, or nil.
+func structFields(t reflect.Type, types map[string]reflect.Type) reflect.Type {
+	var others reflect.Type
+	for i := range t.NumField() {
+		field := t.Field(i)
+		name, options, _ := strings.Cut(field.Tag.Get("yaml"), ",")
+		switch {
+		case strings.Contains(options, "inline") && field.Type.Kind() == reflect.Map:
+			others = field.Type.Elem()
+		case strings.Contains(options, "inline"):
+			others = cmp.Or(structFields(field.Type, types), others)
+		case name != "" && name != "-":
+			types[name] = field.Type
+		}
+	}
+	return others
+}
+
+// Children returns the values of a mapping, or nothing if it is something else.
+func (p *Parser) Children(n *yaml.Node) map[string]*yaml.Node {
+	found := map[string]*yaml.Node{}
+	if n = Resolve(n); n != nil && n.Kind == yaml.MappingNode {
+		p.collect(n, found)
+	}
+	return found
 }
