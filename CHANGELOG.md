@@ -3,6 +3,12 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- Test of the channels of a receiver: `bealerted test-receiver`, or **Send a test** on the
+  page Notifiers of ba-ui, sends a test alert, then its end, and shows the result of each
+  channel.
+
 ## 0.3.0 - 2026-12-24
 
 Passwords and HTTPS, and the features of vmalert that were missing to replace it.

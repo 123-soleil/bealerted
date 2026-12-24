@@ -1,11 +1,13 @@
 package service
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/ui"
 )
@@ -16,6 +18,7 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	mux.Handle("GET "+ui.Path, ui.Handler())
 	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
 	mux.HandleFunc("GET /api/ui/v1/datasources", s.uiSources)
+	mux.HandleFunc("POST /api/ui/v1/receivers/test", s.testReceiver)
 }
 
 type uiChannel struct {
@@ -180,4 +183,53 @@ func (s *Service) uiSources(w http.ResponseWriter, _ *http.Request) {
 		})
 	}
 	write(w, http.StatusOK, list)
+}
+
+// maxTestBody is far more than some labels and annotations need.
+const maxTestBody = 1 << 20
+
+// testReceiver sends a test alert to a receiver, and answers when it knows the result.
+func (s *Service) testReceiver(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	routing, set := s.routing, s.channels
+	s.mu.Unlock()
+	if routing == nil || s.options.LogNotifications {
+		write(w, http.StatusConflict, "this bealerted does not send notifications")
+		return
+	}
+	var posted struct {
+		Receiver    string            `json:"receiver"`
+		Channel     string            `json:"channel"`
+		Labels      map[string]string `json:"labels"`
+		Annotations map[string]string `json:"annotations"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTestBody)).Decode(&posted); err != nil {
+		write(w, http.StatusBadRequest, "invalid test: "+err.Error())
+		return
+	}
+	receiver, err := channels.FindReceiver(routing, posted.Receiver)
+	if err != nil {
+		write(w, http.StatusNotFound, err.Error())
+		return
+	}
+	results, err := set.Try(r.Context(), channels.Trial{Receiver: receiver, Channel: posted.Channel, Labels: posted.Labels, Annotations: posted.Annotations})
+	if err != nil {
+		write(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type result struct {
+		Channel      string `json:"channel"`
+		SendResolved bool   `json:"sendResolved"`
+		Firing       bool   `json:"firing"`
+		Resolved     bool   `json:"resolved"`
+		Error        string `json:"error"`
+	}
+	answer := make([]result, len(results))
+	for i, one := range results {
+		answer[i] = result{one.Channel, one.SendResolved, one.Firing, one.Resolved, ""}
+		if one.Err != nil {
+			answer[i].Error = one.Err.Error()
+		}
+	}
+	write(w, http.StatusOK, answer)
 }

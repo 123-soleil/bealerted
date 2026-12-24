@@ -1,4 +1,4 @@
-import { api, badge, count, facts, fold, h } from './lib.js'
+import { api, badge, button, count, dialog, facts, fold, h, select } from './lib.js'
 
 export const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {},
   h('thead', {}, h('tr', {}, heads.map((t, i) => h('th', { scope: 'col', class: i ? 'number' : undefined }, t)))),
@@ -20,7 +20,7 @@ export default {
           block: true,
           name: [r.name, h('small', {}, r.channels.length ? r.channels.map(c => c.name).join(', ') : 'No channel: its alerts are not notified')],
           badges: [badge(`sent: ${sum('sent')}`, 'ok'), sum('failed') ? badge(`failed: ${sum('failed')}`, 'firing') : null],
-          content: () => h('div', { class: 'details' }, table(['Channel', 'Resolved alerts', 'Sent', 'Failed', 'Failed attempts'],
+          content: () => h('div', { class: 'details' }, r.channels.length > 0 && !status.logNotifications && h('div', { class: 'actions' }, button('Send a test', () => testForm(r))), table(['Channel', 'Resolved alerts', 'Sent', 'Failed', 'Failed attempts'],
             r.channels.map(c => [c.name, c.sendResolved ? 'yes' : 'no', c.sent, c.failed, c.failedRequests]))),
         })
       }),
@@ -31,4 +31,29 @@ export default {
       h('p', { class: 'totals' }, 'Counted since bealerted started.'),
     ]
   },
+}
+
+// testForm sends an alert that is not real, and shows what each channel answered.
+function testForm(receiver) {
+  let channel = ''
+  const results = h('div', { 'aria-live': 'polite' })
+  const show = r => [r.channel, r.error ? h('span', { class: 'failure' }, r.error) : r.resolved ? 'Sent, with the end of the alert' : 'Sent']
+  dialog('Test ' + receiver.name, box => {
+    const send = button('Send', async () => {
+      send.disabled = true
+      results.replaceChildren(h('p', {}, 'Sending…'))
+      try {
+        const list = await api('api/ui/v1/receivers/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ receiver: receiver.name, channel }) })
+        results.replaceChildren(facts(list.map(show)))
+      } catch (e) {
+        results.replaceChildren(h('p', { class: 'failure' }, e.message))
+      }
+      send.disabled = false
+    }, 'filled')
+    return h('div', { class: 'form' },
+      h('p', {}, 'The people of this receiver get the alert BealertedTest, then its end if the channel sends resolved alerts. An on-call service may call someone.'),
+      select('Channel', [['', 'All'], ...receiver.channels.map(c => [c.name, c.name])], channel, v => { channel = v }),
+      results,
+      h('div', { class: 'actions' }, button('Close', () => box.close(), 'plain'), send))
+  })
 }
