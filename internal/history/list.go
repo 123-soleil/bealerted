@@ -170,7 +170,7 @@ func (s *Store) listFiring(q *Query, from cursor) ([]Alert, bool) {
 	s.mu.Unlock()
 	slices.SortFunc(list, order)
 	more := len(list) > q.Limit
-	alerts := make([]Alert, 0, min(len(list), q.Limit))
+	alerts := []Alert{}
 	for _, one := range list[:min(len(list), q.Limit)] {
 		alerts = append(alerts, one.Alert)
 	}
