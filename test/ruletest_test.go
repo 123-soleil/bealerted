@@ -41,6 +41,7 @@ func testRuleFile(t *testing.T, text string, options ruletest.Options, others ..
 		tree[others[i]] = others[i+1]
 	}
 	dir := writeTree(t, tree)
+	t.Setenv("TMPDIR", t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	count, err := ruletest.Run(ctx, filepath.Join(dir, "test.yml"), options)
@@ -282,6 +283,7 @@ func TestRuleTestsLanguageHint(t *testing.T) {
 
 func TestRuleTestsStop(t *testing.T) {
 	dir := writeTree(t, map[string]string{"test.yml": "tests: [{input_series: [{series: a, values: '1x9'}], metricsql_expr_test: [{expr: a, eval_time: 90000h}]}]"})
+	t.Setenv("TMPDIR", t.TempDir())
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, err := ruletest.Run(ctx, filepath.Join(dir, "test.yml"), ruletest.Options{}); err == nil {
