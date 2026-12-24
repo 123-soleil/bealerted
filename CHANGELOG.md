@@ -3,22 +3,29 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.4.0 - 2026-12-24
 
-- Test of the channels of a receiver: `bealerted test-receiver`, or **Send a test** on the
-  page Notifiers of ba-ui, sends a test alert, then its end, and shows the result of each
-  channel.
+Test the rules and the notifications before relying on them.
+
+**Before an upgrade:** with VictoriaMetrics, the queries of the rules now look back over 5
+minutes instead of the interval of the group, as with vmalert. This fixes alerts that ended
+between two samples when the samples were less frequent than the evaluations. It also changes
+the result of functions without a window, such as `rate(x)`, and of subqueries without a step,
+such as `x[1h:]`. To keep the previous behavior in a group, set its `params`, for example
+`params: {step: [30s]}` with an interval of 30 seconds.
+
+New:
+
 - Unit tests of rules: `bealerted test-rules` runs the files of `promtool test rules` and
   `vmalert-tool unittest`, without any server. The expressions are evaluated by the code of
   Prometheus and VictoriaMetrics, in the language of each data source with `--config`.
+- Test of the channels of a receiver: `bealerted test-receiver`, or **Send a test** on the
+  page Notifiers of ba-ui, sends a test alert, then its end, and shows the result of each
+  channel.
 
 Fixed:
 
-- With VictoriaMetrics, an alert could end between two samples when the samples were less
-  frequent than the evaluations: the queries only looked back over the interval of the group.
-  They now look back over 5 minutes, as with vmalert. This also changes the default window of
-  functions such as `rate(x)` and the default step of subqueries. The parameter `step` of a
-  group, in `params`, sets another value.
+- Alerts on VictoriaMetrics that ended between two samples, as explained above.
 - `bealerted replay` sends one query for each evaluation to VictoriaMetrics, because its range
   queries do not give the same results as those of `run`.
 
