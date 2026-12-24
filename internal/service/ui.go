@@ -18,6 +18,7 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	mux.Handle("GET "+ui.Path, ui.Handler())
 	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
 	mux.HandleFunc("GET /api/ui/v1/datasources", s.uiSources)
+	mux.HandleFunc("GET /api/ui/v1/history", s.uiPastAlerts)
 	mux.HandleFunc("POST /api/ui/v1/receivers/test", s.testReceiver)
 }
 
@@ -98,6 +99,8 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 		RemoteWrite []uiServer    `json:"remoteWrite"`
 		Storage     []uiFile      `json:"storage"`
 		Cluster     *uiCluster    `json:"cluster"`
+		// History is null if it is disabled.
+		History *uiHistory `json:"history"`
 	}{
 		Version: s.options.Version, Rules: s.engine != nil, Notifications: routing != nil, LogNotifications: s.options.LogNotifications,
 		StartedAt: s.startedAt, ReloadedAt: reloadedAt, ReloadFailed: failed,
@@ -125,6 +128,9 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 	}
 	for _, f := range s.persistence.status() {
 		answer.Storage = append(answer.Storage, uiFile{f.name, !f.failed, f.savedAt})
+	}
+	if s.history != nil {
+		answer.History = &uiHistory{s.history.Stored(), s.history.Retention().Seconds()}
 	}
 	if s.cluster != nil {
 		status := s.cluster.Status()

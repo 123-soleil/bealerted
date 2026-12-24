@@ -23,9 +23,9 @@ export default {
           ['Version', s.version], ['Started', `${time(s.startedAt)}, ${since(s.startedAt)} ago`], ['Configuration loaded', time(s.reloadedAt)],
           ['Evaluates rules', s.rules ? 'yes' : 'no'], ['Notifies people', !s.notifications ? 'no' : s.logNotifications ? 'no, only logs the notifications' : 'yes'],
         ])),
-      s.notifications && card('Storage', s.storage.length
+      (s.notifications || s.storage.length > 0) && card('Storage', s.storage.length
         ? facts(s.storage.map(f => [f.name, badge(f.saved ? 'ok' : 'not saved', f.saved ? 'ok' : 'firing'), ` ${f.savedAt ? 'saved ' + time(f.savedAt) : 'not saved since the start'}`]))
-        : h('p', {}, 'Nothing is stored: a restart loses the silences.')),
+        : h('p', {}, 'Nothing is stored: a restart loses the silences and the history.')),
       s.cluster && card('Cluster',
         facts([
           ['State', badge(s.cluster.ready ? 'ready' : 'starting', s.cluster.ready ? 'ok' : 'pending')],

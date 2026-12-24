@@ -440,12 +440,16 @@ func TestDiscoveredAlertmanagers(t *testing.T) {
 		t.Errorf("names = %s", got)
 	}
 
-	// A failure of the discovery changes nothing.
-	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
+	// A failure of the discovery changes nothing. A program that writes the file empties it
+	// first.
+	for _, content := range []string{"", "{"} {
+		failures := m.Discoveries()["am"].Failures
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "failure", func() bool { return m.Discoveries()["am"].Failures > failures+2 })
 	}
-	waitFor(t, "failure", func() bool { return m.Discoveries()["am"].Failures > 1 })
-	if s := m.Discoveries()["am"]; s.Targets != 2 || s.LastError == "" || strings.Count(logs.String(), "discovery failed") != 1 {
+	if s := m.Discoveries()["am"]; s.Targets != 2 || s.LastError == "" || strings.Count(logs.String(), "discovery failed") != 2 { // Once for each error.
 		t.Errorf("status = %+v, logs = %s", s, logs)
 	}
 

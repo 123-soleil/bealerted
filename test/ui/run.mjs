@@ -260,6 +260,71 @@ try {
       await visit(base, 'rules?datasource=spare')
       await has('No rule matches the filters.')
     },
+    async 'history: pages and filters'() {
+      const now = Date.now(), at = minutes => new Date(now - minutes * 60000).toISOString()
+      const send = list => fetch(past + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(list) })
+      const alert = (name, start, end, more = {}) => ({ labels: { alertname: name, team: 'web', ...more }, annotations: { summary: name + ' on ' + attack }, startsAt: at(start), ...(end !== undefined && { endsAt: at(end) }) })
+      const past = await start('--alertmanager-config', routing, '--storage-path', 'past')
+      await visit(past, 'history')
+      await has('No alert yet.')
+      await has('An alert is kept for 90d after its end.')
+      await send([...Array.from({ length: 120 }, (_, i) => alert(`Past${i}`, 3000 - i, 2990.5 - i)), alert('Disk', 90, 30, { team: 'db' }), alert('Now', 5)])
+      await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
+      await page.until(`document.querySelectorAll('.item').length === 50`)
+      const list = await names('.item')
+      assert.deepEqual([list[0], list[1], list[2]], ['Now', 'Disk', 'Past119'])
+      await click('Disk', 'main')
+      await has('for 1h')
+      await has(attack)
+      await shot('history')
+      // A page has its own request, and the filters go to the server.
+      await click('Older', '.pager')
+      await has('Past71')
+      await hasNot('Past72')
+      assert.equal(await page.js('document.activeElement.id'), 'main')
+      await click('Older', '.pager')
+      await has('Past0')
+      assert.equal((await names('.item')).length, 22)
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.pager button')].map(b => b.disabled)`), [false, false, true])
+      await shot('history-last')
+      await click('Newer', '.pager')
+      await has('Past71')
+      await click('Newest', '.pager')
+      await has('Disk')
+      await click('Older', '.pager')
+      await has('Past71')
+      await fill('Filter', 'team="db"')
+      await page.until(`document.querySelectorAll('.item').length === 1`)
+      assert.deepEqual(await names('.item'), ['Disk'])
+      assert.equal(await page.js('location.hash.includes("cursor")'), false)
+      await fill('Filter', 'past1 alertname=~".*7"')
+      await page.until(`document.querySelectorAll('.item').length === 3`) // 17, 107 and 117.
+      await fill('Filter', 'team=~"("')
+      await has('invalid filter')
+      await fill('Filter', '')
+      await fill('State', 'firing')
+      await page.until(`document.querySelectorAll('.item').length === 1`)
+      await fill('State', '')
+      await fill('Period', '24h')
+      await page.until(`document.querySelectorAll('.item').length === 2`)
+      await fill('Period', 'custom')
+      assert.equal((await names('.toolbar .field')).length, 5)
+      await page.js(`(() => {
+        const to = [...document.querySelectorAll('.toolbar .field')].find(e => e.firstChild.textContent === 'To').children[1]
+        to.value = ${JSON.stringify(new Date(now - 60 * 60000 - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16))}
+        to.dispatchEvent(new Event('change'))
+      })()`)
+      await page.until(`document.querySelectorAll('.item').length === 1`)
+      assert.deepEqual(await names('.item'), ['Disk'])
+      await shot('history-custom')
+      const hash = await page.js('location.hash.slice(2)')
+      await visit(past, hash) // The address has the filters.
+      await has('Disk')
+      assert.equal((await names('.item')).length, 1)
+      await click('Disk', 'main')
+      await click('team: db', 'main')
+      await page.until(`document.querySelector('input[type=search]').value === 'team="db"'`)
+    },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')
       await has('No channel: its alerts are not notified')
@@ -321,7 +386,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     },
     async 'narrow screen'() {
       await page.size(380, 800)
-      for (const name of ['alerts', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
+      for (const name of ['alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
         await visit(base, name)
         await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
         await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')
@@ -342,7 +407,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     async 'without Alertmanager configuration'() {
       await visit(alone, 'silences')
       await has('Alerts/groups: 155 / 2')
-      assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Data sources', 'Notifiers', 'Status'])
+      assert.deepEqual(await names('nav a'), ['Alerts', 'History', 'Rules', 'Data sources', 'Notifiers', 'Status'])
       await hasNot('New silence')
       await fill('State', 'pending')
       await has('Alerts/groups: 1 / 1')

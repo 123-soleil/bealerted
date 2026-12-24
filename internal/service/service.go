@@ -24,6 +24,7 @@ import (
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/evaluation"
+	"github.com/bealerted/bealerted/internal/history"
 	"github.com/bealerted/bealerted/internal/inhibit"
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
@@ -47,9 +48,12 @@ type Options struct {
 	ExternalURL *url.URL
 	// LogNotifications logs the notifications instead of sending them.
 	LogNotifications bool
-	// Storage is the directory that keeps the silences, the alerts and what was notified
-	// across restarts. Without it, they are only in memory.
+	// Storage is the directory that keeps the silences, the alerts, what was notified and the
+	// history across restarts. Without it, they are only in memory.
 	Storage string
+	// HistoryRetention is how long the alerts are kept after their end. Zero means that there
+	// is no history.
+	HistoryRetention time.Duration
 	// Peers are the other instances of the cluster. There is no cluster without them.
 	Peers []*url.URL
 	// PeerToken protects what the instances share, if it is not empty. PeerTimeout is
@@ -79,6 +83,8 @@ type Service struct {
 	inhibitor *inhibit.Inhibitor
 	// persistence is nil without storage.
 	persistence *persistence
+	// history has the alerts that are over. It may be nil.
+	history *history.Store
 	// cluster is nil if this instance is alone.
 	cluster  *cluster.Cluster
 	received struct{ firing, resolved, invalid atomic.Uint64 }
@@ -115,6 +121,9 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		s.store = alertstore.New(func(alerts []*alert.Alert) {
 			s.inhibitor.Add(alerts) // First, as these alerts may mute each other.
 			s.dispatcher.Add(alerts)
+			if s.history != nil {
+				s.history.Add(alerts)
+			}
 		})
 	}
 	if len(options.Peers) > 0 {
@@ -126,13 +135,20 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		var local []notify.Local
 		if files.routing != nil {
 			local = append(local, s.receiveRules)
+		} else if options.HistoryRetention > 0 {
+			local = append(local, s.recordRules)
 		}
 		if s.engine, err = evaluation.New(files.config, files.rules, log, local...); err != nil {
 			return nil, err
 		}
 	}
-	if options.Storage != "" && s.dispatcher != nil {
+	if options.Storage != "" {
 		if s.persistence, err = s.openStorage(options.Storage); err != nil {
+			return nil, err
+		}
+	}
+	if options.HistoryRetention > 0 {
+		if err := s.openHistory(); err != nil {
 			return nil, err
 		}
 	}
@@ -278,6 +294,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 		if s.dispatcher != nil {
 			s.dispatcher.Close()
 		}
+		s.flushHistory()
 		if s.persistence != nil {
 			s.persistence.close()
 		}
@@ -285,6 +302,9 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 	if s.persistence != nil {
 		s.persistence.restore()
 		wg.Go(func() { s.persistence.run(ctx) })
+	}
+	if s.history != nil {
+		wg.Go(func() { s.runHistory(ctx) })
 	}
 	wg.Go(func() {
 		for {

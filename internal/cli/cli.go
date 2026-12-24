@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/common/model"
+
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/config"
@@ -51,9 +53,13 @@ Commands:
            --external-url <address> is the address of bealerted in the
            notifications, if the configuration has no external_url.
            --log-notifications logs the notifications instead of sending them.
-           --storage-path <directory> keeps the silences, the alerts and what was
-           notified after a restart. It is "data" by default. If it is empty,
-           a restart loses them.
+           --storage-path <directory> keeps the silences, the alerts, what was
+           notified and the history of the alerts after a restart. It is "data"
+           by default. If it is empty, a restart loses them. Without
+           --alertmanager-config, it only has the history, and is empty by
+           default.
+           --history-retention <duration> is how long the history keeps an alert
+           that is over, 90d by default. 0 disables the history.
            --cluster-peer <address>, repeated for each other instance, shares the
            silences and the notifications with bealerted that receive the same
            alerts. The address is the one of their API.
@@ -117,12 +123,15 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		webFile := flags.String("web-config-file", "", "")
 		templates := repeated(flags, "templates")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
+		var retention model.Duration
 		var instances clusterOptions
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
 			external = flags.String("external-url", "", "")
 			logNotifications = flags.Bool("log-notifications", false, "")
 			storage = flags.String("storage-path", "data", "")
+			_ = retention.Set("90d")
+			flags.Var(&retention, "history-retention", "")
 			instances.define(flags)
 		}
 		if err := flags.Parse(args[1:]); err != nil {
@@ -133,9 +142,12 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
 			storageSet := false
 			flags.Visit(func(f *flag.Flag) { storageSet = storageSet || f.Name == "storage-path" })
-			if *alertmanagerFile == "" && (*external != "" || *logNotifications || storageSet) {
-				_, _ = fmt.Fprintln(stderr, "--external-url, --log-notifications and --storage-path need --alertmanager-config")
+			if *alertmanagerFile == "" && (*external != "" || *logNotifications) {
+				_, _ = fmt.Fprintln(stderr, "--external-url and --log-notifications need --alertmanager-config")
 				return 2
+			}
+			if *alertmanagerFile == "" && !storageSet {
+				*storage = "" // Only the history would use it.
 			}
 			externalURL, err := externalAddress(*external, *address)
 			if err == nil && len(*templates) > 0 && *configFile == "" {
@@ -153,7 +165,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			}
 			options := service.Options{
 				Config: *configFile, Rules: patterns, Templates: *templates, Alertmanager: *alertmanagerFile,
-				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, Version: version,
+				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, HistoryRetention: time.Duration(retention), Version: version,
 			}
 			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
 			return run(ctx, options, *address, instances, webOptions{*webFile, *external == ""}, stderr)

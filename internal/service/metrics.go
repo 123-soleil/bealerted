@@ -125,6 +125,18 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	send(reloadSuccess, gauge, success)
 	send(reloadTime, gauge, float64(at.Unix()))
 
+	for _, file := range c.service.persistence.status() {
+		saved, at := 1.0, 0.0
+		if file.failed {
+			saved = 0
+		}
+		if !file.savedAt.IsZero() {
+			at = float64(file.savedAt.Unix())
+		}
+		send(storageSuccess, gauge, saved, file.name)
+		send(storageTime, gauge, at, file.name)
+	}
+
 	status := c.service.status()
 	found := func(kind, name string, d discovery.Status) {
 		send(discoveryServers, gauge, float64(d.Targets), kind, name)
@@ -189,17 +201,6 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 		send(receivedInvalid, counter, float64(received.invalid.Load()))
 		for state, count := range c.service.silences.Count(time.Now()) {
 			send(silences, gauge, float64(count), string(state))
-		}
-		for _, file := range c.service.persistence.status() {
-			saved, at := 1.0, 0.0
-			if file.failed {
-				saved = 0
-			}
-			if !file.savedAt.IsZero() {
-				at = float64(file.savedAt.Unix())
-			}
-			send(storageSuccess, gauge, saved, file.name)
-			send(storageTime, gauge, at, file.name)
 		}
 		if c.service.cluster != nil {
 			status := c.service.cluster.Status()
