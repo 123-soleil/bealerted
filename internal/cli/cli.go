@@ -12,6 +12,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
@@ -21,10 +22,11 @@ import (
 const usage = `Usage: bealerted <command>
 
 Commands:
-  check [--config <file>] [<rule file>...]
+  check [--config <file>] [--alertmanager-config <file>] [<rule file>...]
            Check the configuration and rule files. Patterns such as
            'rules/*.yml' are accepted. With a configuration, expressions are
-           checked in the language of their data source.
+           checked in the language of their data source. The file of an
+           Alertmanager can be checked too, but run does not use it yet.
   run --config <file> [--listen <address>] <rule file>...
            Evaluate the rules, log the changes of the alerts and send
            them to the Alertmanagers of the configuration. The API and the
@@ -46,9 +48,11 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
-		address := new(string)
+		address, alertmanagerFile := new(string), new(string)
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
+		} else {
+			alertmanagerFile = flags.String("alertmanager-config", "", "")
 		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
@@ -58,12 +62,27 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		if args[0] == "run" && *configFile != "" && len(patterns) > 0 {
 			return run(ctx, *configFile, *address, patterns, version, stderr)
 		}
-		if args[0] == "check" && (*configFile != "" || len(patterns) > 0) {
-			return check(*configFile, patterns, stdout, stderr)
+		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || len(patterns) > 0) {
+			return max(checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
 	return 2
+}
+
+func checkAlertmanager(file string, stdout, stderr io.Writer) int {
+	if file == "" {
+		return 0
+	}
+	c, err := alertmanager.Load(file)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if _, err := fmt.Fprintf(stdout, "%s: valid, routes: %d, receivers: %d, inhibition rules: %d\n", file, c.Route.Count(), len(c.Receivers), len(c.InhibitRules)); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func check(configFile string, patterns []string, stdout, stderr io.Writer) int {

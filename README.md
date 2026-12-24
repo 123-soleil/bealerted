@@ -27,6 +27,7 @@ additional features.
 | Send alerts to an existing Alertmanager | Available |
 | Recording rules, and alert state kept across restarts | Available |
 | Configuration reload, metrics and API | Available |
+| Check an Alertmanager configuration file | Available |
 | Routing, grouping, silences, inhibition and notifications | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
@@ -86,6 +87,13 @@ Check both files, then evaluate the rules:
 ./bin/bealerted run --config bealerted.yml rules.yml
 ```
 
+If you use Alertmanager, you can already check that bealerted will be able to replace
+it with the same configuration file:
+
+```sh
+./bin/bealerted check --alertmanager-config alertmanager.yml
+```
+
 `check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
@@ -123,6 +131,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   of an alert, sending, failures, time of the queries
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
+- [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):
+  what is supported in an existing file
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

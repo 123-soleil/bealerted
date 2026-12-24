@@ -1,0 +1,412 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/cli"
+)
+
+// inReceiver returns a configuration whose receiver has the given channels. The
+// global settings may be empty.
+func inReceiver(global, channels string) string {
+	return "global: {" + global + "}\nroute: {receiver: a}\nreceivers:\n  - name: a\n    " + channels + "\n"
+}
+
+func parseAlertmanager(t *testing.T, content string) *alertmanager.Config {
+	t.Helper()
+	c, err := alertmanager.Parse("/etc/am/am.yml", []byte(content))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	return c
+}
+
+func TestAlertmanagerRoutes(t *testing.T) {
+	c := parseAlertmanager(t, `
+global: {resolve_timeout: 3m}
+time_intervals: [{name: work, time_intervals: [{times: [{start_time: '09:00', end_time: '17:00'}], weekdays: ['monday:friday'], location: Europe/Paris}]}]
+mute_time_intervals: [{name: off}]
+route:
+  receiver: all
+  group_by: [alertname]
+  group_wait: 10s
+  labels: {team: '{{ .GroupLabels.team }}'}
+  routes:
+    - matchers: ['a="b"', 'c!=d, e=~"f|g"', '"with space"=x']
+      receiver: other
+      group_by: ['...']
+      continue: true
+      mute_time_intervals: [work, off]
+      labels: {x: y}
+      routes: [{active_time_intervals: [work]}]
+    - {match: {service: db}, match_re: {env: prod|staging}, group_by: [], group_interval: 1m, repeat_interval: 1d}
+receivers: [{name: all, labels: {owner: me}}, {name: other}]
+inhibit_rules:
+  - {name: n, source_matchers: [severity=critical], target_matchers: ['severity=~"warning|info"'], equal: [alertname]}
+  - {source_match: {a: b}, target_match_re: {c: d.*}}
+`)
+	if c.ResolveTimeout != 3*time.Minute || c.Route.Count() != 4 || len(c.Receivers) != 2 || c.Receivers[0].Labels["owner"] != "me" {
+		t.Errorf("configuration = %+v", c)
+	}
+	root, first, second := c.Route, c.Route.Routes[0], c.Route.Routes[1]
+	if root.GroupWait != 10*time.Second || root.GroupInterval != 5*time.Minute || root.RepeatInterval != 4*time.Hour || !reflect.DeepEqual(root.GroupBy, []string{"alertname"}) {
+		t.Errorf("first route = %+v", root)
+	}
+	if first.Receiver != "other" || !first.GroupByAll || !first.Continue || first.GroupWait != 10*time.Second ||
+		!reflect.DeepEqual(first.MuteTimeIntervals, []string{"work", "off"}) ||
+		!reflect.DeepEqual(first.Labels, map[string]string{"team": "{{ .GroupLabels.team }}", "x": "y"}) || len(root.Labels) != 1 {
+		t.Errorf("route = %+v", first)
+	}
+	child := first.Routes[0]
+	if child.Receiver != "other" || !child.GroupByAll || child.Continue || len(child.Matchers) > 0 || len(child.MuteTimeIntervals) > 0 || child.Labels["x"] != "y" {
+		t.Errorf("child = %+v", child)
+	}
+	if second.Receiver != "all" || second.GroupByAll || len(second.GroupBy) != 0 || second.GroupInterval != time.Minute || second.RepeatInterval != 24*time.Hour {
+		t.Errorf("second route = %+v", second)
+	}
+	for _, tt := range []struct {
+		labels        model.LabelSet
+		first, second bool
+	}{
+		{model.LabelSet{"a": "b", "e": "f", "with space": "x"}, true, false},
+		{model.LabelSet{"a": "b", "c": "d", "e": "f", "with space": "x"}, false, false},
+		{model.LabelSet{"a": "b", "e": "ff", "with space": "x"}, false, false},
+		{model.LabelSet{"service": "db", "env": "staging"}, false, true},
+		{model.LabelSet{"service": "db", "env": "staging2"}, false, false},
+	} {
+		if got := first.Matchers.Matches(tt.labels); got != tt.first {
+			t.Errorf("first route matches %v: %t", tt.labels, got)
+		}
+		if got := second.Matchers.Matches(tt.labels); got != tt.second {
+			t.Errorf("second route matches %v: %t", tt.labels, got)
+		}
+	}
+	rule := c.InhibitRules[0]
+	if rule.Name != "n" || rule.Source.String() != `{severity="critical"}` || rule.Target.String() != `{severity=~"warning|info"}` || !reflect.DeepEqual(rule.Equal, []string{"alertname"}) {
+		t.Errorf("rule = %+v", rule)
+	}
+	if rule := c.InhibitRules[1]; rule.Source.String() != `{a="b"}` || rule.Target.String() != `{c=~"d.*"}` {
+		t.Errorf("rule = %+v", rule)
+	}
+	work := c.TimeIntervals["work"][0]
+	// It is 16:30, then 17:30 in Paris.
+	if !work.ContainsTime(time.Date(2026, 7, 1, 14, 30, 0, 0, time.UTC)) || work.ContainsTime(time.Date(2026, 7, 1, 15, 30, 0, 0, time.UTC)) {
+		t.Errorf("interval = %+v", work)
+	}
+	if off, ok := c.TimeIntervals["off"]; !ok || len(off) != 0 {
+		t.Errorf("intervals = %v", c.TimeIntervals)
+	}
+}
+
+// Alertmanager has two formats of matchers, and keeps the meaning of the old one.
+func TestAlertmanagerMatchers(t *testing.T) {
+	for text, want := range map[string]string{
+		`a="b"`:           `{a="b"}`,
+		`{a=b,c!~"d.*",}`: `{a="b",c!~"d.*"}`,
+		`a=x y`:           `{a="x y"}`,
+		`a="\x62"`:        `{a="\\x62"}`,
+		`é="b"`:           `{é="b"}`,
+		`a=`:              `{a=""}`,
+	} {
+		c := parseAlertmanager(t, "route: {receiver: a, group_by: ['...'], routes: [{group_by: [], matchers: ['"+text+"']}]}\nreceivers: [{name: a}]\n")
+		if got := c.Route.Routes[0].Matchers.String(); got != want {
+			t.Errorf("%s: %s, want %s", text, got, want)
+		}
+		if c.Route.Routes[0].GroupByAll {
+			t.Error("an empty group_by keeps the value of the parent")
+		}
+	}
+}
+
+func TestAlertmanagerChannels(t *testing.T) {
+	c := parseAlertmanager(t, `
+global:
+  http_config: {proxy_url: 'http://proxy:3128', basic_auth: {username: u, password_file: pw}}
+  smtp_smarthost: mail:587
+  smtp_from: from@example.org
+  smtp_auth_username: user
+  smtp_auth_password: pass
+  smtp_require_tls: false
+  slack_api_url: https://hooks.example.org/x
+  telegram_bot_token: bot
+  rocketchat_token: token
+  rocketchat_token_id_file: /run/id
+  pagerduty_url: https://not.used
+route: {receiver: a}
+receivers:
+  - name: a
+    discord_configs: [{webhook_url: 'https://d/x', title: null, http_config: {follow_redirects: false}}, {webhook_url_file: f, send_resolved: false}]
+    email_configs:
+      - {to: a@example.org, headers: {subject: s}, threading: {enabled: true, thread_by_date: daily}}
+      - {to: b@example.org, from: me@example.org, smarthost: 'other:25', auth_password_file: file, require_tls: true, hello: h, html: ''}
+    msteams_configs: [{webhook_url: 'https://t/x', summary: s}]
+    msteamsv2_configs: [{webhook_url: 'https://t/y', http_config: {enable_http2: false}}]
+    rocketchat_configs: [{channel: '#a', fields: [{title: t, short: true}], actions: [{type: button, imageurl: i}]}]
+    slack_configs:
+      - {channel: '#a', fields: [{title: t, value: v}], actions: [{type: button, text: t, url: u, name: n}, {type: button, text: t, name: n, confirm: {text: sure}}]}
+      - {app_token_file: app, update_message: true}
+    telegram_configs: [{chat_id: -100123, timeout: 5s}, {chat_id_file: f, bot_token: other}]
+    webhook_configs: [{url: 'https://w/{{ .Receiver }}', max_alerts: 3, payload: {a: ['{{ .Status }}', 1]}}]
+`)
+	r := c.Receivers[0]
+
+	d := r.Discord[0]
+	if d.WebhookURL.String() != "https://d/x" || d.Title != "" || !strings.Contains(d.Message, "discord.default.message") || !d.SendResolved ||
+		d.HTTP.FollowRedirects || d.HTTP.BasicAuth != nil || d.HTTP.ProxyURL.URL != nil {
+		t.Errorf("Discord = %+v", d)
+	}
+	if d := r.Discord[1]; d.WebhookURLFile != "f" || d.SendResolved || d.HTTP.BasicAuth.PasswordFile != "/etc/am/pw" || !d.HTTP.FollowRedirects {
+		t.Errorf("Discord = %+v", d)
+	}
+	e := r.Email[0]
+	if e.From != "from@example.org" || e.Smarthost != "mail:587" || e.AuthUsername != "user" || e.AuthPassword != "pass" || *e.RequireTLS || e.Hello != "localhost" ||
+		e.SendResolved || !reflect.DeepEqual(e.Headers, map[string]string{"Subject": "s"}) || e.ThreadByDate != "daily" || !strings.Contains(e.HTML, "email.default.html") {
+		t.Errorf("email = %+v", e)
+	}
+	e = r.Email[1]
+	if e.From != "me@example.org" || e.Smarthost != "other:25" || e.AuthPassword != "" || e.AuthPasswordFile != "file" || !*e.RequireTLS || e.Hello != "h" || e.HTML != "" {
+		t.Errorf("email = %+v", e)
+	}
+	if m := r.MSTeams[0]; m.Summary != "s" || !strings.Contains(m.Text, `"msteams.default.text"`) || m.HTTP.BasicAuth == nil {
+		t.Errorf("Teams = %+v", m)
+	}
+	if m := r.MSTeamsV2[0]; !strings.Contains(m.Text, `"msteamsv2.default.text"`) || m.HTTP.ProxyURL.String() != "http://proxy:3128" || m.HTTP.BasicAuth != nil {
+		t.Errorf("Teams = %+v", m)
+	}
+	if m := r.RocketChat[0]; m.APIURL.String() != "https://open.rocket.chat/" || m.Token != "token" || m.TokenIDFile != "/run/id" || !*m.Fields[0].Short || m.Actions[0].ImageURL != "i" {
+		t.Errorf("Rocket.Chat = %+v", m)
+	}
+	s := r.Slack[0]
+	if s.APIURL.String() != "https://hooks.example.org/x" || s.SendResolved || s.Fields[0].Value != "v" || s.Actions[0].Name != "" || s.Actions[1].Confirm.Text != "sure" {
+		t.Errorf("Slack = %+v", s)
+	}
+	s = r.Slack[1]
+	if s.APIURL.String() != "https://slack.com/api/chat.postMessage" || s.HTTP.Authorization.CredentialsFile != "/etc/am/app" {
+		t.Errorf("Slack = %+v", s)
+	}
+	if r.Slack[0].HTTP.Authorization != nil || r.Webhook[0].HTTP.Authorization != nil {
+		t.Error("the token of an app is given to another channel")
+	}
+	if m := r.Telegram[0]; m.BotToken != "bot" || m.ChatID != -100123 || m.Timeout != 5*time.Second || m.ParseMode != "HTML" || m.APIURL.String() != "https://api.telegram.org" {
+		t.Errorf("Telegram = %+v", m)
+	}
+	if m := r.Telegram[1]; m.BotToken != "other" || m.ChatIDFile != "f" {
+		t.Errorf("Telegram = %+v", m)
+	}
+	w := r.Webhook[0]
+	if w.URL != "https://w/{{ .Receiver }}" || w.MaxAlerts != 3 || !reflect.DeepEqual(w.Payload, map[string]any{"a": []any{"{{ .Status }}", 1}}) {
+		t.Errorf("webhook = %+v", w)
+	}
+}
+
+func TestAlertmanagerSlackToken(t *testing.T) {
+	c := parseAlertmanager(t, inReceiver("slack_app_token: x", "slack_configs: [{channel: a}, {api_url: 'https://hook'}, {http_config: {authorization: {credentials: y}}, api_url: 'https://slack.com/api/chat.postMessage'}]"))
+	s := c.Receivers[0].Slack
+	if string(s[0].HTTP.Authorization.Credentials) != "x" || s[1].HTTP.Authorization != nil || s[1].APIURL.String() != "https://hook" || string(s[2].HTTP.Authorization.Credentials) != "y" {
+		t.Errorf("Slack = %+v", s)
+	}
+}
+
+func TestAlertmanagerErrors(t *testing.T) {
+	route := func(fields string) string {
+		return "receivers: [{name: a}]\ntime_intervals: [{name: x}]\nroute:\n  receiver: a\n  " + fields + "\n"
+	}
+	receiver := func(channels string) string { return inReceiver("", channels) }
+	hook := func(fields string) string { return receiver("webhook_configs: [{url: 'https://a', " + fields + "}]") }
+	interval := func(fields string) string {
+		return "receivers: [{name: a}]\nroute: {receiver: a}\ntime_intervals: [{name: x, time_intervals: [{" + fields + "}]}]\n"
+	}
+	inhibit := func(rule string) string {
+		return "receivers: [{name: a}]\nroute: {receiver: a}\ninhibit_rules: [{" + rule + "}]\n"
+	}
+	for _, tt := range []struct{ name, content, want string }{
+		{"empty", "", "am.yml: route is required"},
+		{"no route", "receivers: [{name: a}]", "route is required"},
+		{"list", "[]", "configuration must be a mapping"},
+		{"two documents", route("") + "---\nroute: {}", "single YAML document"},
+		{"unknown field", route("foo: 1"), `am.yml:5:3: route: unknown field "foo"`},
+		{"tracing", route("") + "tracing: {endpoint: x}", "tracing is not supported"},
+		{"event recorder", route("") + "event_recorder: {x: y}", "event_recorder is not supported"},
+
+		{"no receiver", "route: {}", "receiver is required in the first route"},
+		{"unknown receiver", route("routes: [{receiver: b}]"), `am.yml:5:23: route.routes[0]: unknown receiver "b"`},
+		{"unknown receiver, deep", route("routes: [{}, {routes: [{receiver: b}]}]"), `route.routes[1].routes[0]: unknown receiver "b"`},
+		{"first route, matchers", route("matchers: [a=b]"), "matchers is not allowed in the first route"},
+		{"first route, match", route("match: {a: b}"), "match is not allowed in the first route"},
+		{"first route, continue", route("continue: true"), "continue is not allowed in the first route"},
+		{"first route, muted", route("mute_time_intervals: [x]"), "mute_time_intervals is not allowed in the first route"},
+		{"unknown interval", route("routes: [{active_time_intervals: [y]}]"), `unknown time interval "y"`},
+		{"matcher", route("routes: [{matchers: [a]}]"), "am.yml:5:24: route.routes[0]: invalid matchers: bad matcher format: a"},
+		{"matcher expression", route("routes: [{matchers: ['a=~\"[\"']}]"), "invalid matchers: error parsing regexp"},
+		{"matchers not a list", route("routes: [{matchers: a=b}]"), "matchers must be a list"},
+		{"match_re", route("routes: [{match_re: {a: '['}}]"), "invalid match_re: error parsing regexp"},
+		{"match_re without value", route("routes: [{match_re: {a: }}]"), `match_re: the expression of "a" is missing`},
+		{"group_by twice", route("group_by: [a, a]"), `label "a" is twice in group_by`},
+		{"group_by all", route("group_by: [a, '...']"), "group_by cannot have both"},
+		{"group_by empty", route("group_by: ['']"), `invalid label name ""`},
+		{"group_wait", route("group_wait: -1s"), "group_wait must not be negative"},
+		{"group_interval", route("group_interval: 0s"), "group_interval must be positive"},
+		{"repeat_interval", route("repeat_interval: 0s"), "repeat_interval must be positive"},
+		{"duration", route("repeat_interval: x"), `invalid "repeat_interval": invalid duration "x"`},
+		{"route label", route("labels: {a: '{{ .B'}"), "invalid template in label a"},
+
+		{"weekday", interval("weekdays: [mon]"), `time interval "x": invalid "weekdays": mon is not a valid weekday`},
+		{"time", interval("times: [{start_time: '9:00', end_time: '10:00'}]"), `invalid "times"`},
+		{"time field", interval("times: [{start_time: '09:00', end_time: '10:00', x: 1}]"), `unknown field "x" in times`},
+		{"location", interval("location: Nowhere"), `invalid "location"`},
+		{"interval twice", interval("") + "mute_time_intervals: [{name: x}]", `time interval "x": the name is used twice`},
+		{"interval without name", route("") + "mute_time_intervals: [{}]", "mute_time_intervals[0]: name is required"},
+		{"inhibit field", inhibit("name: n, x: y"), `inhibition rule "n": unknown field "x"`},
+		{"inhibit matcher", inhibit("target_matchers: [a]"), "inhibit_rules[0]: invalid target_matchers"},
+		{"inhibit equal", inhibit("equal: ['']"), "invalid label name"},
+
+		{"receiver without name", route("") + "receivers2: 1", `unknown field "receivers2"`},
+		{"receiver twice", "route: {receiver: a}\nreceivers: [{name: a}, {name: a}]", `receiver "a": the name is used twice`},
+		{"receiver name", "route: {receiver: a}\nreceivers: [{name: a}, {}]", "receivers[1]: name is required"},
+		{"receiver label", receiver("labels: {name: b}"), `the label "name" must be the name of the receiver`},
+		{"unsupported channel", receiver("pagerduty_configs: [{routing_key: x}]"), `am.yml:5:24: receiver "a": pagerduty_configs is not supported yet`},
+		{"unknown channel", receiver("foo_configs: []"), `unknown field "foo_configs"`},
+		{"null channel", receiver("webhook_configs: [null]"), "webhook_configs must be a list of mappings"},
+
+		{"global field", inReceiver("foo: 1", ""), `global: unknown field "foo"`},
+		{"global secrets", inReceiver("telegram_bot_token: a, telegram_bot_token_file: b", ""), "telegram_bot_token_file cannot be used with telegram_bot_token"},
+		{"global Slack", inReceiver("slack_app_token: a, slack_api_url: 'https://a'", ""), "slack_app_token cannot be used with slack_api_url"},
+		{"global smarthost", inReceiver("smtp_smarthost: a", ""), "invalid smtp_smarthost, want host:port"},
+		{"resolve_timeout", inReceiver("resolve_timeout: -1m", ""), "resolve_timeout must not be negative"},
+
+		{"webhook without url", receiver("webhook_configs: [{}]"), `am.yml:5:23: receiver "a": webhook_configs[0]: url or url_file is required`},
+		{"webhook both", hook("url_file: b"), "url_file cannot be used with url"},
+		{"webhook timeout", hook("timeout: -1s"), "timeout must not be negative"},
+		{"webhook max_alerts", hook("max_alerts: -1"), `invalid value for "max_alerts"`},
+		{"webhook payload", hook("payload: {a: [b, '{{ foo }}']}"), `invalid template in payload: template: :1: function "foo" not defined`},
+		{"http field", hook("http_config: {basic_auth: {foo: 1}}"), `am.yml:5:69: receiver "a": webhook_configs[0]: unknown field "foo" in basic_auth`},
+		{"http header field", hook("http_config: {http_headers: {X-A: {value: 1}}}"), `unknown field "value" in X-A`},
+		{"http auth", hook("http_config: {basic_auth: {username: a}, bearer_token: b}"), "at most one of basic_auth"},
+		{"http secret manager", hook("http_config: {basic_auth: {username: a, password_ref: b}}"), "password_ref requires a secret manager"},
+		{"http scalar", hook("http_config: 1"), "http_config must be a mapping"},
+		{"discord", receiver("discord_configs: [{}]"), "webhook_url or webhook_url_file is required"},
+		{"discord title", receiver("discord_configs: [{webhook_url: 'https://a', title: '{{ template \"x\" . }}'}]"), `title uses the template "x", which is not defined`},
+		{"missing template in a branch", receiver("discord_configs: [{webhook_url: 'https://a', title: '{{ if .A }}{{ else }}{{ range .B }}{{ with .C }}{{ template \"x\" }}{{ end }}{{ end }}{{ end }}'}]"), `the template "x"`},
+		{"teams summary", receiver("msteamsv2_configs: [{webhook_url: 'https://a', summary: b}]"), `unknown field "summary"`},
+		{"email to", receiver("email_configs: [{from: a, smarthost: 'b:25'}]"), "to is required"},
+		{"email from", receiver("email_configs: [{to: a, smarthost: 'b:25'}]"), "from is required"},
+		{"email smarthost", receiver("email_configs: [{to: a, from: b}]"), "smarthost is required"},
+		{"email headers", receiver("email_configs: [{to: a, from: b, smarthost: 'c:1', headers: {a: b, A: c}}]"), `header "A" is defined twice`},
+		{"email header", receiver("email_configs: [{to: a, from: b, smarthost: 'c:1', headers: {a: '{{ x }}'}}]"), "invalid template in header a"},
+		{"email tls", receiver("email_configs: [{to: a, from: b, smarthost: 'c:1', tls_config: {foo: 1}}]"), `unknown field "foo" in tls_config`},
+		{"email threading", receiver("email_configs: [{to: a, from: b, smarthost: 'c:1', threading: {enabled: true}}]"), "thread_by_date must be none or daily"},
+		{"email threading header", receiver("email_configs: [{to: a, from: b, smarthost: 'c:1', headers: {references: x}, threading: {enabled: true, thread_by_date: none}}]"), "the header References cannot be used with threading"},
+		{"rocketchat", receiver("rocketchat_configs: [{token: a}]"), "token_id is required"},
+		{"rocketchat token", receiver("rocketchat_configs: [{token_id: a}]"), "token is required"},
+		{"slack address", receiver("slack_configs: [{channel: a}]"), "api_url or app_token is required"},
+		{"slack both", receiver("slack_configs: [{api_url: 'https://a', app_token: b}]"), "app_token cannot be used with api_url"},
+		{"slack authorization", receiver("slack_configs: [{app_token: b, http_config: {authorization: {credentials: c}}}]"), "app_token cannot be used with authorization"},
+		{"slack update", receiver("slack_configs: [{api_url: 'https://a', update_message: true}]"), "update_message requires the token of an app"},
+		{"slack field", receiver("slack_configs: [{api_url: 'https://a', fields: [{title: b}]}]"), "title and value are required in fields"},
+		{"slack action", receiver("slack_configs: [{api_url: 'https://a', actions: [{type: a, text: b}]}]"), "url or name is required in actions"},
+		{"slack action text", receiver("slack_configs: [{api_url: 'https://a', actions: [{url: b}]}]"), "type and text are required in actions"},
+		{"slack confirm", receiver("slack_configs: [{api_url: 'https://a', actions: [{type: a, text: b, name: c, confirm: {}}]}]"), "text is required in confirm"},
+		{"telegram token", receiver("telegram_configs: [{chat_id: 1}]"), "bot_token is required"},
+		{"telegram chat", receiver("telegram_configs: [{bot_token: a}]"), "chat_id or chat_id_file is required"},
+		{"telegram chats", receiver("telegram_configs: [{bot_token: a, chat_id: 1, chat_id_file: b}]"), "chat_id_file cannot be used with chat_id"},
+		{"telegram mode", receiver("telegram_configs: [{bot_token: a, chat_id: 1, parse_mode: b}]"), "parse_mode must be"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := alertmanager.Parse("am.yml", []byte(tt.content))
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("error = %v\nwant %s", err, tt.want)
+			}
+			if c != nil {
+				t.Error("an invalid configuration is returned")
+			}
+		})
+	}
+}
+
+func TestAlertmanagerErrorsHideSecrets(t *testing.T) {
+	for _, content := range []string{
+		inReceiver("http_config: {proxy_url: 'http://u:SECRET@[x'}", ""),
+		inReceiver("slack_api_url: 'ftp://SECRET'", ""),
+		inReceiver("slack_api_url: 'http://SECRET:x y'", ""),
+		inReceiver("smtp_auth_password: [SECRET]", ""),
+		inReceiver("http_config: {basic_auth: {username: a, password: [SECRET]}}", ""),
+		inReceiver("", "webhook_configs: [{url: 'SECRET'}]"),
+		inReceiver("", "webhook_configs: [{url: 'https://a/SECRET{{ SECRET'}]"),
+		inReceiver("", "discord_configs: [{webhook_url: 'SECRET'}]"),
+		inReceiver("", "telegram_configs: [{chat_id: SECRET}]"),
+	} {
+		if _, err := alertmanager.Parse("am.yml", []byte(content)); err == nil || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%s: error = %v", content, err)
+		}
+	}
+}
+
+func TestAlertmanagerTemplateFiles(t *testing.T) {
+	dir := t.TempDir()
+	title := `{{ template "my.title" . }}`
+	content := "templates: ['tpl/*.tmpl']\n" + inReceiver("", "discord_configs: [{webhook_url: 'https://a', title: '"+title+"'}]")
+	file := writeRules(t, dir, "am.yml", content)
+	load := func() (*alertmanager.Config, error) { return alertmanager.Load(file) }
+
+	// Like Alertmanager, a pattern without any file is not an error by itself.
+	if _, err := load(); err == nil || !strings.Contains(err.Error(), `"my.title", which is not defined`) {
+		t.Errorf("no file: error = %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "tpl"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeRules(t, filepath.Join(dir, "tpl"), "a.tmpl", `{{ define "my.title" }}{{ .Status | toUpper }}{{ template "__subject" . }}{{ end }}`)
+	c, err := load()
+	if err != nil || c.Receivers[0].Discord[0].Title != title || !reflect.DeepEqual(c.Templates, []string{filepath.Join(dir, "tpl/*.tmpl")}) {
+		t.Errorf("configuration = %+v, %v", c, err)
+	}
+	writeRules(t, filepath.Join(dir, "tpl"), "b.tmpl", `{{ define "b" }}{{ template "gone" }}{{ end }}`)
+	if _, err := load(); err == nil || !strings.Contains(err.Error(), `am.yml:1:12: template "b" uses the template "gone"`) {
+		t.Errorf("missing template: error = %v", err)
+	}
+	writeRules(t, filepath.Join(dir, "tpl"), "b.tmpl", `{{ define "b" }}`)
+	if _, err := load(); err == nil || !strings.Contains(err.Error(), "am.yml:1:13: invalid template file: template: b.tmpl:1") {
+		t.Errorf("invalid file: error = %v", err)
+	}
+	if _, err := alertmanager.Parse("am.yml", []byte("templates: ['[']\n"+inReceiver("", ""))); err == nil || !strings.Contains(err.Error(), "invalid pattern") {
+		t.Errorf("invalid pattern: error = %v", err)
+	}
+	if _, err := alertmanager.Load(filepath.Join(dir, "none.yml")); err == nil {
+		t.Error("no error for a missing file")
+	}
+}
+
+func TestAlertmanagerCLI(t *testing.T) {
+	dir := t.TempDir()
+	good := writeRules(t, dir, "good.yml", inReceiver("", "webhook_configs: [{url: 'https://a'}]"))
+	bad := writeRules(t, dir, "bad.yml", inReceiver("", "webhook_configs: [{}]"))
+	rule := writeRules(t, dir, "rules.yml", inRule("alert: A", "expr: up == 0"))
+	for _, tt := range []struct {
+		args           []string
+		code           int
+		stdout, stderr string
+	}{
+		{[]string{"check", "--alertmanager-config", good}, 0, good + ": valid, routes: 1, receivers: 1, inhibition rules: 0\n", ""},
+		{[]string{"check", "--alertmanager-config", good, rule}, 0, "rules: 1\n", ""},
+		{[]string{"check", "--alertmanager-config", bad, rule}, 1, "rules: 1\n", "url or url_file is required"},
+		{[]string{"run", "--config", good, "--alertmanager-config", good, rule}, 2, "", "not defined"},
+	} {
+		var stdout, stderr bytes.Buffer
+		if code := cli.Run(context.Background(), tt.args, "", &stdout, &stderr); code != tt.code || !strings.Contains(stdout.String(), tt.stdout) || !strings.Contains(stderr.String(), tt.stderr) {
+			t.Errorf("%v: exit code = %d\n%s\n%s", tt.args, code, stdout.String(), stderr.String())
+		}
+	}
+	if code := cli.Run(context.Background(), []string{"check", "--alertmanager-config", good}, "", failingWriter{}, &bytes.Buffer{}); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+}
