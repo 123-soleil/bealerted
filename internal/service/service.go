@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
+	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/evaluation"
@@ -30,7 +32,12 @@ type Options struct {
 	Rules  []string
 	// Alertmanager is the file of an Alertmanager to replace. It may be empty.
 	Alertmanager string
-	Version      string
+	// ExternalURL is the address of bealerted in the notifications, if the configuration
+	// does not have one.
+	ExternalURL *url.URL
+	// LogNotifications logs the notifications instead of sending them.
+	LogNotifications bool
+	Version          string
 }
 
 // Service is a running bealerted.
@@ -52,6 +59,8 @@ type Service struct {
 	mu sync.Mutex
 	// routing is the configuration of the Alertmanager to replace, or nil.
 	routing *alertmanager.Config
+	// channels sends the notifications. It is nil without routing.
+	channels *channels.Set
 	// reloadFailed tells whether the last reload failed, reloadedAt when the
 	// current configuration was loaded.
 	reloadFailed bool
@@ -67,7 +76,10 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 	now := time.Now()
 	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing}
 	if files.routing != nil {
-		s.dispatcher = dispatch.New(files.routing, s.notify, log)
+		if s.channels, err = s.newChannels(files); err != nil {
+			return nil, err
+		}
+		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), log)
 		s.store = alertstore.New(s.dispatcher.Add)
 	}
 	if files.config != nil {
@@ -86,6 +98,35 @@ type loaded struct {
 	config  *config.Config
 	rules   []rules.File
 	routing *alertmanager.Config
+}
+
+// newChannels prepares the channels of a configuration.
+func (s *Service) newChannels(files loaded) (*channels.Set, error) {
+	external := &url.URL{}
+	if s.options.ExternalURL != nil {
+		external = s.options.ExternalURL
+	}
+	if files.config != nil && files.config.External.URL != "" {
+		parsed, err := url.Parse(files.config.External.URL)
+		if err != nil {
+			return nil, err
+		}
+		external = parsed
+	}
+	if n := len(files.routing.InhibitRules); n > 0 {
+		s.log.Warn("inhibition rules are not applied yet: the alerts that they mute are notified", "rules", n)
+	}
+	s.mu.Lock()
+	previous := s.channels
+	s.mu.Unlock()
+	return channels.New(files.routing, channels.Options{ExternalURL: external, Version: s.options.Version, Log: s.log}, previous)
+}
+
+func (s *Service) sender(set *channels.Set) dispatch.Sender {
+	if s.options.LogNotifications {
+		return s.logNotification
+	}
+	return set.Send
 }
 
 // load reads all the files, and reports the problems of each one.
@@ -126,11 +167,15 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	files, err := load(s.options)
+	var set *channels.Set
+	if err == nil && files.routing != nil {
+		set, err = s.newChannels(files)
+	}
 	if err == nil && s.engine != nil {
 		err = s.engine.Update(ctx, files.config, files.rules)
 	}
 	if err == nil && s.dispatcher != nil {
-		s.dispatcher.Update(files.routing)
+		s.dispatcher.Update(files.routing, s.sender(set))
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -139,20 +184,20 @@ func (s *Service) Reload(ctx context.Context) error {
 		s.log.Error("reload failed, the previous configuration remains", "error", err)
 		return err
 	}
-	s.routing, s.reloadedAt = files.routing, time.Now()
+	s.routing, s.channels, s.reloadedAt = files.routing, set, time.Now()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
 }
 
-// notify logs a notification, as the channels are not supported yet.
-func (s *Service) notify(_ context.Context, n dispatch.Notification) error {
+// logNotification logs a notification instead of sending it.
+func (s *Service) logNotification(_ context.Context, n dispatch.Notification) error {
 	firing := 0
 	for _, a := range n.Alerts {
 		if a.EndsAt.IsZero() {
 			firing++
 		}
 	}
-	s.log.Info("notification due, not sent", "receiver", n.Receiver, "channel", n.Channel.String(), "group", n.GroupKey,
+	s.log.Info("notification not sent, only logged", "receiver", n.Receiver, "channel", n.Channel.String(), "group", n.GroupKey,
 		"reason", string(n.Reason), "firing", firing, "resolved", len(n.Alerts)-firing)
 	return nil
 }
@@ -199,7 +244,9 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 		s.log.Info("listening", "address", listener.Addr().String())
 	}
 	if s.options.Alertmanager != "" {
-		s.log.Warn("the notifications of the Alertmanager configuration are not sent yet: they are only logged")
+		if s.options.LogNotifications {
+			s.log.Warn("the notifications are only logged, not sent")
+		}
 		wg.Go(func() { s.store.Run(ctx) })
 	}
 	s.log.Info("started", "groups", len(s.status().Groups))

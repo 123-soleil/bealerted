@@ -1,0 +1,162 @@
+package channels
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	commoncfg "github.com/prometheus/common/config"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/httpclient"
+)
+
+// maxReply limits the memory used by an answer.
+const maxReply = 1 << 20
+
+var errAddress = errors.New("invalid address of the server") // The address may hold a secret.
+
+// poster sends JSON with the HTTP settings of a channel.
+type poster struct {
+	client  *http.Client
+	agent   string
+	timeout time.Duration
+}
+
+func withClient(config *commoncfg.HTTPClientConfig, agent string, timeout time.Duration, build func(p poster) sender) (sender, error) {
+	client, err := commoncfg.NewClientFromConfig(*config, "notification")
+	if err != nil {
+		return nil, err
+	}
+	return build(poster{client, agent, cmp.Or(timeout, attemptTimeout)}), nil
+}
+
+type reply struct {
+	status int
+	header http.Header
+	body   []byte
+}
+
+// request is a message ready to be sent.
+type request struct {
+	address string
+	headers map[string]string
+	body    any
+	// accept checks an answer with a successful status. It may be nil.
+	accept func(r reply) error
+	// refused explains an answer with another status, if it can. It may be nil.
+	refused func(r reply) error
+}
+
+// request returns a function that sends the request once.
+func (p poster) request(r request) (attempt, error) {
+	body, err := json.Marshal(r.body)
+	if err != nil {
+		return nil, fmt.Errorf("invalid content: %w", err)
+	}
+	if u, err := url.Parse(r.address); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
+		return nil, errAddress
+	}
+	return func(ctx context.Context) error { return p.send(ctx, r, body) }, nil
+}
+
+func (p poster) send(ctx context.Context, r request, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
+	defer cancel()
+	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, r.address, bytes.NewReader(body))
+	if err != nil {
+		return permanent(errAddress)
+	}
+	httpRequest.Header.Set("User-Agent", p.agent)
+	httpRequest.Header.Set("Content-Type", "application/json")
+	for name, value := range r.headers {
+		httpRequest.Header.Set(name, value)
+	}
+	response, err := p.client.Do(httpRequest)
+	if err != nil {
+		return p.explain(ctx, err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	content, err := io.ReadAll(io.LimitReader(response.Body, maxReply))
+	if err != nil {
+		return p.explain(ctx, err)
+	}
+	answer := reply{response.StatusCode, response.Header, content}
+	if response.StatusCode/100 == 2 {
+		if r.accept == nil {
+			return nil
+		}
+		return r.accept(answer)
+	}
+	if r.refused != nil {
+		if err := r.refused(answer); err != nil {
+			return err
+		}
+	}
+	err = (&httpclient.Response{Status: response.Status, Body: content}).Error()
+	return &failure{error: err, permanent: !delivery.Temporary(response.StatusCode), after: retryAfter(response.Header)}
+}
+
+// explain makes a network error clear, without the address, which may hold a secret.
+func (p poster) explain(ctx context.Context, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("no response within %s: %w", p.timeout, context.DeadlineExceeded)
+	}
+	for {
+		var urlError *url.Error
+		if !errors.As(err, &urlError) {
+			return err
+		}
+		err = urlError.Err
+	}
+}
+
+// retryAfter reads how long the server asks to wait.
+func retryAfter(header http.Header) time.Duration {
+	text := header.Get("Retry-After")
+	if seconds, err := strconv.ParseFloat(text, 64); err == nil {
+		const day = 86400
+		return time.Duration(min(max(seconds, 0), day) * float64(time.Second))
+	}
+	date, err := http.ParseTime(text)
+	if err != nil {
+		return 0
+	}
+	now := time.Now()
+	if server, err := http.ParseTime(header.Get("Date")); err == nil {
+		now = server // Both clocks may differ.
+	}
+	return max(0, date.Sub(now))
+}
+
+// address returns the address of a webhook, from the configuration or a file.
+func address(value *alertmanager.URL, file string) (string, error) {
+	if value != nil {
+		return value.String(), nil
+	}
+	return readFile(file)
+}
+
+// secret returns a value of the configuration or of a file.
+func secret(value commoncfg.Secret, file string) (string, error) {
+	if file == "" {
+		return string(value), nil
+	}
+	return readFile(file)
+}
+
+func readFile(name string) (string, error) {
+	data, err := os.ReadFile(name)
+	return strings.TrimSpace(string(data)), err
+}

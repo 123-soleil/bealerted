@@ -312,7 +312,7 @@ func TestDispatchUpdate(t *testing.T) {
 	const second, minute = time.Second, time.Minute
 	update := func(g *grouping, route string) {
 		g.t.Helper()
-		g.dispatcher.Update(parseRouting(g.t, routing(route)))
+		g.dispatcher.Update(parseRouting(g.t, routing(route)), g.record)
 	}
 	for name, run := range map[string]func(g *grouping){
 		"known": func(g *grouping) {
@@ -463,6 +463,6 @@ receivers: [{name: all}, {name: db}, {name: pager, webhook_configs: [{url: "http
 		t.Error("no metric of the groups")
 	}
 	waitFor(t, "notification", func() bool {
-		return strings.Contains(r.logs.String(), `msg="notification due, not sent" receiver=pager channel=webhook[0] group="{}/{severity=\"page\"}:{team=\"db\"}" reason="first notification" firing=1 resolved=0`)
+		return strings.Contains(r.logs.String(), `msg="notification not sent, only logged" receiver=pager channel=webhook[0] group="{}/{severity=\"page\"}:{team=\"db\"}" reason="first notification" firing=1 resolved=0`)
 	})
 }

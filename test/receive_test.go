@@ -151,7 +151,7 @@ func startReceiver(t *testing.T) *running {
 	t.Helper()
 	r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}}
 	r.write("am.yml", routingFile)
-	s, err := service.New(service.Options{Alertmanager: filepath.Join(r.dir, "am.yml"), Version: "v1.2.3"}, slog.New(slog.NewTextHandler(r.logs, nil)))
+	s, err := service.New(service.Options{Alertmanager: filepath.Join(r.dir, "am.yml"), LogNotifications: true, Version: "v1.2.3"}, slog.New(slog.NewTextHandler(r.logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +276,7 @@ func TestReceiveAlerts(t *testing.T) {
 	if got := r.received("?receiver=new"); got != "A>new B>new C>new E>new" {
 		t.Errorf("alerts = %s", got)
 	}
-	if !strings.Contains(r.logs.String(), "not sent yet") {
+	if !strings.Contains(r.logs.String(), "only logged, not sent") {
 		t.Errorf("no warning: %s", r.logs)
 	}
 }

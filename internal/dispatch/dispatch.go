@@ -35,6 +35,9 @@ type Notification struct {
 	// Alerts has no resolved alert if the channel does not want them. The firing ones
 	// have no end.
 	Alerts []*alert.Alert
+	// Memory is what the channel wants to find in the next notification about the group.
+	// It is empty in the first one, and kept if the notification succeeds.
+	Memory map[string]string
 }
 
 // Sender sends a notification. If it fails, the notification is due again at the next
@@ -43,8 +46,7 @@ type Sender func(ctx context.Context, n Notification) error
 
 // Dispatcher holds the groups of alerts.
 type Dispatcher struct {
-	send Sender
-	log  *slog.Logger
+	log *slog.Logger
 
 	// mu protects the next fields and the alerts of the groups.
 	mu      sync.Mutex
@@ -56,6 +58,7 @@ type Dispatcher struct {
 // generation has the groups of a configuration.
 type generation struct {
 	config    *alertmanager.Config
+	send      Sender
 	intervals *timeinterval.Intervener
 	// keys has the key of each route.
 	keys   map[*alertmanager.Route]string
@@ -84,15 +87,16 @@ type group struct {
 
 // New returns a dispatcher without alerts. Close must be called to stop it.
 func New(c *alertmanager.Config, send Sender, log *slog.Logger) *Dispatcher {
-	d := &Dispatcher{send: send, log: log, sent: sentLog{}}
-	d.current = newGeneration(c)
+	d := &Dispatcher{log: log, sent: sentLog{}}
+	d.current = newGeneration(c, send)
 	close(d.current.ready)
 	return d
 }
 
-func newGeneration(c *alertmanager.Config) *generation {
+func newGeneration(c *alertmanager.Config, send Sender) *generation {
 	g := &generation{
 		config:    c,
+		send:      send,
 		intervals: timeinterval.NewIntervener(c.TimeIntervals),
 		keys:      map[*alertmanager.Route]string{},
 		groups:    map[groupID]*group{},
@@ -160,7 +164,7 @@ func groupLabels(route *alertmanager.Route, all model.LabelSet) model.LabelSet {
 
 // Update replaces the configuration. The alerts are grouped again, and what was already
 // notified is remembered.
-func (d *Dispatcher) Update(c *alertmanager.Config) {
+func (d *Dispatcher) Update(c *alertmanager.Config, send Sender) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.closed {
@@ -168,7 +172,7 @@ func (d *Dispatcher) Update(c *alertmanager.Config) {
 	}
 	old := d.current
 	old.cancel()
-	next := newGeneration(c)
+	next := newGeneration(c, send)
 	go func() {
 		<-old.ready
 		old.running.Wait()
@@ -285,6 +289,10 @@ func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.A
 			id := sentID{g.key, route.Receiver, channel.Type, channel.Index}
 			d.mu.Lock()
 			reason := d.sent.reason(id, state, channel.SendResolved, route.RepeatInterval)
+			memory := map[string]string{}
+			if reason != FirstNotification {
+				maps.Copy(memory, d.sent[id].memory)
+			}
 			d.mu.Unlock()
 			if reason == "" {
 				return
@@ -295,9 +303,9 @@ func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.A
 			}
 			// A channel that does not want the end of the alerts still forgets them.
 			if len(content) > 0 {
-				if errs[i] = d.send(ctx, Notification{
+				if errs[i] = gen.send(ctx, Notification{
 					Receiver: route.Receiver, Channel: channel, GroupKey: g.key, GroupLabels: g.labels,
-					RouteLabels: routeLabels(), Reason: reason, Alerts: content,
+					RouteLabels: routeLabels(), Reason: reason, Alerts: content, Memory: memory,
 				}); errs[i] != nil {
 					level := slog.LevelError
 					if gen.ctx.Err() != nil {
@@ -308,7 +316,7 @@ func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.A
 				}
 			}
 			d.mu.Lock()
-			d.sent.record(id, state)
+			d.sent.record(id, state, memory)
 			d.mu.Unlock()
 		})
 	}
