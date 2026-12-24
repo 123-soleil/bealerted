@@ -823,8 +823,9 @@ func TestDispatchMemory(t *testing.T) {
 		fail.Store(false)
 		g.want(5*time.Minute, "10m30s ops A,B: new alerts added memory 1")
 		g.dispatcher.Update(parseRouting(t, routing("")), g.record)
+		synctest.Wait() // The group is checked at once, before the ends arrive.
 		g.fire("A!", "B!")
-		g.want(5*time.Minute, "11m0s ops A!,B!: all alerts resolved memory 3")
+		g.want(5*time.Minute, "16m0s ops A!,B!: all alerts resolved memory 3")
 		g.fire("A")
 		g.want(time.Minute, "16m30s ops A: first notification memory ")
 	})
