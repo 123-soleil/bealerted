@@ -96,11 +96,10 @@ func (t *postedTime) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("invalid time %q", text)
 }
 
-// logText returns an error on a single line, without what exceeds a reasonable size: it
-// may have the content of a large request.
-func logText(err error) string { return shorten(strings.ReplaceAll(err.Error(), "\n", "; ")) }
-
-func shorten(text string) string {
+// logText returns the text of a client on a single line, without what exceeds a reasonable
+// size: the request may be large.
+func logText(text string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "; ")
 	if len(text) > maxLogText {
 		text = strings.ToValidUTF8(text[:maxLogText], "") + "..."
 	}
@@ -109,7 +108,7 @@ func shorten(text string) string {
 
 func (s *Service) receiveAlerts(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err))
+		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err.Error()))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))

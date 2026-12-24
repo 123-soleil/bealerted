@@ -122,7 +122,7 @@ func (s *Service) getSilence(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) setSilence(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("silence refused", "from", r.RemoteAddr, "error", logText(err))
+		s.log.Warn("silence refused", "from", r.RemoteAddr, "error", logText(err.Error()))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSilenceBody))
@@ -153,15 +153,15 @@ func (s *Service) setSilence(w http.ResponseWriter, r *http.Request) {
 		refuse(status, err)
 		return
 	}
-	log := s.log.With("id", stored.ID, "matchers", shorten(stored.Matchers.String()), "from", stored.StartsAt, "to", stored.EndsAt,
-		"by", shorten(stored.CreatedBy), "comment", shorten(stored.Comment))
+	log := s.log.With("id", stored.ID, "matchers", logText(stored.Matchers.String()), "from", stored.StartsAt, "to", stored.EndsAt,
+		"by", logText(stored.CreatedBy), "comment", logText(stored.Comment))
 	switch wanted.ID {
 	case "":
 		log.Info("silence created")
 	case stored.ID:
 		log.Info("silence changed")
 	default:
-		log.Info("silence replaced", "old_id", wanted.ID)
+		log.Info("silence replaced", "old_id", logText(wanted.ID))
 	}
 	write(w, http.StatusOK, map[string]string{"silenceID": stored.ID})
 }
@@ -172,6 +172,6 @@ func (s *Service) expireSilence(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusNotFound, err.Error())
 		return
 	}
-	s.log.Info("silence ended", "id", ended.ID, "matchers", shorten(ended.Matchers.String()))
+	s.log.Info("silence ended", "id", ended.ID, "matchers", logText(ended.Matchers.String()))
 	w.WriteHeader(http.StatusOK)
 }

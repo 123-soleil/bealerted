@@ -506,6 +506,10 @@ func TestSilenceAPIErrors(t *testing.T) {
 	if n := len(r.logs.String()) - before; n > 5000 {
 		t.Errorf("%d bytes are logged", n)
 	}
+	r.silence(strings.Replace(valid, "why", `first\r\nlevel=ERROR`, 1))
+	if !strings.Contains(r.logs.String(), `comment="first; level=ERROR"`) {
+		t.Error("a comment is not on a single line")
+	}
 	// Other sites cannot create silences with the browser of someone.
 	request, err := http.NewRequest("POST", r.url+"/api/v2/silences", strings.NewReader(valid))
 	if err != nil {
