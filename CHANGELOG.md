@@ -3,33 +3,46 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.5.0 - 2026-12-24
 
-- Home page in ba-ui, which is now the first one: firing alerts with and without the silenced
-  ones, firing rules, alerts of each level (label `level`: `critical`, `high`, `medium` or
-  `low`), alerts of each day, alerts sent to each receiver, and share of each data source.
-- History of the alerts: a new page of ba-ui has the alerts that are over, with their start,
-  their end, their labels and their annotations. It loads 50 alerts at a time, and searches by
-  period, state, label or text. The alerts are kept for 90 days in the storage directory, up
-  to 1 GB: `--history-retention` changes the duration, and `0` disables the history.
-- `features` in the configuration disables the parts that the alerts do not need: web
-  interface, home page, history, tests of the receivers, checks of the data sources, metrics
-  and reload over HTTP. All of them are enabled by default. With `--alertmanager-config`,
-  `--config` no longer needs rules if its file only has `features`.
-- Notifiers in ba-ui: each receiver opens to show its channels. A channel whose last attempt
-  failed is in red, with its error, without opening anything, and a filter shows only those.
+See what happened: a home page, the history of the alerts and the results of the notifications.
+
+**Before an upgrade:** with `--alertmanager-config`, bealerted now keeps the alerts that are
+over in its storage directory, for 90 days and up to 1 GB. Check the free space, or change the
+duration with `--history-retention`; `0` disables the history. Nothing else needs a change, and
+the instances of a cluster can be upgraded one after the other. Each instance has its own
+history and its own results of the notifications.
+
+New in ba-ui:
+
+- Home page, which is now the first one: firing alerts with and without the silenced ones,
+  firing rules, alerts of each level (label `level`: `critical`, `high`, `medium` or `low`),
+  alerts of each day, alerts and notifications of each receiver, and share of each data source.
+- History of the alerts: their start, their end, their labels and their annotations. The page
+  loads 50 alerts at a time, and searches by period, state, label or text.
+- Notifiers: each receiver opens to show its channels. A channel whose last attempt failed is
+  in red, with its error, without opening anything, and a filter shows only those.
+
+New in bealerted:
+
 - Results of the notifications of each channel, kept for 30 days in the storage directory:
   their number sent and lost by hour, and the last 100 failures with their error and their
-  alerts. The home page compares the receivers, Notifiers has the failures, and a restart no
-  longer hides a channel in error. `--notifier-retention` changes the duration, and `0` or the
-  feature `notifier_history` disables it.
-- New metrics of the channels, which a restart does not reset: `bealerted_receiver_in_error`,
-  `bealerted_receiver_recent_notifications`, and the time of the last success and of the last
-  failure.
+  alerts. A restart no longer hides a channel in error. `--notifier-retention` changes the
+  duration, and `0` disables it.
+- Metrics of the channels, which a restart does not reset: `bealerted_receiver_in_error`,
+  `bealerted_receiver_recent_notifications`, `bealerted_receiver_last_success_timestamp_seconds`
+  and `bealerted_receiver_last_failure_timestamp_seconds`.
+- `features` in the configuration disables the parts that the alerts do not need: web
+  interface, home page, history, tests of the receivers, checks of the data sources, metrics,
+  reload over HTTP and results of the notifications. All of them are enabled by default. With
+  `--alertmanager-config`, `--config` no longer needs rules if its file only has `features`.
 - `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
   By default, it is then only in memory.
-- Fixed: a `.json` file of `file_sd_configs` that was empty for a moment, while another program
-  was writing it, removed all its servers. It is now an error, as in Prometheus, and the known
+
+Fixed:
+
+- A `.json` file of `file_sd_configs` that was empty for a moment, while another program was
+  writing it, removed all its servers. It is now an error, as in Prometheus, and the known
   servers remain.
 
 ## 0.4.0 - 2026-12-24
