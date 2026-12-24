@@ -1,6 +1,9 @@
 package alertmanager
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // Channel is a way to reach a receiver.
 type Channel struct {
@@ -18,39 +21,35 @@ func (c Channel) String() string { return fmt.Sprintf("%s[%d]", c.Type, c.Index)
 
 // Channels returns all the channels.
 func (r Receiver) Channels() []Channel {
-	var all []Channel
-	for i, c := range r.Discord {
-		all = append(all, Channel{"discord", i, c.SendResolved, c})
-	}
-	for i, c := range r.Email {
-		all = append(all, Channel{"email", i, c.SendResolved, c})
-	}
-	for i, c := range r.MSTeams {
-		all = append(all, Channel{"msteams", i, c.SendResolved, c})
-	}
-	for i, c := range r.MSTeamsV2 {
-		all = append(all, Channel{"msteamsv2", i, c.SendResolved, c})
-	}
-	for i, c := range r.RocketChat {
-		all = append(all, Channel{"rocketchat", i, c.SendResolved, c})
-	}
-	for i, c := range r.Slack {
-		all = append(all, Channel{"slack", i, c.SendResolved, c})
-	}
-	for i, c := range r.Telegram {
-		all = append(all, Channel{"telegram", i, c.SendResolved, c})
-	}
-	for i, c := range r.Webhook {
-		all = append(all, Channel{"webhook", i, c.SendResolved, c})
-	}
-	for i, c := range r.GoogleChat {
-		all = append(all, Channel{"googlechat", i, c.SendResolved, c})
-	}
-	for i, c := range r.Gotify {
-		all = append(all, Channel{"gotify", i, c.SendResolved, c})
-	}
-	for i, c := range r.Ntfy {
-		all = append(all, Channel{"ntfy", i, c.SendResolved, c})
+	return slices.Concat(
+		list("discord", r.Discord, func(c Discord) bool { return c.SendResolved }),
+		list("email", r.Email, func(c Email) bool { return c.SendResolved }),
+		list("incidentio", r.Incidentio, func(c Incidentio) bool { return c.SendResolved }),
+		list("jira", r.Jira, func(c Jira) bool { return c.SendResolved }),
+		list("mattermost", r.Mattermost, func(c Mattermost) bool { return c.SendResolved }),
+		list("msteams", r.MSTeams, func(c MSTeams) bool { return c.SendResolved }),
+		list("msteamsv2", r.MSTeamsV2, func(c MSTeams) bool { return c.SendResolved }),
+		list("opsgenie", r.Opsgenie, func(c Opsgenie) bool { return c.SendResolved }),
+		list("pagerduty", r.PagerDuty, func(c PagerDuty) bool { return c.SendResolved }),
+		list("pushover", r.Pushover, func(c Pushover) bool { return c.SendResolved }),
+		list("rocketchat", r.RocketChat, func(c RocketChat) bool { return c.SendResolved }),
+		list("slack", r.Slack, func(c Slack) bool { return c.SendResolved }),
+		list("sns", r.SNS, func(c SNS) bool { return c.SendResolved }),
+		list("telegram", r.Telegram, func(c Telegram) bool { return c.SendResolved }),
+		list("victorops", r.VictorOps, func(c VictorOps) bool { return c.SendResolved }),
+		list("webex", r.Webex, func(c Webex) bool { return c.SendResolved }),
+		list("webhook", r.Webhook, func(c Webhook) bool { return c.SendResolved }),
+		list("wechat", r.WeChat, func(c WeChat) bool { return c.SendResolved }),
+		list("googlechat", r.GoogleChat, func(c GoogleChat) bool { return c.SendResolved }),
+		list("gotify", r.Gotify, func(c Gotify) bool { return c.SendResolved }),
+		list("ntfy", r.Ntfy, func(c Ntfy) bool { return c.SendResolved }),
+	)
+}
+
+func list[T any](kind string, configs []T, sendResolved func(c T) bool) []Channel {
+	all := make([]Channel, len(configs))
+	for i, c := range configs {
+		all[i] = Channel{kind, i, sendResolved(c), c}
 	}
 	return all
 }

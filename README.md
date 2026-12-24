@@ -28,7 +28,7 @@ files you already have.
 | Check an Alertmanager configuration file | Available |
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
-| [Notifications](https://bealerted.github.io/docs/channels.html): Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
+| [Notifications](https://bealerted.github.io/docs/channels.html): all the channels of Alertmanager, such as email, Slack, Microsoft Teams, PagerDuty or Jira, and Google Chat, Gotify and ntfy | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |

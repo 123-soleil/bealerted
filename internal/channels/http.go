@@ -27,7 +27,7 @@ const maxReply = 1 << 20
 
 var errAddress = errors.New("invalid address of the server") // The address may hold a secret.
 
-// poster sends JSON with the HTTP settings of a channel.
+// poster sends requests with the HTTP settings of a channel.
 type poster struct {
 	client  *http.Client
 	agent   string
@@ -44,15 +44,20 @@ func withClient(config *commoncfg.HTTPClientConfig, agent string, timeout time.D
 
 type reply struct {
 	status int
+	// text is the status with its name.
+	text   string
 	header http.Header
 	body   []byte
 }
 
 // request is a message ready to be sent.
 type request struct {
+	// method is POST by default.
+	method  string
 	address string
 	headers map[string]string
-	body    any
+	// body is sent as JSON, except url.Values, sent as a form. It may be nil.
+	body any
 	// accept checks an answer with a successful status. It may be nil.
 	accept func(r reply) error
 	// refused explains an answer with another status, if it can. It may be nil.
@@ -61,25 +66,38 @@ type request struct {
 
 // request returns a function that sends the request once.
 func (p poster) request(r request) (attempt, error) {
-	body, err := json.Marshal(r.body)
-	if err != nil {
-		return nil, fmt.Errorf("invalid content: %w", err)
+	var (
+		content     []byte
+		contentType string
+	)
+	switch body := r.body.(type) {
+	case nil:
+	case url.Values:
+		content, contentType = []byte(body.Encode()), "application/x-www-form-urlencoded"
+	default:
+		var err error
+		if content, err = json.Marshal(body); err != nil {
+			return nil, fmt.Errorf("invalid content: %w", err)
+		}
+		contentType = "application/json"
 	}
 	if u, err := url.Parse(r.address); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
 		return nil, errAddress
 	}
-	return func(ctx context.Context) error { return p.send(ctx, r, body) }, nil
+	return func(ctx context.Context) error { return p.send(ctx, r, content, contentType) }, nil
 }
 
-func (p poster) send(ctx context.Context, r request, body []byte) error {
+func (p poster) send(ctx context.Context, r request, body []byte, contentType string) error {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	httpRequest, err := http.NewRequestWithContext(ctx, http.MethodPost, r.address, bytes.NewReader(body))
+	httpRequest, err := http.NewRequestWithContext(ctx, cmp.Or(r.method, http.MethodPost), r.address, bytes.NewReader(body))
 	if err != nil {
 		return permanent(errAddress)
 	}
 	httpRequest.Header.Set("User-Agent", p.agent)
-	httpRequest.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		httpRequest.Header.Set("Content-Type", contentType)
+	}
 	for name, value := range r.headers {
 		httpRequest.Header.Set(name, value)
 	}
@@ -92,7 +110,7 @@ func (p poster) send(ctx context.Context, r request, body []byte) error {
 	if err != nil {
 		return p.explain(ctx, err)
 	}
-	answer := reply{response.StatusCode, response.Header, content}
+	answer := reply{response.StatusCode, response.Status, response.Header, content}
 	if response.StatusCode/100 == 2 {
 		if r.accept == nil {
 			return nil
@@ -104,8 +122,7 @@ func (p poster) send(ctx context.Context, r request, body []byte) error {
 			return err
 		}
 	}
-	err = (&httpclient.Response{Status: response.Status, Body: content}).Error()
-	return &failure{error: err, permanent: !delivery.Temporary(response.StatusCode), after: retryAfter(response.Header)}
+	return refusal(answer)
 }
 
 // explain makes a network error clear, without the address, which may hold a secret.
@@ -120,6 +137,32 @@ func (p poster) explain(ctx context.Context, err error) error {
 		}
 		err = urlError.Err
 	}
+}
+
+// refusal returns the error of an answer whose status is not a success.
+func refusal(r reply) *failure {
+	err := (&httpclient.Response{Status: r.text, Body: r.body}).Error()
+	return &failure{error: err, permanent: !delivery.Temporary(r.status), after: retryAfter(r.header)}
+}
+
+// inOrder does several requests. After a failure, it goes on with the one that failed.
+func inOrder(steps ...attempt) attempt {
+	done := 0
+	return func(ctx context.Context) error {
+		for ; done < len(steps); done++ {
+			if err := steps[done](ctx); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
+// under returns the address of something below another one.
+func under(base *alertmanager.URL, path string) *url.URL {
+	u := *base.URL
+	u.Path = strings.TrimSuffix(u.Path, "/") + "/" + path
+	return &u
 }
 
 // retryAfter reads how long the server asks to wait.

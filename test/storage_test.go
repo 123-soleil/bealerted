@@ -221,7 +221,8 @@ func TestAlertStoreRestore(t *testing.T) {
 }
 
 // restart returns a new dispatcher with the state of this one, once encoded.
-func (g *grouping) restart(config string, downtime time.Duration) *grouping {
+// The functions prepare it before it receives the alerts.
+func (g *grouping) restart(config string, downtime time.Duration, before ...func(next *grouping)) *grouping {
 	g.t.Helper()
 	g.dispatcher.Close()
 	alerts, sent := g.dispatcher.Snapshot()
@@ -237,6 +238,9 @@ func (g *grouping) restart(config string, downtime time.Duration) *grouping {
 		g.t.Fatal(err)
 	}
 	next.dispatcher.Restore(decoded)
+	for _, prepare := range before {
+		prepare(next)
+	}
 	next.dispatcher.Add(alerts)
 	return next
 }
@@ -287,8 +291,8 @@ func TestDispatchRestore(t *testing.T) {
 			if g.dispatcher.Changes() != 0 {
 				t.Error("a failure is remembered")
 			}
-			g = g.restart(routing(""), 0)
-			before := g.dispatcher.Changes()
+			var before uint64
+			g = g.restart(routing(""), 0, func(next *grouping) { before = next.dispatcher.Changes() })
 			g.want(time.Second, "1m0s ops A: first notification")
 			if g.dispatcher.Changes() != before+1 {
 				t.Error("the change is not counted")
@@ -307,8 +311,9 @@ func TestDispatchRestore(t *testing.T) {
 			}
 			g.fire("A:team=db")
 			g.want(time.Minute, "30s two A: first notification slack[0]", "30s two A: first notification webhook[0]", "30s two A: first notification webhook[1]")
-			g = g.restart(two, 0)
-			g.describe(func(n dispatch.Notification) string { return n.Channel.String() + " " + n.Memory["id"] })
+			g = g.restart(two, 0, func(next *grouping) {
+				next.describe(func(n dispatch.Notification) string { return n.Channel.String() + " " + n.Memory["id"] })
+			})
 			g.want(time.Second, "1m0s two A: first notification webhook[0] ")
 			g.fire("B:team=db")
 			g.want(5*time.Minute, "6m0s two A,B: new alerts added slack[0] slack[0]", "6m0s two A,B: new alerts added webhook[0] ", "6m0s two A,B: new alerts added webhook[1] webhook[1]")
@@ -324,8 +329,9 @@ func TestDispatchRestore(t *testing.T) {
 			g.describe(func(n dispatch.Notification) string { return n.Channel.String() })
 			g.fire("B!:team=db")
 			g.want(5*time.Minute, "11m0s two A,B!: some alerts resolved webhook[0]", "11m0s two A,B!: some alerts resolved webhook[1]")
-			g = g.restart(two, 0)
-			g.describe(func(n dispatch.Notification) string { return n.Channel.String() })
+			g = g.restart(two, 0, func(next *grouping) {
+				next.describe(func(n dispatch.Notification) string { return n.Channel.String() })
+			})
 			g.want(time.Second, "11m1s two A,B!: some alerts resolved webhook[0]")
 		},
 		"too old": func(t *testing.T) {

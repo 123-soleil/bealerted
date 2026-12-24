@@ -1,9 +1,12 @@
 package channels
 
 import (
+	"cmp"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	amtemplate "github.com/prometheus/alertmanager/template"
 
@@ -33,9 +36,7 @@ func (c webhook) prepare(m *message) (attempt, error) {
 		TruncatedAlerts int    `json:"truncatedAlerts"`
 	}{m.data, "4", m.GroupKey, total - len(m.Alerts)}
 	if c.Payload != nil {
-		if body, err = amtemplate.DeepCopyWithTemplate(c.Payload, func(text string) (string, error) {
-			return m.text(text), m.err
-		}); err != nil {
+		if body, err = m.value(c.Payload); err != nil {
 			return nil, fmt.Errorf("invalid payload: %w", err)
 		}
 	}
@@ -112,5 +113,50 @@ func (c ntfy) prepare(m *message) (attempt, error) {
 	}{
 		m.text(c.Topic), m.text(c.Title), m.shortenBytes("message", m.text(c.Message), maxNtfyMessage), priority, tags,
 		m.text(c.ClickURL), m.text(c.IconURL), c.Markdown,
+	}})
+}
+
+type pushover struct {
+	alertmanager.Pushover
+	poster
+}
+
+const pushoverAddress = "https://api.pushover.net/1/messages.json"
+
+func (c pushover) prepare(m *message) (attempt, error) {
+	user, err := m.secret(c.UserKey, c.UserKeyFile)
+	if err != nil {
+		return nil, err
+	}
+	token, err := m.secret(c.Token, c.TokenFile)
+	if err != nil {
+		return nil, err
+	}
+	seconds := func(d time.Duration) string { return strconv.FormatInt(int64(d.Seconds()), 10) }
+	form := url.Values{
+		"token": {token}, "user": {user}, "priority": {m.text(c.Priority)}, "retry": {seconds(c.Retry)}, "expire": {seconds(c.Expire)},
+		"title": {m.shorten("title", m.text(c.Title), 250)}, "url": {m.shorten("url", m.text(c.URL), 512)},
+		"url_title": {m.text(c.URLTitle)}, "device": {m.text(c.Device)}, "sound": {m.text(c.Sound)},
+	}
+	text := ""
+	if c.HTML {
+		text = m.html(c.Message)
+		form.Set("html", "1")
+	} else {
+		text = m.text(c.Message)
+	}
+	// Pushover refuses an empty message.
+	form.Set("message", cmp.Or(strings.TrimSpace(m.shorten("message", text, 1024)), "(no details)"))
+	if c.Monospace {
+		form.Set("monospace", "1")
+	}
+	if c.TTL >= time.Second {
+		form.Set("ttl", seconds(c.TTL))
+	}
+	return c.request(request{address: pushoverAddress, body: form, refused: func(r reply) error {
+		// Too many requests means that the messages of the month are used.
+		f := refusal(r)
+		f.permanent = r.status/100 != 5
+		return f
 	}})
 }
