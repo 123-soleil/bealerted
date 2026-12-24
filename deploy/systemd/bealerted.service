@@ -1,0 +1,54 @@
+[Unit]
+Description=Alerting for Prometheus, VictoriaMetrics and VictoriaLogs
+Documentation=https://bealerted.github.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=bealerted
+Group=bealerted
+EnvironmentFile=/etc/default/bealerted
+ExecStart=/usr/bin/bealerted run $ARGS
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+# It sends what is pending, then stores its state.
+TimeoutStopSec=60s
+
+# The state is in "data" by default, so in /var/lib/bealerted/data.
+StateDirectory=bealerted
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/bealerted
+UMask=0077
+
+# No privilege, and a read-only system except the state.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

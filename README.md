@@ -33,6 +33,9 @@ additional features.
 | Notifications: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
+| Debian and RPM packages, Docker image | Ready for the first release |
+| High availability | Planned |
+| Web interface | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -143,6 +146,10 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 ## Documentation
 
 - [Get started](https://bealerted.github.io/docs/)
+- [Installation](https://bealerted.github.io/docs/installation.html): packages, Docker
+  image, binaries, service
+- [Migration](https://bealerted.github.io/docs/migration.html): from vmalert,
+  Prometheus or Alertmanager
 - [Configuration](https://bealerted.github.io/docs/configuration.html): data
   sources, Alertmanagers, remote write, authentication, TLS and secrets
 - [Rules](https://bealerted.github.io/docs/rules.html): settings of the groups and

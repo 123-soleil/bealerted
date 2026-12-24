@@ -1,0 +1,16 @@
+# Settings of the bealerted service. Apply a change with:
+#   systemctl restart bealerted
+
+# Options of "bealerted run", see https://bealerted.github.io/docs/command-line.html.
+#
+# To replace Alertmanager:
+ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml"
+#
+# To evaluate rules, like vmalert:
+#ARGS="--config /etc/bealerted/bealerted.yml /etc/bealerted/rules/*.yml"
+#
+# For both:
+#ARGS="--config /etc/bealerted/bealerted.yml --alertmanager-config /etc/bealerted/alertmanager.yml /etc/bealerted/rules/*.yml"
+
+# The files can use environment variables: %{METRICS_TOKEN} is replaced with this value.
+#METRICS_TOKEN=

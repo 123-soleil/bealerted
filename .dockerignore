@@ -1,0 +1,9 @@
+# Only what is needed to compile.
+*
+!cmd
+!internal
+!packaging/licenses.sh
+!go.mod
+!go.sum
+!LICENSE
+!Makefile

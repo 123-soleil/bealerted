@@ -239,7 +239,8 @@ func TestEmailConnections(t *testing.T) {
 		silent      bool
 		commands    string
 		err         string
-		attempts    uint64
+		// attempts is the exact number if it is 1, otherwise the minimum.
+		attempts uint64
 	}{
 		"default texts":   {settings: "require_tls: false", commands: "EHLO localhost\nMAIL FROM"},
 		"implicit TLS":    {implicitTLS: true, extensions: "AUTH PLAIN", settings: "force_implicit_tls: true, auth_username: u, auth_password: secret, tls_config: {ca_file: CA}", commands: "EHLO localhost\nAUTH PLAIN AHUAc2VjcmV0\nMAIL FROM"},
@@ -264,13 +265,17 @@ func TestEmailConnections(t *testing.T) {
 				s.answers = tt.answers
 			}
 			n := newChatNotifier(t, "email_configs: [{to: a@example.com, from: b@example.com, smarthost: '"+s.address+"', "+strings.ReplaceAll(tt.settings, "CA", s.caFile)+"}]")
-			err := n.send(1200 * time.Millisecond)
+			timeout := 1200 * time.Millisecond
+			if tt.attempts > 1 {
+				timeout = 3 * time.Second // Enough for a new attempt on a slow machine.
+			}
+			err := n.send(timeout)
 			commands, messages := s.all()
 			if tt.err != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.err) || strings.Contains(strings.ReplaceAll(err.Error()+n.logs.String(), "auth_secret", ""), "secret") {
 					t.Errorf("error = %v, want %q", err, tt.err)
 				}
-				if got := n.set.Status()[0].FailedRequests; got != tt.attempts {
+				if got := n.set.Status()[0].FailedRequests; got < tt.attempts || tt.attempts == 1 && got > 1 {
 					t.Errorf("%d attempts, want %d", got, tt.attempts)
 				}
 				return

@@ -1,0 +1,55 @@
+# shellcheck shell=bash
+# Common to the tests of the image and of the packages.
+API=http://127.0.0.1:18880
+HOOK=18881
+WORK=$(mktemp -d)
+
+step() { printf '\n=== %s\n' "$*"; }
+fail() {
+	printf 'FAIL: %s\n' "$*" >&2
+	logs >&2 || true
+	exit 1
+}
+wait_for() { # <description> <command>...
+	local what=$1
+	shift
+	for _ in $(seq 50); do
+		if "$@" >/dev/null 2>&1; then
+			echo "ok: $what"
+			return 0
+		fi
+		sleep 0.2
+	done
+	fail "timeout: $what"
+}
+healthy() { curl -fsS --max-time 5 "$API/-/healthy"; }
+# send <name>... sends alerts.
+send() {
+	local list
+	list=$(printf '{"labels":{"alertname":"%s"}},' "$@")
+	curl -fsS --max-time 5 -H 'Content-Type: application/json' -d "[${list%,}]" "$API/api/v2/alerts" >/dev/null
+}
+silence() {
+	curl -fsS --max-time 5 -H 'Content-Type: application/json' "$API/api/v2/silences" -d '{
+		"matchers": [{"name": "alertname", "value": "Muted", "isRegex": false}],
+		"startsAt": "2020-01-01T00:00:00Z", "endsAt": "2100-01-01T00:00:00Z", "createdBy": "test", "comment": "test"}'
+	echo
+}
+silenced() { curl -fsS --max-time 5 "$API/api/v2/silences" | grep -q '"state":"active"'; }
+notified() { grep -qx "$1 firing" "$WORK/notified"; }
+# notifications <count> checks how many were received.
+notifications() {
+	local count
+	count=$(wc -l <"$WORK/notified")
+	[ "$count" = "$1" ] || fail "$count notifications, want $1: $(cat "$WORK/notified")"
+	echo "ok: $1 notifications"
+}
+receiver() { # starts the server that receives the notifications
+	python3 "$(dirname "${BASH_SOURCE[0]}")/webhook.py" $HOOK >"$WORK/notified" &
+	# shellcheck disable=SC2034 # The scripts stop it.
+	RECEIVER=$!
+}
+routing() { # <name of a second receiver>
+	printf 'route: {receiver: test, group_by: [alertname], group_wait: 0s, group_interval: 1s}\nreceivers: [{name: test, webhook_configs: [{url: "http://127.0.0.1:%s"}]}, {name: %s}]\n' "$HOOK" "$1"
+}
+reloaded() { curl -fsS --max-time 5 "$API/api/v2/receivers" | grep -q "\"$1\""; }

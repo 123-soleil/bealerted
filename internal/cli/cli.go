@@ -180,6 +180,10 @@ func run(ctx context.Context, options service.Options, address string, stderr io
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// First: until then, a signal to reload stops the program.
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if options.Config == "" && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
@@ -199,9 +203,6 @@ func run(ctx context.Context, options service.Options, address string, stderr io
 		}
 		return fail(err)
 	}
-	reload := make(chan os.Signal, 1)
-	signal.Notify(reload, syscall.SIGHUP)
-	defer signal.Stop(reload)
 	s.Run(ctx, listener, reload)
 	return 0
 }
