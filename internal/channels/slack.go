@@ -1,7 +1,6 @@
 package channels
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,27 +85,22 @@ func (c slack) prepare(m *message) (attempt, error) {
 	content.Channel = m.Memory[slackChannel]
 	update, answer := content, content
 	update.Timestamp, answer.Thread = timestamp, timestamp
-	sendUpdate, err := c.post(strings.TrimSuffix(to, "chat.postMessage")+"chat.update", update, nil)
-	if err != nil {
-		return nil, err
-	}
-	sendAnswer, err := c.post(to, answer, nil)
-	if err != nil {
-		return nil, err
-	}
-	updated := !c.UpdateMessage
-	return func(ctx context.Context) error {
-		if !updated {
-			if err := sendUpdate(ctx); err != nil {
-				return err
-			}
-			updated = true
+	var steps []attempt
+	if c.UpdateMessage {
+		step, err := c.post(strings.TrimSuffix(to, "chat.postMessage")+"chat.update", update, nil)
+		if err != nil {
+			return nil, err
 		}
-		if c.PostUpdatesToThread {
-			return sendAnswer(ctx)
+		steps = append(steps, step)
+	}
+	if c.PostUpdatesToThread {
+		step, err := c.post(to, answer, nil)
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	}, nil
+		steps = append(steps, step)
+	}
+	return inOrder(steps...), nil
 }
 
 func (c slack) message(m *message) slackMessage {

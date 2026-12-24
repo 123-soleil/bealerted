@@ -22,12 +22,22 @@ type Receiver struct {
 	Labels     map[string]string
 	Discord    []Discord
 	Email      []Email
+	Incidentio []Incidentio
+	Jira       []Jira
+	Mattermost []Mattermost
 	MSTeams    []MSTeams
 	MSTeamsV2  []MSTeams
+	Opsgenie   []Opsgenie
+	PagerDuty  []PagerDuty
+	Pushover   []Pushover
 	RocketChat []RocketChat
 	Slack      []Slack
+	SNS        []SNS
 	Telegram   []Telegram
+	VictorOps  []VictorOps
+	Webex      []Webex
 	Webhook    []Webhook
+	WeChat     []WeChat
 
 	// Alertmanager does not have the next ones.
 
@@ -273,52 +283,54 @@ type Ntfy struct {
 
 // global has the values used by the receivers that do not set them.
 type global struct {
-	HTTP                  *commoncfg.HTTPClientConfig
-	SMTPTLS               *commoncfg.TLSConfig
-	ResolveTimeout        document.Duration `yaml:"resolve_timeout"`
-	SMTPFrom              string            `yaml:"smtp_from"`
-	SMTPHello             string            `yaml:"smtp_hello"`
-	SMTPSmarthost         string            `yaml:"smtp_smarthost"`
-	SMTPAuthUsername      string            `yaml:"smtp_auth_username"`
-	SMTPAuthPassword      commoncfg.Secret  `yaml:"smtp_auth_password"`
-	SMTPAuthPasswordFile  string            `yaml:"smtp_auth_password_file"`
-	SMTPAuthSecret        commoncfg.Secret  `yaml:"smtp_auth_secret"`
-	SMTPAuthSecretFile    string            `yaml:"smtp_auth_secret_file"`
-	SMTPAuthIdentity      string            `yaml:"smtp_auth_identity"`
-	SMTPRequireTLS        bool              `yaml:"smtp_require_tls"`
-	SMTPForceImplicitTLS  *bool             `yaml:"smtp_force_implicit_tls"`
-	SlackAPIURL           *URL              `yaml:"slack_api_url"`
-	SlackAPIURLFile       string            `yaml:"slack_api_url_file"`
-	SlackAppToken         commoncfg.Secret  `yaml:"slack_app_token"`
-	SlackAppTokenFile     string            `yaml:"slack_app_token_file"`
-	SlackAppURL           *URL              `yaml:"slack_app_url"`
-	TelegramAPIURL        *URL              `yaml:"telegram_api_url"`
-	TelegramBotToken      commoncfg.Secret  `yaml:"telegram_bot_token"`
-	TelegramBotTokenFile  string            `yaml:"telegram_bot_token_file"`
-	RocketChatAPIURL      *URL              `yaml:"rocketchat_api_url"`
-	RocketChatToken       commoncfg.Secret  `yaml:"rocketchat_token"`
-	RocketChatTokenFile   string            `yaml:"rocketchat_token_file"`
-	RocketChatTokenID     commoncfg.Secret  `yaml:"rocketchat_token_id"`
-	RocketChatTokenIDFile string            `yaml:"rocketchat_token_id_file"`
-	GotifyURL             *URL              `yaml:"gotify_url"`
-	GotifyToken           commoncfg.Secret  `yaml:"gotify_token"`
-	GotifyTokenFile       string            `yaml:"gotify_token_file"`
-	NtfyURL               *URL              `yaml:"ntfy_url"`
-	NtfyToken             commoncfg.Secret  `yaml:"ntfy_token"`
-	NtfyTokenFile         string            `yaml:"ntfy_token_file"`
-}
-
-// The global settings of the channels that are not supported. They have no effect, as
-// a receiver that would use them is an error.
-var unusedGlobals = []string{
-	"jira_api_url", "pagerduty_url", "opsgenie_api_url", "opsgenie_api_key", "opsgenie_api_key_file",
-	"wechat_api_url", "wechat_api_secret", "wechat_api_secret_file", "wechat_api_corp_id",
-	"victorops_api_url", "victorops_api_key", "victorops_api_key_file", "webex_api_url",
-	"mattermost_webhook_url", "mattermost_webhook_url_file",
-}
-
-var unsupportedChannels = []string{
-	"incidentio", "jira", "mattermost", "opsgenie", "pagerduty", "pushover", "sns", "victorops", "webex", "wechat",
+	HTTP                     *commoncfg.HTTPClientConfig
+	SMTPTLS                  *commoncfg.TLSConfig
+	ResolveTimeout           document.Duration `yaml:"resolve_timeout"`
+	SMTPFrom                 string            `yaml:"smtp_from"`
+	SMTPHello                string            `yaml:"smtp_hello"`
+	SMTPSmarthost            string            `yaml:"smtp_smarthost"`
+	SMTPAuthUsername         string            `yaml:"smtp_auth_username"`
+	SMTPAuthPassword         commoncfg.Secret  `yaml:"smtp_auth_password"`
+	SMTPAuthPasswordFile     string            `yaml:"smtp_auth_password_file"`
+	SMTPAuthSecret           commoncfg.Secret  `yaml:"smtp_auth_secret"`
+	SMTPAuthSecretFile       string            `yaml:"smtp_auth_secret_file"`
+	SMTPAuthIdentity         string            `yaml:"smtp_auth_identity"`
+	SMTPRequireTLS           bool              `yaml:"smtp_require_tls"`
+	SMTPForceImplicitTLS     *bool             `yaml:"smtp_force_implicit_tls"`
+	SlackAPIURL              *URL              `yaml:"slack_api_url"`
+	SlackAPIURLFile          string            `yaml:"slack_api_url_file"`
+	SlackAppToken            commoncfg.Secret  `yaml:"slack_app_token"`
+	SlackAppTokenFile        string            `yaml:"slack_app_token_file"`
+	SlackAppURL              *URL              `yaml:"slack_app_url"`
+	TelegramAPIURL           *URL              `yaml:"telegram_api_url"`
+	TelegramBotToken         commoncfg.Secret  `yaml:"telegram_bot_token"`
+	TelegramBotTokenFile     string            `yaml:"telegram_bot_token_file"`
+	RocketChatAPIURL         *URL              `yaml:"rocketchat_api_url"`
+	RocketChatToken          commoncfg.Secret  `yaml:"rocketchat_token"`
+	RocketChatTokenFile      string            `yaml:"rocketchat_token_file"`
+	RocketChatTokenID        commoncfg.Secret  `yaml:"rocketchat_token_id"`
+	RocketChatTokenIDFile    string            `yaml:"rocketchat_token_id_file"`
+	JiraAPIURL               *URL              `yaml:"jira_api_url"`
+	PagerDutyURL             *URL              `yaml:"pagerduty_url"`
+	OpsgenieAPIURL           *URL              `yaml:"opsgenie_api_url"`
+	OpsgenieAPIKey           commoncfg.Secret  `yaml:"opsgenie_api_key"`
+	OpsgenieAPIKeyFile       string            `yaml:"opsgenie_api_key_file"`
+	VictorOpsAPIURL          *URL              `yaml:"victorops_api_url"`
+	VictorOpsAPIKey          commoncfg.Secret  `yaml:"victorops_api_key"`
+	VictorOpsAPIKeyFile      string            `yaml:"victorops_api_key_file"`
+	WeChatAPIURL             *URL              `yaml:"wechat_api_url"`
+	WeChatAPISecret          commoncfg.Secret  `yaml:"wechat_api_secret"`
+	WeChatAPISecretFile      string            `yaml:"wechat_api_secret_file"`
+	WeChatAPICorpID          string            `yaml:"wechat_api_corp_id"`
+	WebexAPIURL              *URL              `yaml:"webex_api_url"`
+	MattermostWebhookURL     *URL              `yaml:"mattermost_webhook_url"`
+	MattermostWebhookURLFile string            `yaml:"mattermost_webhook_url_file"`
+	GotifyURL                *URL              `yaml:"gotify_url"`
+	GotifyToken              commoncfg.Secret  `yaml:"gotify_token"`
+	GotifyTokenFile          string            `yaml:"gotify_token_file"`
+	NtfyURL                  *URL              `yaml:"ntfy_url"`
+	NtfyToken                commoncfg.Secret  `yaml:"ntfy_token"`
+	NtfyTokenFile            string            `yaml:"ntfy_token_file"`
 }
 
 const slackMessageURL = "https://slack.com/api/chat.postMessage"
@@ -334,30 +346,36 @@ func mustURL(text string) *URL {
 func (p *parser) readGlobal(n *yaml.Node) {
 	defaultHTTP := commoncfg.DefaultHTTPClientConfig
 	g := &p.global
-	slackApp, telegram, rocketChat, ntfy := mustURL(slackMessageURL), mustURL("https://api.telegram.org"), mustURL("https://open.rocket.chat/"), mustURL("https://ntfy.sh")
+	// These addresses may be null in the file, but are required.
+	addresses := map[**URL]*URL{
+		&g.SlackAppURL:      mustURL(slackMessageURL),
+		&g.TelegramAPIURL:   mustURL("https://api.telegram.org"),
+		&g.RocketChatAPIURL: mustURL("https://open.rocket.chat/"),
+		&g.PagerDutyURL:     mustURL("https://events.pagerduty.com/v2/enqueue"),
+		&g.OpsgenieAPIURL:   mustURL("https://api.opsgenie.com/"),
+		&g.VictorOpsAPIURL:  mustURL("https://alert.victorops.com/integrations/generic/20131114/alert/"),
+		&g.WeChatAPIURL:     mustURL("https://qyapi.weixin.qq.com/cgi-bin/"),
+		&g.WebexAPIURL:      mustURL("https://webexapis.com/v1/messages"),
+		&g.NtfyURL:          mustURL("https://ntfy.sh"),
+	}
 	*g = global{
 		HTTP: &defaultHTTP, SMTPTLS: &commoncfg.TLSConfig{},
 		ResolveTimeout: document.Duration(5 * time.Minute),
 		SMTPHello:      "localhost", SMTPRequireTLS: true,
-		SlackAppURL: slackApp, TelegramAPIURL: telegram, RocketChatAPIURL: rocketChat, NtfyURL: ntfy,
 	}
-	defer func() { p.result.ResolveTimeout = time.Duration(g.ResolveTimeout) }()
+	defer func() {
+		p.result.ResolveTimeout = time.Duration(g.ResolveTimeout)
+		for address, value := range addresses {
+			*address = cmp.Or(*address, value)
+		}
+	}()
 	if document.IsNull(document.Resolve(n)) {
 		return
 	}
 	p.Context = "global"
 	defer func() { p.Context = "" }()
-	var http, smtpTLS, ignored *yaml.Node
-	more := map[string]any{"http_config": &http, "smtp_tls_config": &smtpTLS}
-	for _, name := range unusedGlobals {
-		more[name] = &ignored
-	}
-	found := p.Struct(n, "global", g, more)
-	// These addresses may be null in the file, but are required.
-	g.SlackAppURL = cmp.Or(g.SlackAppURL, slackApp)
-	g.TelegramAPIURL = cmp.Or(g.TelegramAPIURL, telegram)
-	g.RocketChatAPIURL = cmp.Or(g.RocketChatAPIURL, rocketChat)
-	g.NtfyURL = cmp.Or(g.NtfyURL, ntfy)
+	var http, smtpTLS *yaml.Node
+	found := p.Struct(n, "global", g, map[string]any{"http_config": &http, "smtp_tls_config": &smtpTLS})
 	p.NotNegative(found["resolve_timeout"], "resolve_timeout", g.ResolveTimeout < 0)
 	g.HTTP = cmp.Or(p.http(http), g.HTTP)
 	g.SMTPTLS = cmp.Or(p.tls(smtpTLS, "smtp_tls_config"), g.SMTPTLS)
@@ -365,13 +383,14 @@ func (p *parser) readGlobal(n *yaml.Node) {
 	for _, name := range []string{
 		"smtp_auth_password", "smtp_auth_secret", "slack_api_url", "slack_app_token",
 		"telegram_bot_token", "rocketchat_token", "rocketchat_token_id",
+		"opsgenie_api_key", "victorops_api_key", "wechat_api_secret", "mattermost_webhook_url",
 		"gotify_token", "ntfy_token",
 	} {
 		p.orFile(found, name)
 	}
 	if app := first(found, "slack_app_token", "slack_app_token_file"); app != nil && first(found, "slack_api_url", "slack_api_url_file") != nil {
 		// Both are accepted by Alertmanager if the addresses are the same.
-		if g.SlackAPIURL == nil || g.SlackAPIURL.String() != g.SlackAppURL.String() {
+		if g.SlackAPIURL == nil || g.SlackAPIURL.String() != cmp.Or(g.SlackAppURL, addresses[&g.SlackAppURL]).String() {
 			p.Errorf(app, "slack_app_token cannot be used with slack_api_url")
 		}
 	}
@@ -403,6 +422,11 @@ func (p *parser) orFile(found map[string]*yaml.Node, name string) {
 	}
 }
 
+var channelTypes = []string{
+	"discord", "email", "incidentio", "jira", "mattermost", "msteams", "msteamsv2", "opsgenie", "pagerduty", "pushover", "rocketchat",
+	"slack", "sns", "telegram", "victorops", "webex", "webhook", "wechat", "googlechat", "gotify", "ntfy",
+}
+
 func (p *parser) readReceivers(n *yaml.Node) {
 	p.receivers = map[string]bool{}
 	defer func() { p.Context = "" }()
@@ -412,14 +436,13 @@ func (p *parser) readReceivers(n *yaml.Node) {
 			labels     *yaml.Node
 			nodes      = map[string]**yaml.Node{}
 			targets    = map[string]any{"name": &r.Name, "labels": &labels}
-			supported  = []string{"discord", "email", "msteams", "msteamsv2", "rocketchat", "slack", "telegram", "webhook", "googlechat", "gotify", "ntfy"}
 			receiverID = fmt.Sprintf("receivers[%d]", i)
 		)
 		if name := p.Peek(item, "name"); name != "" {
 			receiverID = fmt.Sprintf("receiver %q", name)
 		}
 		p.Context = receiverID
-		for _, kind := range slices.Concat(supported, unsupportedChannels) {
+		for _, kind := range channelTypes {
 			nodes[kind] = new(*yaml.Node)
 			targets[kind+"_configs"] = nodes[kind]
 		}
@@ -435,11 +458,6 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		if name, ok := r.Labels["name"]; ok && name != r.Name {
 			p.Errorf(labels, "the label \"name\" must be the name of the receiver")
 		}
-		for _, kind := range unsupportedChannels {
-			if n := document.Resolve(*nodes[kind]); !document.IsNull(n) && len(n.Content) > 0 {
-				p.Errorf(n, "%s_configs is not supported yet", kind)
-			}
-		}
 		// each calls f for each element of a list of channels.
 		each := func(kind string, f func(n *yaml.Node)) {
 			for i, n := range p.Items(*nodes[kind], kind+"_configs") {
@@ -454,12 +472,22 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		}
 		each("discord", func(n *yaml.Node) { r.Discord = append(r.Discord, p.discord(n)) })
 		each("email", func(n *yaml.Node) { r.Email = append(r.Email, p.email(n)) })
+		each("incidentio", func(n *yaml.Node) { r.Incidentio = append(r.Incidentio, p.incidentio(n)) })
+		each("jira", func(n *yaml.Node) { r.Jira = append(r.Jira, p.jira(n)) })
+		each("mattermost", func(n *yaml.Node) { r.Mattermost = append(r.Mattermost, p.mattermost(n)) })
 		each("msteams", func(n *yaml.Node) { r.MSTeams = append(r.MSTeams, p.msteams(n, "msteams")) })
 		each("msteamsv2", func(n *yaml.Node) { r.MSTeamsV2 = append(r.MSTeamsV2, p.msteams(n, "msteamsv2")) })
+		each("opsgenie", func(n *yaml.Node) { r.Opsgenie = append(r.Opsgenie, p.opsgenie(n)) })
+		each("pagerduty", func(n *yaml.Node) { r.PagerDuty = append(r.PagerDuty, p.pagerduty(n)) })
+		each("pushover", func(n *yaml.Node) { r.Pushover = append(r.Pushover, p.pushover(n)) })
 		each("rocketchat", func(n *yaml.Node) { r.RocketChat = append(r.RocketChat, p.rocketchat(n)) })
 		each("slack", func(n *yaml.Node) { r.Slack = append(r.Slack, p.slack(n)) })
+		each("sns", func(n *yaml.Node) { r.SNS = append(r.SNS, p.sns(n)) })
 		each("telegram", func(n *yaml.Node) { r.Telegram = append(r.Telegram, p.telegram(n)) })
+		each("victorops", func(n *yaml.Node) { r.VictorOps = append(r.VictorOps, p.victorops(n)) })
+		each("webex", func(n *yaml.Node) { r.Webex = append(r.Webex, p.webex(n)) })
 		each("webhook", func(n *yaml.Node) { r.Webhook = append(r.Webhook, p.webhook(n)) })
+		each("wechat", func(n *yaml.Node) { r.WeChat = append(r.WeChat, p.wechat(n)) })
 		each("googlechat", func(n *yaml.Node) { r.GoogleChat = append(r.GoogleChat, p.googlechat(n)) })
 		each("gotify", func(n *yaml.Node) { r.Gotify = append(r.Gotify, p.gotify(n)) })
 		each("ntfy", func(n *yaml.Node) { r.Ntfy = append(r.Ntfy, p.ntfy(n)) })
@@ -760,18 +788,19 @@ func (p *parser) webhook(n *yaml.Node) Webhook {
 			p.FieldError(address, "url", err)
 		}
 	}
-	p.payload(found["payload"])
+	p.payload(found["payload"], "payload")
 	return c
 }
 
-func (p *parser) payload(n *yaml.Node) {
+// payload checks all the texts of a value.
+func (p *parser) payload(n *yaml.Node, what string) {
 	n = document.Resolve(n)
 	if n == nil {
 		return
 	}
-	p.templates.check(p, n, "payload")
+	p.templates.check(p, n, what)
 	for _, child := range n.Content {
-		p.payload(child)
+		p.payload(child, what)
 	}
 }
 

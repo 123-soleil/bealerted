@@ -3,6 +3,12 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- All the channels of Alertmanager 0.35 are available. The new ones are Amazon SNS,
+  incident.io, Jira, Mattermost, Opsgenie, PagerDuty, Pushover, Splunk On-Call (VictorOps),
+  Webex and WeChat.
+
 ## 0.1.0 - 2026-12-24
 
 First version. It can replace vmalert, Prometheus Alertmanager, or both:

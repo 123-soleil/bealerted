@@ -90,6 +90,12 @@ func newSender(channel alertmanager.Channel, agent string) (sender, error) {
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return discord{c, p} })
 	case alertmanager.Email:
 		return email{c}, nil
+	case alertmanager.Incidentio:
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return incidentio{c, p} })
+	case alertmanager.Jira:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return jira{c, p} })
+	case alertmanager.Mattermost:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return mattermost{c, p} })
 	case alertmanager.MSTeams:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender {
 			if channel.Type == "msteamsv2" {
@@ -97,14 +103,28 @@ func newSender(channel alertmanager.Channel, agent string) (sender, error) {
 			}
 			return teamsConnector{c, p}
 		})
+	case alertmanager.Opsgenie:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return opsgenie{c, p} })
+	case alertmanager.PagerDuty:
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return pagerDuty{c, p} })
+	case alertmanager.Pushover:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return pushover{c, p} })
 	case alertmanager.RocketChat:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return rocketChat{c, p} })
 	case alertmanager.Slack:
 		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return slack{c, p} })
+	case alertmanager.SNS:
+		return newSNS(c)
 	case alertmanager.Telegram:
 		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return telegram{c, p} })
+	case alertmanager.VictorOps:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return victorOps{c, p} })
+	case alertmanager.Webex:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return webex{c, p} })
 	case alertmanager.Webhook:
 		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return webhook{c, p} })
+	case alertmanager.WeChat:
+		return withClient(c.HTTP, agent, 0, func(p poster) sender { return &weChat{WeChat: c, poster: p} })
 	case alertmanager.GoogleChat:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return googleChat{c, p} })
 	case alertmanager.Gotify:

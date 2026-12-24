@@ -365,13 +365,10 @@ func (p *Parser) Struct(n *yaml.Node, what string, target any, more map[string]a
 	if targets == nil {
 		targets = map[string]any{}
 	}
-	v := reflect.ValueOf(target).Elem()
 	fields := map[string]reflect.Value{}
-	for i := range v.NumField() {
-		if name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ","); name != "" && name != "-" {
-			fields[name] = v.Field(i)
-			targets[name] = v.Field(i).Addr().Interface()
-		}
+	taggedFields(reflect.ValueOf(target).Elem(), fields)
+	for name, field := range fields {
+		targets[name] = field.Addr().Interface()
 	}
 	found := p.Fields(n, what, targets)
 	for name, value := range found {
@@ -380,6 +377,19 @@ func (p *Parser) Struct(n *yaml.Node, what string, target any, more map[string]a
 		}
 	}
 	return found
+}
+
+// taggedFields gathers the fields with a name, and those of the inline structs.
+func taggedFields(v reflect.Value, fields map[string]reflect.Value) {
+	for i := range v.NumField() {
+		name, options, _ := strings.Cut(v.Type().Field(i).Tag.Get("yaml"), ",")
+		switch {
+		case options == "inline":
+			taggedFields(v.Field(i), fields)
+		case name != "" && name != "-":
+			fields[name] = v.Field(i)
+		}
+	}
 }
 
 // Known reports the unknown fields of a mapping that a type of another library

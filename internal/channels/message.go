@@ -1,11 +1,15 @@
 package channels
 
 import (
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"unicode/utf8"
 
 	amtemplate "github.com/prometheus/alertmanager/template"
+	commoncfg "github.com/prometheus/common/config"
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
@@ -55,6 +59,41 @@ func (m *message) expand(template string, execute func(string, any) (string, err
 	return text
 }
 
+// secret returns a value of the configuration or of a file, which may be a template.
+// Errors do not show it.
+func (m *message) secret(value commoncfg.Secret, file string) (string, error) {
+	text, err := secret(value, file)
+	if err != nil || !strings.Contains(text, "{{") {
+		return text, err
+	}
+	if text, err = m.template.ExecuteTextString(text, m.data); err != nil {
+		return "", errors.New("invalid template in a key")
+	}
+	return strings.TrimSpace(text), nil
+}
+
+// texts expands the values of a mapping.
+func (m *message) texts(templates map[string]string) map[string]string {
+	all := make(map[string]string, len(templates))
+	for name, text := range templates {
+		all[name] = m.text(text)
+	}
+	return all
+}
+
+// value expands all the texts of a value. A text that is a number, a list or a mapping
+// once expanded becomes one.
+func (m *message) value(v any) (any, error) {
+	return amtemplate.DeepCopyWithTemplate(v, func(text string) (string, error) { return m.text(text), m.err })
+}
+
+// firing tells whether at least one alert is active.
+func (m *message) firing() bool { return m.data.Status == string(model.AlertFiring) }
+
+// groupID identifies the group for a server, like Alertmanager: an incident that it
+// opened can be closed.
+func (m *message) groupID() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(m.GroupKey))) }
+
 const ellipsis = "…"
 
 // shorten limits a text to a number of characters: the servers refuse longer ones.
@@ -81,7 +120,7 @@ func (m *message) shortenBytes(what, text string, limit int) string {
 
 // color chooses a color from the status of the alerts.
 func color[T any](m *message, firing, resolved T) T {
-	if m.data.Status == string(model.AlertFiring) {
+	if m.firing() {
 		return firing
 	}
 	return resolved

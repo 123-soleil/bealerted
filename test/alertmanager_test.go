@@ -145,7 +145,6 @@ global:
   telegram_bot_token: bot
   rocketchat_token: token
   rocketchat_token_id_file: /run/id
-  pagerduty_url: https://not.used
 route: {receiver: a}
 receivers:
   - name: a
@@ -252,11 +251,87 @@ receivers:
 	}
 }
 
-func TestAlertmanagerNullAddresses(t *testing.T) {
-	c := parseAlertmanager(t, inReceiver("ntfy_url: , telegram_api_url: , rocketchat_api_url: , slack_app_url: ",
-		"ntfy_configs: [{topic: a}]\n    telegram_configs: [{bot_token: a, chat_id: 1}]\n    rocketchat_configs: [{token: a, token_id: b}]\n    slack_configs: [{app_token: a}]"))
+func TestAlertmanagerMoreChannels(t *testing.T) {
+	c := parseAlertmanager(t, `
+global:
+  http_config: {basic_auth: {username: u, password: p}}
+  jira_api_url: https://jira/rest/api/2
+  pagerduty_url: https://pagerduty
+  opsgenie_api_url: https://opsgenie
+  opsgenie_api_key_file: /run/opsgenie
+  victorops_api_url: https://victorops
+  victorops_api_key: victor
+  wechat_api_url: https://wechat
+  wechat_api_secret: '{{ .Receiver }}'
+  wechat_api_corp_id: corp
+  webex_api_url: https://webex
+  mattermost_webhook_url_file: /run/mattermost
+route: {receiver: a}
+receivers:
+  - name: a
+    incidentio_configs:
+      - {url: 'https://a', alert_source_token: t, timeout: 3s, metadata: {a: b}}
+      - {url_file: f, http_config: {authorization: {credentials: c}}}
+    jira_configs:
+      - {project: P, issue_type: Bug, reopen_duration: 1d, summary: s, description: {enable_update: false}, labels: [a], fields: {a: {b: [c]}}}
+      - {api_url: 'https://other', api_type: cloud, project: P, issue_type: Bug, summary: null, description: {template: d, enable_update: true}}
+    mattermost_configs:
+      - {title: null, attachments: [{title: x, fields: [{title: a, value: b}]}], props: {card: c}, priority: {priority: urgent, requested_ack: true}}
+      - {webhook_url: 'https://a', text: b, fields: [{title: a, value: b}]}
+    opsgenie_configs: [{responders: [{name: a, type: Team}], details: {a: b}}, {api_url: 'https://b', api_key: k, update_alerts: true}]
+    pagerduty_configs:
+      - {routing_key: '{{ .CommonLabels.key }}', details: {firing: x, mine: [1]}, links: [{href: a}], images: [{src: b}], timeout: 1s}
+      - {service_key_file: f, url: 'https://b', source: s}
+    pushover_configs: [{user_key: a, token_file: b, retry: 2m, ttl: 1h}]
+    sns_configs: [{topic_arn: a, attributes: {a: b}, sigv4: {region: r, role_arn: x, tags: {a: b}, use_fips_sts_endpoint: true, service_name: sns}}]
+    victorops_configs: [{routing_key: r, custom_fields: {a: b}}, {routing_key: r, api_key_file: f}]
+    webex_configs: [{room_id: r, http_config: {authorization: {credentials: c}}}]
+    wechat_configs: [{message_type: null}, {api_secret_file: f, corp_id: other, message_type: markdown, send_resolved: true}]
+`)
 	r := c.Receivers[0]
-	for i, address := range []*alertmanager.URL{r.Ntfy[0].URL, r.Telegram[0].APIURL, r.RocketChat[0].APIURL, r.Slack[0].APIURL} {
+	check := func(name string, ok bool, value any) {
+		t.Helper()
+		if !ok {
+			t.Errorf("%s = %+v", name, value)
+		}
+	}
+	i := r.Incidentio
+	check("incident.io", i[0].HTTP.Authorization.Credentials == "t" && i[0].HTTP.BasicAuth == nil && i[0].Timeout == 3*time.Second && i[0].Metadata["a"] == "b" && i[0].SendResolved, i[0])
+	check("incident.io", i[1].URLFile == "f" && i[1].HTTP.Authorization.Credentials == "c", i[1])
+	j := r.Jira
+	check("Jira", j[0].APIURL.String() == "https://jira/rest/api/2" && j[0].APIType == "auto" && time.Duration(j[0].ReopenDuration) == 24*time.Hour && j[0].Summary.Template == "s" &&
+		strings.Contains(j[0].Description.Template, "jira.default.description") && !*j[0].Description.EnableUpdate && reflect.DeepEqual(j[0].Fields, map[string]any{"a": map[string]any{"b": []any{"c"}}}) &&
+		j[0].HTTP.BasicAuth.Username == "u", j[0])
+	check("Jira", j[1].APIURL.String() == "https://other" && j[1].Summary.Template == "" && j[1].Description.Template == "d" && *j[1].Description.EnableUpdate, j[1])
+	m := r.Mattermost
+	check("Mattermost", m[0].WebhookURLFile == "/run/mattermost" && m[0].Title == "" && strings.Contains(m[0].Text, "mattermost.default.text") && m[0].Attachments[0].Fields[0].Value == "b" &&
+		m[0].Card == "c" && m[0].Priority.RequestedAck, m[0])
+	check("Mattermost", m[1].WebhookURL.String() == "https://a" && m[1].WebhookURLFile == "" && m[1].Text == "b" && m[1].Fields[0].Title == "a", m[1])
+	o := r.Opsgenie
+	check("Opsgenie", o[0].APIURL.String() == "https://opsgenie" && o[0].APIKeyFile == "/run/opsgenie" && o[0].Responders[0].Type == "team" && o[0].Details["a"] == "b", o[0])
+	check("Opsgenie", o[1].APIURL.String() == "https://b" && o[1].APIKey == "k" && o[1].APIKeyFile == "" && o[1].UpdateAlerts, o[1])
+	pd := r.PagerDuty
+	check("PagerDuty", pd[0].URL.String() == "https://pagerduty" && pd[0].Details["firing"] == "x" && pd[0].Details["num_firing"] == "{{ .Alerts.Firing | len }}" && len(pd[0].Details) == 5 &&
+		pd[0].Source == pd[0].Client && pd[0].Links[0].Href == "a" && pd[0].Images[0].Src == "b" && pd[0].Timeout == time.Second, pd[0])
+	check("PagerDuty", pd[1].URL.String() == "https://b" && pd[1].Source == "s" && pd[1].ServiceKeyFile == "f" && len(pd[1].Details) == 4, pd[1])
+	check("Pushover", r.Pushover[0].Retry == 2*time.Minute && r.Pushover[0].Expire == time.Hour && r.Pushover[0].TTL == time.Hour && r.Pushover[0].SendResolved, r.Pushover[0])
+	aws := r.SNS[0].AWS
+	check("SNS", aws.Region == "r" && aws.RoleARN == "x" && aws.Tags["a"] == "b" && aws.UseFIPSSTSEndpoint && r.SNS[0].Attributes["a"] == "b", r.SNS[0])
+	check("VictorOps", r.VictorOps[0].APIURL.String() == "https://victorops" && r.VictorOps[0].APIKey == "victor" && r.VictorOps[0].MessageType == "CRITICAL", r.VictorOps[0])
+	check("VictorOps", r.VictorOps[1].APIKey == "" && r.VictorOps[1].APIKeyFile == "f", r.VictorOps[1])
+	check("Webex", r.Webex[0].APIURL.String() == "https://webex" && r.Webex[0].HTTP.Authorization.Credentials == "c", r.Webex[0])
+	w := r.WeChat
+	check("WeChat", w[0].APIURL.String() == "https://wechat" && w[0].APISecret == "{{ .Receiver }}" && w[0].CorpID == "corp" && w[0].MessageType == "text" && !w[0].SendResolved, w[0])
+	check("WeChat", w[1].APISecret == "" && w[1].APISecretFile == "f" && w[1].CorpID == "other" && w[1].SendResolved, w[1])
+}
+
+func TestAlertmanagerNullAddresses(t *testing.T) {
+	c := parseAlertmanager(t, inReceiver("ntfy_url: , telegram_api_url: , rocketchat_api_url: , slack_app_url: , pagerduty_url: , opsgenie_api_url: , victorops_api_url: , wechat_api_url: , webex_api_url: ",
+		"pagerduty_configs: [{routing_key: a}]\n    opsgenie_configs: [{api_key: a}]\n    victorops_configs: [{api_key: a, routing_key: b}]\n    wechat_configs: [{api_secret: a, corp_id: b}]\n"+
+			"    webex_configs: [{room_id: a, http_config: {authorization: {credentials: b}}}]\n    ntfy_configs: [{topic: a}]\n    telegram_configs: [{bot_token: a, chat_id: 1}]\n    rocketchat_configs: [{token: a, token_id: b}]\n    slack_configs: [{app_token: a}]"))
+	r := c.Receivers[0]
+	for i, address := range []*alertmanager.URL{r.Ntfy[0].URL, r.Telegram[0].APIURL, r.RocketChat[0].APIURL, r.Slack[0].APIURL,
+		r.PagerDuty[0].URL, r.Opsgenie[0].APIURL, r.VictorOps[0].APIURL, r.WeChat[0].APIURL, r.Webex[0].APIURL} {
 		if address == nil {
 			t.Errorf("no address for channel %d", i)
 		}
@@ -370,7 +445,6 @@ func TestAlertmanagerErrors(t *testing.T) {
 		{"receiver twice", "route: {receiver: a}\nreceivers: [{name: a}, {name: a}]", `receiver "a": the name is used twice`},
 		{"receiver name", "route: {receiver: a}\nreceivers: [{name: a}, {}]", "receivers[1]: name is required"},
 		{"receiver label", receiver("labels: {name: b}"), `the label "name" must be the name of the receiver`},
-		{"unsupported channel", receiver("pagerduty_configs: [{routing_key: x}]"), `am.yml:5:24: receiver "a": pagerduty_configs is not supported yet`},
 		{"unknown channel", receiver("foo_configs: []"), `unknown field "foo_configs"`},
 		{"null channel", receiver("webhook_configs: [null]"), "webhook_configs must be a list of mappings"},
 
@@ -416,6 +490,50 @@ func TestAlertmanagerErrors(t *testing.T) {
 		{"telegram chat", receiver("telegram_configs: [{bot_token: a}]"), "chat_id or chat_id_file is required"},
 		{"telegram chats", receiver("telegram_configs: [{bot_token: a, chat_id: 1, chat_id_file: b}]"), "chat_id_file cannot be used with chat_id"},
 		{"telegram mode", receiver("telegram_configs: [{bot_token: a, chat_id: 1, parse_mode: b}]"), "parse_mode must be"},
+		{"incident.io", receiver("incidentio_configs: [{alert_source_token: a}]"), "url or url_file is required"},
+		{"incident.io token", receiver("incidentio_configs: [{url: 'https://a'}]"), "alert_source_token is required"},
+		{"incident.io tokens", receiver("incidentio_configs: [{url: 'https://a', alert_source_token: b, http_config: {bearer_token: c}}]"), "alert_source_token cannot be used with another authentication"},
+		{"incident.io metadata", receiver("incidentio_configs: [{url: 'https://a', alert_source_token: b, metadata: {c: '{{ x }}'}}]"), "invalid template in metadata c"},
+		{"jira", receiver("jira_configs: [{project: a, issue_type: b}]"), "api_url is required"},
+		{"jira project", receiver("jira_configs: [{api_url: 'https://a', issue_type: b}]"), "project is required"},
+		{"jira issue type", receiver("jira_configs: [{api_url: 'https://a', project: b}]"), "issue_type is required"},
+		{"jira type", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, api_type: d}]"), "api_type must be auto, cloud or datacenter"},
+		{"jira summary", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, summary: {text: d}}]"), `unknown field "text" in summary`},
+		{"jira summary list", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, summary: [d]}]"), `invalid value for "summary"`},
+		{"jira description", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, description: {template: '{{ x }}'}}]"), "invalid template in template"},
+		{"jira label", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, labels: ['{{ x }}']}]"), "invalid template in labels"},
+		{"jira field", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, fields: {a: ['{{ x }}']}}]"), "invalid template in fields"},
+		{"jira duration", receiver("jira_configs: [{api_url: 'https://a', project: b, issue_type: c, reopen_duration: -1h}]"), "reopen_duration must not be negative"},
+		{"mattermost", receiver("mattermost_configs: [{text: a}]"), "webhook_url is required"},
+		{"mattermost both", receiver("mattermost_configs: [{webhook_url: 'https://a', webhook_url_file: b}]"), "webhook_url_file cannot be used with webhook_url"},
+		{"mattermost field", receiver("mattermost_configs: [{webhook_url: 'https://a', attachments: [{fields: [{title: b}]}]}]"), "title and value are required in fields"},
+		{"mattermost text", receiver("mattermost_configs: [{webhook_url: 'https://a', attachments: [{text: '{{ x }}'}]}]"), "invalid template in text"},
+		{"mattermost priority", receiver("mattermost_configs: [{webhook_url: 'https://a', priority: {level: b}}]"), `unknown field "level" in priority`},
+		{"opsgenie", receiver("opsgenie_configs: [{message: a}]"), "api_key is required"},
+		{"opsgenie responder", receiver("opsgenie_configs: [{api_key: a, responders: [{type: team}]}]"), "id, name or username is required in responders"},
+		{"opsgenie responder type", receiver("opsgenie_configs: [{api_key: a, responders: [{name: b, type: c}]}]"), "must be one of: team, teams"},
+		{"pagerduty", receiver("pagerduty_configs: [{}]"), "routing_key or service_key is required"},
+		{"pagerduty both", receiver("pagerduty_configs: [{routing_key: a, routing_key_file: b}]"), "routing_key_file cannot be used with routing_key"},
+		{"pagerduty details", receiver("pagerduty_configs: [{routing_key: a, details: {b: {c: '{{ x }}'}}}]"), "invalid template in details"},
+		{"pagerduty link", receiver("pagerduty_configs: [{routing_key: a, links: [{url: b}]}]"), `unknown field "url" in links`},
+		{"pushover", receiver("pushover_configs: [{token: a}]"), "user_key or user_key_file is required"},
+		{"pushover token", receiver("pushover_configs: [{user_key: a}]"), "token or token_file is required"},
+		{"pushover format", receiver("pushover_configs: [{user_key: a, token: b, html: true, monospace: true}]"), "monospace cannot be used with html"},
+		{"pushover retry", receiver("pushover_configs: [{user_key: a, token: b, retry: -1s}]"), "retry must not be negative"},
+		{"sns", receiver("sns_configs: [{}]"), "one of topic_arn, phone_number and target_arn is required"},
+		{"sns two targets", receiver("sns_configs: [{topic_arn: a, phone_number: b}]"), "one of topic_arn, phone_number and target_arn is required"},
+		{"sns key", receiver("sns_configs: [{topic_arn: a, sigv4: {access_key: b}}]"), "access_key and secret_key must be used together"},
+		{"sns role", receiver("sns_configs: [{topic_arn: a, sigv4: {tags: {b: c}}}]"), "tags can only be used with role_arn"},
+		{"sns attribute", receiver("sns_configs: [{topic_arn: a, attributes: {b: '{{ x }}'}}]"), "invalid template in attributes"},
+		{"victorops", receiver("victorops_configs: [{routing_key: a}]"), "api_key is required"},
+		{"victorops routing key", receiver("victorops_configs: [{api_key: a}]"), "routing_key is required"},
+		{"victorops field", receiver("victorops_configs: [{api_key: a, routing_key: b, custom_fields: {entity_id: c}}]"), "entity_id cannot be in custom_fields"},
+		{"webex", receiver("webex_configs: [{http_config: {bearer_token: a}}]"), "room_id is required"},
+		{"webex token", receiver("webex_configs: [{room_id: a}]"), "the token of the bot is required"},
+		{"wechat", receiver("wechat_configs: [{corp_id: a}]"), "api_secret is required"},
+		{"wechat corporation", receiver("wechat_configs: [{api_secret: a}]"), "corp_id is required"},
+		{"wechat type", receiver("wechat_configs: [{api_secret: a, corp_id: b, message_type: html}]"), "message_type must be text or markdown"},
+		{"global mattermost", inReceiver("mattermost_webhook_url: 'https://a', mattermost_webhook_url_file: b", ""), "mattermost_webhook_url_file cannot be used"},
 		{"google chat", receiver("googlechat_configs: [{}]"), "webhook_url or webhook_url_file is required"},
 		{"gotify url", receiver("gotify_configs: [{token: a}]"), "url is required"},
 		{"gotify token", receiver("gotify_configs: [{url: 'https://a'}]"), "token is required"},
@@ -449,6 +567,12 @@ func TestAlertmanagerErrorsHideSecrets(t *testing.T) {
 		inReceiver("", "webhook_configs: [{url: 'https://a/SECRET{{ SECRET'}]"),
 		inReceiver("", "discord_configs: [{webhook_url: 'SECRET'}]"),
 		inReceiver("", "telegram_configs: [{chat_id: SECRET}]"),
+		inReceiver("mattermost_webhook_url: SECRET", ""),
+		inReceiver("", "pagerduty_configs: [{routing_key: '{{ SECRET'}]"),
+		inReceiver("", "opsgenie_configs: [{api_key: '{{ SECRET'}]"),
+		inReceiver("", "pushover_configs: [{user_key: '{{ SECRET', token: '{{ SECRET'}]"),
+		inReceiver("", "wechat_configs: [{api_secret: '{{ SECRET', corp_id: a}]"),
+		inReceiver("", "sns_configs: [{topic_arn: a, sigv4: {access_key: b, secret_key: [SECRET]}}]"),
 	} {
 		if _, err := alertmanager.Parse("am.yml", []byte(content)); err == nil || strings.Contains(err.Error(), "SECRET") {
 			t.Errorf("%s: error = %v", content, err)
@@ -522,6 +646,16 @@ receivers:
   - name: a
     discord_configs: [{webhook_url: "http://a"}]
     email_configs: [{to: a@example.com, from: b@example.com, smarthost: "localhost:25"}]
+    incidentio_configs: [{url: "http://a", alert_source_token: a}]
+    jira_configs: [{api_url: "http://a", project: a, issue_type: a}]
+    mattermost_configs: [{webhook_url: "http://a"}]
+    opsgenie_configs: [{api_key: a}]
+    pagerduty_configs: [{routing_key: a}]
+    pushover_configs: [{user_key: a, token: a}]
+    sns_configs: [{topic_arn: a}]
+    victorops_configs: [{api_key: a, routing_key: a}]
+    webex_configs: [{room_id: a, http_config: {bearer_token: a}}]
+    wechat_configs: [{api_secret: a, corp_id: a}]
     msteams_configs: [{webhook_url: "http://a"}]
     msteamsv2_configs: [{webhook_url: "http://a"}]
     rocketchat_configs: [{channel: a, token_id: a, token: a}]
@@ -536,10 +670,14 @@ receivers:
 		got = append(got, fmt.Sprintf("%s %T %v", channel, channel.Config, channel.SendResolved))
 	}
 	want := []string{
-		"discord[0] alertmanager.Discord true", "email[0] alertmanager.Email false", "msteams[0] alertmanager.MSTeams true",
-		"msteamsv2[0] alertmanager.MSTeams true", "rocketchat[0] alertmanager.RocketChat false", "slack[0] alertmanager.Slack false",
-		"slack[1] alertmanager.Slack true", "telegram[0] alertmanager.Telegram true", "webhook[0] alertmanager.Webhook false",
-		"googlechat[0] alertmanager.GoogleChat true", "gotify[0] alertmanager.Gotify true", "ntfy[0] alertmanager.Ntfy true",
+		"discord[0] alertmanager.Discord true", "email[0] alertmanager.Email false", "incidentio[0] alertmanager.Incidentio true",
+		"jira[0] alertmanager.Jira true", "mattermost[0] alertmanager.Mattermost true", "msteams[0] alertmanager.MSTeams true",
+		"msteamsv2[0] alertmanager.MSTeams true", "opsgenie[0] alertmanager.Opsgenie true", "pagerduty[0] alertmanager.PagerDuty true",
+		"pushover[0] alertmanager.Pushover true", "rocketchat[0] alertmanager.RocketChat false", "slack[0] alertmanager.Slack false",
+		"slack[1] alertmanager.Slack true", "sns[0] alertmanager.SNS true", "telegram[0] alertmanager.Telegram true",
+		"victorops[0] alertmanager.VictorOps true", "webex[0] alertmanager.Webex true", "webhook[0] alertmanager.Webhook false",
+		"wechat[0] alertmanager.WeChat false", "googlechat[0] alertmanager.GoogleChat true", "gotify[0] alertmanager.Gotify true",
+		"ntfy[0] alertmanager.Ntfy true",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("channels:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
