@@ -72,11 +72,7 @@ func (c jira) address(path ...string) string { return c.APIURL.JoinPath(path...)
 // do sends a request at once.
 func (c jira) do(ctx context.Context, r request) error {
 	r.headers = map[string]string{"Accept-Language": "en"}
-	send, err := c.request(r)
-	if err != nil {
-		return permanent(err)
-	}
-	return send(ctx)
+	return c.now(ctx, r)
 }
 
 // read decodes the answer of Jira.

@@ -95,12 +95,6 @@ func (c ntfy) prepare(m *message) (attempt, error) {
 	if !exists {
 		return nil, fmt.Errorf("invalid priority %q, want 1 to 5, min, low, default, high or max", text)
 	}
-	var tags []string
-	for tag := range strings.SplitSeq(m.text(c.Tags), ",") {
-		if tag = strings.TrimSpace(tag); tag != "" {
-			tags = append(tags, tag)
-		}
-	}
 	return c.request(request{address: c.URL.String(), body: struct {
 		Topic    string   `json:"topic"`
 		Title    string   `json:"title,omitempty"`
@@ -111,7 +105,7 @@ func (c ntfy) prepare(m *message) (attempt, error) {
 		Icon     string   `json:"icon,omitempty"`
 		Markdown bool     `json:"markdown,omitempty"`
 	}{
-		m.text(c.Topic), m.text(c.Title), m.shortenBytes("message", m.text(c.Message), maxNtfyMessage), priority, tags,
+		m.text(c.Topic), m.text(c.Title), m.shortenBytes("message", m.text(c.Message), maxNtfyMessage), priority, split(m.text(c.Tags)),
 		m.text(c.ClickURL), m.text(c.IconURL), c.Markdown,
 	}})
 }
@@ -132,9 +126,9 @@ func (c pushover) prepare(m *message) (attempt, error) {
 	if err != nil {
 		return nil, err
 	}
-	seconds := func(d time.Duration) string { return strconv.FormatInt(int64(d.Seconds()), 10) }
+	inSeconds := func(d time.Duration) string { return strconv.FormatInt(int64(d.Seconds()), 10) }
 	form := url.Values{
-		"token": {token}, "user": {user}, "priority": {m.text(c.Priority)}, "retry": {seconds(c.Retry)}, "expire": {seconds(c.Expire)},
+		"token": {token}, "user": {user}, "priority": {m.text(c.Priority)}, "retry": {inSeconds(c.Retry)}, "expire": {inSeconds(c.Expire)},
 		"title": {m.shorten("title", m.text(c.Title), 250)}, "url": {m.shorten("url", m.text(c.URL), 512)},
 		"url_title": {m.text(c.URLTitle)}, "device": {m.text(c.Device)}, "sound": {m.text(c.Sound)},
 	}
@@ -151,7 +145,7 @@ func (c pushover) prepare(m *message) (attempt, error) {
 		form.Set("monospace", "1")
 	}
 	if c.TTL >= time.Second {
-		form.Set("ttl", seconds(c.TTL))
+		form.Set("ttl", inSeconds(c.TTL))
 	}
 	return c.request(request{address: pushoverAddress, body: form, refused: func(r reply) error {
 		// Too many requests means that the messages of the month are used.
