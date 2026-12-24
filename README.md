@@ -24,6 +24,7 @@ files you already have.
 | Templates in labels and annotations, and template files | Available |
 | [Replay](https://bealerted.github.io/docs/replay.html): evaluate new rules in the past | Available |
 | Send alerts to an existing Alertmanager | Available |
+| [Service discovery](https://bealerted.github.io/docs/configuration.html#discovery) of the data sources and of the Alertmanagers: DNS, Consul, files, HTTP | Available |
 | Recording rules, and alert state kept across restarts | Available |
 | Configuration reload, metrics and API | Available |
 | Check an Alertmanager configuration file | Available |
@@ -153,6 +154,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   the `--web.config.file` of Prometheus and Alertmanager.
 - `alert_relabel_configs` changes the labels of the alerts, or drops some, with the rules
   of Prometheus or vmalert.
+- `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs` or
+  `static_configs` can replace the `url` of a data source or of an Alertmanager. If the
+  discovery fails, the servers already found are kept.
 - `--templates 'templates/*.tmpl'` gives template files that the labels and annotations of
   the rules can call, as `-rule.templates` in vmalert.
 - A few files accepted by Prometheus or vmalert are

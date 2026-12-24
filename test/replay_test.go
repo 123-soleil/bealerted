@@ -196,7 +196,7 @@ func TestReplayMatchesRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			client, err := datasource.New(c.Datasources[0])
+			client, err := datasource.New(c.Datasources[0], slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatal(err)
 			}

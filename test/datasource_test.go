@@ -5,6 +5,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -36,7 +37,7 @@ func newClient(t *testing.T, kind datasource.Type, address string, edit func(*da
 	if edit != nil {
 		edit(&config)
 	}
-	client, err := datasource.New(config)
+	client, err := datasource.New(config, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +361,7 @@ func TestDatasourceTLS(t *testing.T) {
 		"CA without PEM": {CAFile: empty},
 		"missing key":    {CertFile: ca, KeyFile: ca + "x"},
 	} {
-		if _, err := datasource.New(datasource.Config{Name: "a", Config: httpclient.Config{TLS: settings}}); err == nil || !strings.Contains(err.Error(), `data source "a"`) {
+		if _, err := datasource.New(datasource.Config{Name: "a", Config: httpclient.Config{TLS: settings}}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), `data source "a"`) {
 			t.Errorf("%s: error = %v", name, err)
 		}
 	}

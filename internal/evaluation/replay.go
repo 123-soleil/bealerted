@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"sync"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/config"
@@ -56,6 +57,13 @@ func Replay(ctx context.Context, c *config.Config, files []rules.File, options R
 	e, err := New(&past, files, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return err
+	}
+	var finders sync.WaitGroup
+	defer finders.Wait()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	for _, s := range e.sources {
+		finders.Go(func() { s.client.Run(ctx) })
 	}
 	failures := 0
 	for i, group := range e.groups {

@@ -10,6 +10,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/evaluation"
 )
 
@@ -48,6 +49,9 @@ var (
 	sourceQueries  = desc("datasource_queries_total", "Queries of the rules to the data source, failures included.", "datasource")
 	sourceFailures = desc("datasource_query_failures_total", "Queries of the rules to the data source that failed.", "datasource")
 	sourcePartial  = desc("datasource_partial_results_total", "Queries of the rules with a partial result.", "datasource")
+
+	discoveryServers  = desc("discovery_servers", "Servers found by the discovery of a data source or of Alertmanagers.", "kind", "name")
+	discoveryFailures = desc("discovery_failures_total", "Requests of the discovery that failed. The servers already found are kept.", "kind", "name")
 
 	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, with an Alertmanager configuration.")
 	alertGroups     = desc("alert_groups", "Groups of alerts of all the routes.")
@@ -90,7 +94,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
-		sourceUp, sourceDuration, sourceQueries, sourceFailures, sourcePartial,
+		sourceUp, sourceDuration, sourceQueries, sourceFailures, sourcePartial, discoveryServers, discoveryFailures,
 		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime, clusterPeer, clusterPosition,
 		receiverSent, receiverFailed, receiverFailures,
 	} {
@@ -122,7 +126,17 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	send(reloadTime, gauge, float64(at.Unix()))
 
 	status := c.service.status()
+	found := func(kind, name string, d discovery.Status) {
+		send(discoveryServers, gauge, float64(d.Targets), kind, name)
+		send(discoveryFailures, counter, float64(d.Failures), kind, name)
+	}
+	for name, d := range status.Discoveries {
+		found("alertmanager", name, d)
+	}
 	for _, source := range status.Sources {
+		if source.Discovery != nil {
+			found("datasource", source.Name, *source.Discovery)
+		}
 		if !source.CheckedAt.IsZero() {
 			up := 0.0
 			if source.Up() {

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/query"
@@ -43,6 +44,9 @@ type Config struct {
 	Name string
 	Type Type
 	httpclient.Config
+	// Discovery finds the addresses of several servers with the same data, that share the
+	// other settings. The URL is nil. It is nil for a single server.
+	Discovery *discovery.Config
 }
 
 // Query is an expression to evaluate.

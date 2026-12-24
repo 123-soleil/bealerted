@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/rules"
 )
 
@@ -16,6 +17,9 @@ type Status struct {
 	// Alertmanagers and RemoteWrite describe what is sent to each server.
 	Alertmanagers []delivery.Status
 	RemoteWrite   []delivery.Status
+	// Discoveries has the discovery of each group of Alertmanagers, by name. Those of the
+	// data sources are in Sources.
+	Discoveries map[string]discovery.Status
 }
 
 // GroupStatus describes a group and its evaluations.
@@ -43,7 +47,7 @@ func (e *Engine) Status() Status {
 	e.mu.RLock()
 	groups, sources, notifier, writer := e.groups, e.sources, e.notifier, e.writer
 	e.mu.RUnlock()
-	status := Status{Alertmanagers: notifier.Status(), RemoteWrite: writer.Status()}
+	status := Status{Alertmanagers: notifier.Status(), Discoveries: notifier.Discoveries(), RemoteWrite: writer.Status()}
 	for _, s := range sources {
 		status.Sources = append(status.Sources, s.status())
 	}

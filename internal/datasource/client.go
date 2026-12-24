@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"net/http"
@@ -21,18 +22,18 @@ const maxResponse = 256 << 20
 
 // Client queries a data source. It can be used concurrently.
 type Client struct {
-	config Config
-	http   *httpclient.Client
+	config  Config
+	servers *servers
 }
 
 // New returns a client for a data source. It fails if the certificates cannot be
-// read.
-func New(config Config) (*Client, error) {
-	client, err := httpclient.New(config.Config)
+// read. With a discovery, Run must be called too.
+func New(config Config, log *slog.Logger) (*Client, error) {
+	s, err := newServers(config, log)
 	if err != nil {
 		return nil, fmt.Errorf("data source %q: %w", config.Name, err)
 	}
-	return &Client{config: config, http: client}, nil
+	return &Client{config: config, servers: s}, nil
 }
 
 // Name returns the name of the data source.
@@ -62,7 +63,7 @@ func (c *Client) query(ctx context.Context, q Query) (Result, error) {
 
 // post sends a query and returns the body of the answer.
 func (c *Client) post(ctx context.Context, path string, form url.Values, q Query) ([]byte, error) {
-	answer, err := c.http.Post(ctx, httpclient.Request{
+	answer, err := c.servers.post(ctx, httpclient.Request{
 		Path:        path,
 		ContentType: "application/x-www-form-urlencoded",
 		Body:        []byte(form.Encode()),
