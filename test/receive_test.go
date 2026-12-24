@@ -414,7 +414,7 @@ func (r *running) serve(s *service.Service) {
 		r.t.Fatal(err)
 	}
 	r.url = "http://" + listener.Addr().String()
-	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, listener, r.signals) })
+	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, r.signals, listener) })
 	r.t.Cleanup(r.stop)
 }
 

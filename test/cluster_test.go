@@ -328,7 +328,7 @@ func (m *members) start(i int) {
 		}
 	}
 	r.url = m.peers[i].String()
-	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, listener, r.signals) })
+	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, r.signals, listener) })
 	m.t.Cleanup(r.stop)
 }
 

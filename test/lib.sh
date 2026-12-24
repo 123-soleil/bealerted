@@ -53,7 +53,7 @@ routing() { # <name of a second receiver>
 	printf 'route: {receiver: test, group_by: [alertname], group_wait: 0s, group_interval: 1s}\nreceivers: [{name: test, webhook_configs: [{url: "http://127.0.0.1:%s"}]}, {name: %s}]\n' "$HOOK" "$1"
 }
 configuration() { # the same, for the configuration of bealerted
-	printf 'web: {listen: "127.0.0.1:18880"}\n'
+	printf 'web: {listen: "127.0.0.1:18880"%s}\n' "${SOCKET:+, socket: $SOCKET}"
 	routing "$1"
 }
 reloaded() { curl -fsS --max-time 5 "$API/api/v2/receivers" | grep -q "\"$1\""; }

@@ -122,7 +122,7 @@ func (s *Service) getSilence(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) setSilence(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("silence refused", "from", r.RemoteAddr, "error", logText(err.Error()))
+		s.log.Warn("silence refused", "from", client(r), "error", logText(err.Error()))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxSilenceBody))

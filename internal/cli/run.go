@@ -26,6 +26,7 @@ import (
 
 const (
 	defaultListen            = "localhost:8880"
+	defaultSocketMode        = 0o660
 	defaultStorage           = "data"
 	defaultHistoryRetention  = 90 * 24 * time.Hour
 	defaultNotifierRetention = 30 * 24 * time.Hour
@@ -35,7 +36,7 @@ const (
 // configuration.
 type runOptions struct {
 	configFile, alertmanagerFile, webFile string
-	external, listen, storage             string
+	external, listen, socket, storage     string
 	templates                             *[]string
 	logNotifications                      bool
 	retention, notifierRetention          model.Duration
@@ -47,7 +48,7 @@ type runOptions struct {
 
 // settingNames has the setting of the configuration that each option replaces.
 var settingNames = map[string][]string{
-	"listen": {"web.listen"}, "web-config-file": {"web", "web.config_file"}, "storage-path": {"storage.path"},
+	"listen": {"web.listen"}, "socket": {"web.socket"}, "web-config-file": {"web", "web.config_file"}, "storage-path": {"storage.path"},
 	"history-retention": {"storage.history_retention"}, "notifier-retention": {"storage.notifier_retention"},
 	"log-notifications": {"log_notifications"},
 }
@@ -62,6 +63,7 @@ func runCommand(ctx context.Context, args []string, version string, stderr io.Wr
 	flags.StringVar(&o.webFile, "web-config-file", "", "")
 	flags.StringVar(&o.external, "external-url", "", "")
 	flags.StringVar(&o.listen, "listen", "", "")
+	flags.StringVar(&o.socket, "socket", "", "")
 	flags.StringVar(&o.storage, "storage-path", "", "")
 	o.templates = repeated(flags, "templates")
 	flags.BoolVar(&o.logNotifications, "log-notifications", false, "")
@@ -147,6 +149,12 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 		storage = "" // Only the history would use it.
 	}
 	replace("listen", &s.Listen, o.listen, defaultListen)
+	if o.set["socket"] {
+		s.Socket = o.socket
+	}
+	if s.SocketMode == 0 {
+		s.SocketMode = defaultSocketMode
+	}
 	replace("storage-path", &s.StoragePath, o.storage, storage)
 	keep := func(name string, target **time.Duration, value model.Duration, byDefault time.Duration) {
 		if o.set[name] {
@@ -196,8 +204,8 @@ func (o *runOptions) check(s config.Settings, notifies bool) error {
 		return errors.New("--external-url needs " + routes)
 	case !notifies && s.LogNotifications:
 		return errors.New("log_notifications, or --log-notifications, needs " + routes)
-	case *s.Listen == "" && (s.WebFile != "" || s.WebInline):
-		return errors.New("the web configuration needs --listen, or listen in the section web: there is nothing to protect")
+	case *s.Listen == "" && s.Socket == "" && (s.WebFile != "" || s.WebInline):
+		return errors.New("the web configuration needs --listen or --socket, or listen or socket in the section web: there is nothing to protect")
 	case len(c.Peers) == 0 && (c.TokenFile != "" || c.PeerTimeout != cluster.DefaultPeerTimeout || c.TLS != httpclient.TLS{}):
 		return errors.New("the other --cluster options need --cluster-peer, or peers in the section cluster")
 	case (c.TLS.CertFile == "") != (c.TLS.KeyFile == ""):
@@ -208,7 +216,7 @@ func (o *runOptions) check(s config.Settings, notifies bool) error {
 		return errors.New("a cluster needs " + routes + ": instances that only evaluate rules have nothing to share")
 	case s.LogNotifications:
 		return errors.New("a cluster cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
-	case *s.Listen == "":
+	case *s.Listen == "" && s.Socket == "":
 		return errors.New("a cluster needs --listen, or listen in the section web, for the other instances")
 	case c.PeerTimeout < time.Second:
 		return errors.New("--cluster-peer-timeout must be at least 1s")
@@ -247,9 +255,8 @@ func run(ctx context.Context, options service.Options, settings config.Settings,
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
 	log := slog.New(slog.NewTextHandler(stderr, nil))
-	address := *settings.Listen
-	if !evaluates && address == "" {
-		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
+	if !evaluates && *settings.Listen == "" && settings.Socket == "" {
+		return fail(errors.New("without rules, --listen must have an address to receive alerts, or --socket a path"))
 	}
 	var err error
 	if options.Web, err = loadWeb(options.Config, settings, log); err != nil {
@@ -266,21 +273,17 @@ func run(ctx context.Context, options service.Options, settings config.Settings,
 	if options.PeerToken, err = settings.Cluster.PeerToken(); err != nil {
 		return fail(err)
 	}
-	var listener net.Listener
-	if address != "" {
-		if listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", address); err != nil {
-			return fail(err)
-		}
+	listeners, err := listen(ctx, settings)
+	if err != nil {
+		return fail(err)
 	}
 	// Last, as it takes the storage.
 	s, err := service.New(options, log)
 	if err != nil {
-		if listener != nil {
-			_ = listener.Close()
-		}
+		closeAll(listeners)
 		return fail(err)
 	}
-	s.Run(ctx, listener, reload)
+	s.Run(ctx, reload, listeners...)
 	return 0
 }
 

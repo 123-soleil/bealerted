@@ -14,9 +14,13 @@ change the configuration or the behavior: read its notes before an upgrade.
 - What only the command line had can also be in the configuration: `rule_files`,
   `rule_templates`, `web` (address, HTTPS and passwords), `storage`, `cluster` and
   `log_notifications`. An option of the command line wins over the configuration.
+- The API, ba-ui and the metrics can also use a Unix socket, in addition to the TCP address or
+  instead of it: `socket` and `socket_mode` in `web`, or `--socket`. The passwords and HTTPS
+  also apply to it.
 - `check`, `replay` and `test-receiver` use what the configuration has, without other options.
 - Packages: a new installation starts with `/etc/bealerted/bealerted.yml`. An upgrade keeps
-  the options that you have, even if you never changed them.
+  the options that you have, even if you never changed them. The service has the directory
+  `/run/bealerted` for its socket.
 
 ## 0.5.0 - 2026-12-24
 
