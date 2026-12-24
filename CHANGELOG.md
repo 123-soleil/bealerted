@@ -19,6 +19,11 @@ change the configuration or the behavior: read its notes before an upgrade.
 - `bealerted replay` evaluates rules in the past, like `-replay.timeFrom` in vmalert: it
   writes the series of the recording rules and the states of the alerts that `run` would
   have written.
+- Service discovery of the data sources and of the Alertmanagers, with the settings of
+  Prometheus: `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs`,
+  `static_configs` and `relabel_configs`. An Alertmanager that appears receives the current
+  alerts at once. If a data source has several servers, another one is used when the first
+  one is down.
 - The patterns of files accept `**` for any number of directories, and `{a,b}`, as in vmalert.
   `rules/**/*.yml` only matched one level of directories until now.
 - bealerted warns when it starts if anyone on the network can use its API.

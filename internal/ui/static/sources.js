@@ -4,6 +4,7 @@ const states = { up: 'inactive', down: 'firing', unknown: 'muted' }
 const products = { prometheus: 'Prometheus', victoriametrics: 'VictoriaMetrics', victorialogs: 'VictoriaLogs' }
 // The name is already on the page.
 const short = error => error.replace(/^data source "[^"]*": /, '')
+const address = s => s.address || 'no server found'
 const milliseconds = seconds => seconds < 0.001 ? 'less than 1 ms' : seconds < 1 ? `${Math.round(seconds * 1000)} ms` : `${seconds.toFixed(1)} s`
 
 export default {
@@ -19,7 +20,7 @@ export default {
     const words = page.get('search').toLowerCase().split(/\s+/).filter(Boolean)
     if (name && page.once('link')) page.opened.add('source ' + name)
     const kept = sources.filter(s => {
-      const all = [s.name, s.address, s.lastError, s.lastFailure].join('\n').toLowerCase()
+      const all = [s.name, address(s), s.lastError, s.lastFailure].join('\n').toLowerCase()
       return (!state || s.state === state) && (!type || s.type === type) && (!name || s.name === name) && words.every(word => all.includes(word))
     })
     const up = list => `${list.filter(s => s.state === 'up').length} / ${list.length}`
@@ -29,7 +30,7 @@ export default {
       kept.length === 0 && h('p', { class: 'block empty' }, 'No data source matches the filters.'),
       page.limit(kept, s => h('div', { class: 'block source ' + states[s.state] }, fold(page, 'source ' + s.name, {
         state: states[s.state],
-        name: [s.name, h('small', {}, `${products[s.type]}, ${s.address}`), s.lastError && h('small', { class: 'failure' }, short(s.lastError))],
+        name: [s.name, h('small', {}, `${products[s.type]}, ${address(s)}`), s.lastError && h('small', { class: 'failure' }, short(s.lastError))],
         badges: [
           s.failures > 0 && h('span', {}, count(s.failures, 'failed query', 'failed queries')),
           s.lastCheck && h('span', {}, `checked ${since(s.lastCheck)} ago in ${milliseconds(s.checkDuration)}`),
@@ -44,7 +45,8 @@ export default {
 function details(s) {
   return h('div', { class: 'details' },
     facts([
-      ['Address', s.address],
+      ['Address', address(s)],
+      s.discovery && ['Discovery', count(s.discovery.servers, 'server'), s.discovery.error && h('div', { class: 'failure' }, s.discovery.error)],
       ['Query language', s.language],
       ['Last check', s.lastCheck ? `${time(s.lastCheck)}, in ${milliseconds(s.checkDuration)}` : 'not yet'],
       s.since && [s.state === 'up' ? 'Up since' : 'Down since', `${time(s.since)}, ${since(s.since)}`],

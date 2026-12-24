@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -106,10 +107,14 @@ func (t TLS) Load() (*tls.Config, error) {
 	return config, nil
 }
 
-// Request is a POST request that can safely be sent twice.
+// Request is a request that can safely be sent twice.
 type Request struct {
+	// Method is POST if it is empty.
+	Method string
 	// Path is added to the one of the server.
-	Path        string
+	Path string
+	// Query is added to the parameters of the server.
+	Query       url.Values
 	ContentType string
 	Body        []byte
 	// Headers are added to those of the server, and replace the ones with the
@@ -136,8 +141,14 @@ func (r *Response) Error() error {
 	return fmt.Errorf("HTTP status %s: %s", r.Status, text)
 }
 
-// Post sends a request. Errors never show secrets.
+// Post sends a POST request, see Do.
 func (c *Client) Post(ctx context.Context, r Request) (*Response, error) {
+	r.Method = http.MethodPost
+	return c.Do(ctx, r)
+}
+
+// Do sends a request. Errors never show secrets.
+func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
 	defer cancel()
 	request, err := c.request(ctx, r)
@@ -172,11 +183,19 @@ func (c *Client) explain(ctx context.Context, err error) error {
 }
 
 func (c *Client) request(ctx context.Context, r Request) (*http.Request, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL.JoinPath(r.Path).String(), bytes.NewReader(r.Body))
+	address := c.config.URL.JoinPath(r.Path)
+	if len(r.Query) > 0 {
+		query := address.Query()
+		maps.Copy(query, r.Query)
+		address.RawQuery = query.Encode()
+	}
+	request, err := http.NewRequestWithContext(ctx, r.Method, address.String(), bytes.NewReader(r.Body))
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Content-Type", r.ContentType)
+	if r.ContentType != "" {
+		request.Header.Set("Content-Type", r.ContentType)
+	}
 	// Not sent, but tells net/http that the request can be sent again when the
 	// server has closed an idle connection.
 	request.Header["Idempotency-Key"] = []string{}

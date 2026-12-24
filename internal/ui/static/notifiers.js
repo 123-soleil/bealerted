@@ -1,4 +1,4 @@
-import { api, badge, count, fold, h } from './lib.js'
+import { api, badge, count, facts, fold, h } from './lib.js'
 
 export const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {},
   h('thead', {}, h('tr', {}, heads.map((t, i) => h('th', { scope: 'col', class: i ? 'number' : undefined }, t)))),
@@ -25,7 +25,9 @@ export default {
         })
       }),
       status.alertmanagers.length > 0 && h('section', { class: 'block card' }, h('h2', {}, count(status.alertmanagers.length, 'Alertmanager')), serverTable(status.alertmanagers)),
-      status.receivers.length + status.alertmanagers.length === 0 && h('p', { class: 'block empty' }, 'This bealerted notifies nobody: its alerts are only logged.'),
+      status.discoveries.length > 0 && h('section', { class: 'block card' }, h('h2', {}, 'Discovery of the Alertmanagers'), h('div', { class: 'details' }, facts(status.discoveries.map(d =>
+        [d.name, count(d.servers, 'Alertmanager'), d.error && h('div', { class: 'failure' }, d.error)])))),
+      status.receivers.length + status.alertmanagers.length + status.discoveries.length === 0 && h('p', { class: 'block empty' }, 'This bealerted notifies nobody: its alerts are only logged.'),
       h('p', { class: 'totals' }, 'Counted since bealerted started.'),
     ]
   },

@@ -278,6 +278,25 @@ try {
       fs.writeFileSync(rules, content)
       await shot('status')
     },
+    async 'servers of a discovery'() {
+      const host = source.replace('http://', '')
+      const found = await start('--config', file('found.yml', `datasources: [{name: metrics, type: prometheus, static_configs: [{targets: ["${host}"]}]}, {name: empty, type: prometheus, file_sd_configs: [{files: [none.json]}]}]
+remote_write: [{name: w, url: "${source}/write"}]
+restore_from: metrics
+alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: lost, file_sd_configs: [{files: [none.json]}]}]
+`), rules)
+      await visit(found, 'sources')
+      await has('Up: 1 / 2')
+      await has('no server found')
+      await click('empty', 'main')
+      await has('no such file')
+      await shot('discovery-sources')
+      await visit(found, 'notifiers')
+      await has('Discovery of the Alertmanagers')
+      await has(`main/${host}`)
+      await has('no such file')
+      await shot('discovery-notifiers')
+    },
     async 'settings: theme and time zone'() {
       await visit(base, 'status')
       await has('Storage')

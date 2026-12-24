@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/relabel"
@@ -30,6 +31,9 @@ type Config struct {
 	// Name identifies the Alertmanager in the logs.
 	Name string
 	httpclient.Config
+	// Discovery finds the addresses of several Alertmanagers, that share the other
+	// settings. The URL is nil. It is nil for a single Alertmanager.
+	Discovery *discovery.Config
 	// Relabel is only for this Alertmanager, after the common rules.
 	Relabel relabel.Rules
 }
@@ -55,7 +59,7 @@ type Manager struct {
 	labels  map[string]string
 	relabel relabel.Rules
 	source  string
-	senders []*sender
+	groups  []*group
 	local   []Local
 	// merged is about the alerts for local, each sender has its own.
 	merged merged
@@ -70,13 +74,11 @@ type Local func(alerts []Alert)
 func New(configs []Config, externalLabels map[string]string, rules relabel.Rules, source string, log *slog.Logger, local ...Local) (*Manager, error) {
 	m := &Manager{labels: externalLabels, relabel: rules, source: source, local: local}
 	for _, config := range configs {
-		client, err := httpclient.New(config.Config)
+		g, err := newGroup(config, len(rules) > 0, log)
 		if err != nil {
 			return nil, fmt.Errorf("Alertmanager %q: %w", config.Name, err) //nolint:staticcheck // It is a name.
 		}
-		s := &sender{name: config.Name, client: client, relabel: config.Relabel, merges: len(rules)+len(config.Relabel) > 0, log: log.With("alertmanager", config.Name), pending: map[string]*item{}}
-		s.loop = delivery.New("alerts", s.log, s.sendBatch)
-		m.senders = append(m.senders, s)
+		m.groups = append(m.groups, g)
 	}
 	return m, nil
 }
@@ -91,7 +93,7 @@ func (m *Manager) link(labels map[string]string) string {
 
 // Send plans the sending of alerts and returns at once.
 func (m *Manager) Send(alerts ...Alert) {
-	if len(alerts) == 0 || len(m.senders)+len(m.local) == 0 {
+	if len(alerts) == 0 || len(m.groups)+len(m.local) == 0 {
 		return
 	}
 	complete := make([]labeled, 0, len(alerts))
@@ -107,8 +109,8 @@ func (m *Manager) Send(alerts ...Alert) {
 			complete = append(complete, labeled{original: original, tenant: fmt.Sprintf("%q", alert.Headers), Alert: alert})
 		}
 	}
-	for _, s := range m.senders {
-		s.send(complete)
+	for _, g := range m.groups {
+		g.send(complete)
 	}
 	if len(m.local) == 0 {
 		return
@@ -161,8 +163,8 @@ func (s *sender) send(alerts []labeled) {
 // or Adopt.
 func (m *Manager) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	for _, s := range m.senders {
-		wg.Go(func() { s.loop.Run(ctx) })
+	for _, g := range m.groups {
+		wg.Go(func() { g.run(ctx) })
 	}
 	wg.Wait()
 }
@@ -170,7 +172,7 @@ func (m *Manager) Run(ctx context.Context) {
 // Flush tries once to send what remains, after the end of Run.
 func (m *Manager) Flush() {
 	var wg sync.WaitGroup
-	for _, s := range m.senders {
+	for _, s := range m.senders() {
 		wg.Go(s.loop.Flush)
 	}
 	wg.Wait()
@@ -180,22 +182,45 @@ func (m *Manager) Flush() {
 // one, which must be stopped. It must be called before Run.
 func (m *Manager) Adopt(old *Manager) {
 	m.merged.adopt(&old.merged)
-	for _, s := range m.senders {
-		for _, previous := range old.senders {
-			if s.name == previous.name {
-				s.adopt(previous)
+	previous := old.senders()
+	for _, g := range m.groups {
+		for _, other := range old.groups {
+			if g.config.Name == other.config.Name {
+				g.adopt(other, previous)
 			}
 		}
 	}
 }
 
-// Status returns the state of the deliveries to each server.
-func (m *Manager) Status() []delivery.Status {
-	list := make([]delivery.Status, len(m.senders))
-	for i, s := range m.senders {
-		list[i] = s.status()
+// senders returns those of all the groups.
+func (m *Manager) senders() []*sender {
+	var list []*sender
+	for _, g := range m.groups {
+		g.mu.Lock()
+		list = append(list, g.senders...)
+		g.mu.Unlock()
 	}
 	return list
+}
+
+// Status returns the state of the deliveries to each server.
+func (m *Manager) Status() []delivery.Status {
+	list := []delivery.Status{}
+	for _, s := range m.senders() {
+		list = append(list, s.status())
+	}
+	return list
+}
+
+// Discoveries returns the state of those that find Alertmanagers, by name.
+func (m *Manager) Discoveries() map[string]discovery.Status {
+	all := map[string]discovery.Status{}
+	for _, g := range m.groups {
+		if g.finder != nil {
+			all[g.config.Name] = g.finder.Status()
+		}
+	}
+	return all
 }
 
 type payload struct {
@@ -218,8 +243,10 @@ type item struct {
 // until it is sent: a server that is down does not lose alerts, and receives each
 // one only once when it is back.
 type sender struct {
-	name   string
-	client *httpclient.Client
+	name string
+	// address identifies a server of a discovery. Never show it: its path may be a secret.
+	address string
+	client  *httpclient.Client
 	// relabel is only for this server.
 	relabel relabel.Rules
 	// merges tells whether relabeling can make alerts identical.
@@ -227,6 +254,8 @@ type sender struct {
 	merged merged
 	log    *slog.Logger
 	loop   *delivery.Loop
+	// stop ends the loop of a server that does not exist anymore.
+	stop context.CancelFunc
 
 	mu      sync.Mutex
 	pending map[string]*item

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/rules"
 )
@@ -66,10 +67,12 @@ type SourceStatus struct {
 	// Address has no path and no parameter, which may hold a secret.
 	Address       string
 	Groups, Rules int
+	// Discovery is nil if the address is in the configuration.
+	Discovery *discovery.Status
 }
 
 func newSource(config datasource.Config, log *slog.Logger) (*source, error) {
-	client, err := datasource.New(config)
+	client, err := datasource.New(config, log)
 	if err != nil {
 		return nil, err
 	}
@@ -103,8 +106,11 @@ func (s *source) Query(ctx context.Context, q datasource.Query) (datasource.Resu
 	return result, err
 }
 
-// run checks the data source until the context is done.
+// run checks the data source until the context is done, and finds its servers.
 func (s *source) run(ctx context.Context) {
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	wg.Go(func() { s.client.Run(ctx) })
 	for {
 		s.mu.Lock()
 		last := s.health.CheckedAt
@@ -154,6 +160,7 @@ func (s *source) check(ctx context.Context) {
 // password makes it unknown.
 func (s *source) adopt(old *source) {
 	if reflect.DeepEqual(s.config, old.config) {
+		s.client.Adopt(old.client)
 		s.health = old.health
 	}
 }
@@ -163,6 +170,6 @@ func (s *source) status() SourceStatus {
 	defer s.mu.Unlock()
 	return SourceStatus{
 		SourceHealth: s.health, Name: s.config.Name, Type: s.config.Type,
-		Address: s.config.URL.Scheme + "://" + s.config.URL.Host, Groups: s.groups, Rules: s.rules,
+		Address: s.client.Address(), Discovery: s.client.Discovery(), Groups: s.groups, Rules: s.rules,
 	}
 }

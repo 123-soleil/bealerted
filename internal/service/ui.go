@@ -1,7 +1,9 @@
 package service
 
 import (
+	"maps"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/delivery"
@@ -46,6 +48,13 @@ func newUIServers(list []delivery.Status) []uiServer {
 	return servers
 }
 
+// uiDiscovery is the state of the discovery of some servers.
+type uiDiscovery struct {
+	Name    string `json:"name,omitempty"`
+	Servers int    `json:"servers"`
+	Error   string `json:"error"`
+}
+
 type uiFile struct {
 	Name    string    `json:"name"`
 	Saved   bool      `json:"saved"`
@@ -81,13 +90,20 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 		ReloadFailed     bool         `json:"reloadFailed"`
 		Receivers        []uiReceiver `json:"receivers"`
 		Alertmanagers    []uiServer   `json:"alertmanagers"`
-		RemoteWrite      []uiServer   `json:"remoteWrite"`
-		Storage          []uiFile     `json:"storage"`
-		Cluster          *uiCluster   `json:"cluster"`
+		// Discoveries are those of the Alertmanagers.
+		Discoveries []uiDiscovery `json:"discoveries"`
+		RemoteWrite []uiServer    `json:"remoteWrite"`
+		Storage     []uiFile      `json:"storage"`
+		Cluster     *uiCluster    `json:"cluster"`
 	}{
 		Version: s.options.Version, Rules: s.engine != nil, Notifications: routing != nil, LogNotifications: s.options.LogNotifications,
 		StartedAt: s.startedAt, ReloadedAt: reloadedAt, ReloadFailed: failed,
 		Receivers: []uiReceiver{}, Alertmanagers: newUIServers(engine.Alertmanagers), RemoteWrite: newUIServers(engine.RemoteWrite), Storage: []uiFile{},
+	}
+	answer.Discoveries = []uiDiscovery{}
+	for _, name := range slices.Sorted(maps.Keys(engine.Discoveries)) {
+		d := engine.Discoveries[name]
+		answer.Discoveries = append(answer.Discoveries, uiDiscovery{name, d.Targets, d.LastError})
 	}
 	if routing != nil {
 		counters := map[[2]string]uiChannel{}
@@ -122,7 +138,10 @@ type uiSource struct {
 	Type     string `json:"type"`
 	Language string `json:"language"`
 	// Address has no path and no parameter, which may hold a secret.
+	// With a discovery, it is the server that receives the queries, or empty.
 	Address string `json:"address"`
+	// Discovery is null if the address is in the configuration.
+	Discovery *uiDiscovery `json:"discovery"`
 	// State is up, down or unknown.
 	State         string    `json:"state"`
 	Since         time.Time `json:"since,omitzero"`
@@ -148,8 +167,13 @@ func (s *Service) uiSources(w http.ResponseWriter, _ *http.Request) {
 		} else if source.Up() {
 			state = "up"
 		}
+		var found *uiDiscovery
+		if d := source.Discovery; d != nil {
+			found = &uiDiscovery{Servers: d.Targets, Error: d.LastError}
+		}
 		list = append(list, uiSource{
-			Name: source.Name, Type: string(source.Type), Language: string(source.Type.Language()), Address: source.Address,
+			Discovery: found,
+			Name:      source.Name, Type: string(source.Type), Language: string(source.Type.Language()), Address: source.Address,
 			State: state, Since: source.Since, LastCheck: source.CheckedAt, CheckDuration: source.CheckDuration.Seconds(), LastError: source.CheckError,
 			Groups: source.Groups, Rules: source.Rules, Queries: source.Queries, Failures: source.Failures, Partial: source.Partial,
 			LastFailure: source.LastFailure, LastFailureAt: source.LastFailureAt,
