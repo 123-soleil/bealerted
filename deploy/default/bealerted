@@ -12,5 +12,8 @@ ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml"
 # For both:
 #ARGS="--config /etc/bealerted/bealerted.yml --alertmanager-config /etc/bealerted/alertmanager.yml /etc/bealerted/rules/*.yml"
 
+# For a cluster, add the address of every instance, and accept their connections:
+#   --listen :8880 --cluster-peer http://alerts-1:8880 --cluster-peer http://alerts-2:8880
+
 # The files can use environment variables: %{METRICS_TOKEN} is replaced with this value.
 #METRICS_TOKEN=

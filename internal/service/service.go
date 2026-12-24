@@ -19,6 +19,7 @@ import (
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
 	"github.com/bealerted/bealerted/internal/channels"
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/evaluation"
@@ -44,7 +45,13 @@ type Options struct {
 	// Storage is the directory that keeps the silences, the alerts and what was notified
 	// across restarts. Without it, they are only in memory.
 	Storage string
-	Version string
+	// Peers are the other instances of the cluster. There is no cluster without them.
+	Peers []*url.URL
+	// PeerToken protects what the instances share, if it is not empty. PeerTimeout is
+	// how long an instance waits for each of those before it.
+	PeerToken   string
+	PeerTimeout time.Duration
+	Version     string
 }
 
 // Service is a running bealerted.
@@ -63,7 +70,9 @@ type Service struct {
 	inhibitor *inhibit.Inhibitor
 	// persistence is nil without storage.
 	persistence *persistence
-	received    struct{ firing, resolved, invalid atomic.Uint64 }
+	// cluster is nil if this instance is alone.
+	cluster  *cluster.Cluster
+	received struct{ firing, resolved, invalid atomic.Uint64 }
 
 	// reloading is held during a reload.
 	reloading sync.Mutex
@@ -98,6 +107,11 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			s.inhibitor.Add(alerts) // First, as these alerts may mute each other.
 			s.dispatcher.Add(alerts)
 		})
+	}
+	if len(options.Peers) > 0 {
+		if err := s.joinCluster(); err != nil {
+			return nil, err
+		}
 	}
 	if files.config != nil {
 		var local []notify.Local
@@ -255,6 +269,9 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 			}
 		}
 	})
+	if s.cluster != nil {
+		wg.Go(func() { s.cluster.Run(ctx) })
+	}
 	if listener != nil {
 		server := &http.Server{
 			Handler:           s.Handler(),
