@@ -8,6 +8,9 @@ change the configuration or the behavior: read its notes before an upgrade.
 - Test of the channels of a receiver: `bealerted test-receiver`, or **Send a test** on the
   page Notifiers of ba-ui, sends a test alert, then its end, and shows the result of each
   channel.
+- Unit tests of rules: `bealerted test-rules` runs the files of `promtool test rules` and
+  `vmalert-tool unittest`, without any server. The expressions are evaluated by the code of
+  Prometheus and VictoriaMetrics, in the language of each data source with `--config`.
 
 Fixed:
 

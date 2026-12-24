@@ -63,7 +63,7 @@ func (c *Client) queryRange(ctx context.Context, q Query, count int) ([]Result, 
 	results[0].Warnings = parsed.Warnings
 	for _, s := range series {
 		if s.Histograms != nil {
-			return nil, histogramError(s.Metric)
+			return nil, HistogramError(s.Metric)
 		}
 		for _, p := range s.Values {
 			since := p.at.Sub(q.Time)

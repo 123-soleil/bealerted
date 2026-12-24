@@ -606,12 +606,10 @@ func TestChannelRetry(t *testing.T) {
 }
 
 func TestChannelErrors(t *testing.T) {
-	closed := newChatServer(t)
-	closed.Close()
 	slow := newChatServer(t, func(http.ResponseWriter) { time.Sleep(300 * time.Millisecond) })
 	for name, tt := range map[string]struct{ settings, want string }{
 		"template":     {"webhook_configs: [{url: 'http://a/{{ index .Alerts 9 }}'}]", "invalid template"},
-		"unavailable":  {"telegram_configs: [{api_url: '" + closed.URL + "', bot_token: secret, chat_id: 1}]", "connection refused"},
+		"unavailable":  {"telegram_configs: [{api_url: '" + gone + "', bot_token: secret, chat_id: 1}]", "connection refused"},
 		"slow":         {"webhook_configs: [{url: '" + slow.URL + "/secret', timeout: 50ms}]", "no response within 50ms"},
 		"no file":      {"discord_configs: [{webhook_url_file: /missing}]", "/missing"},
 		"address":      {"webhook_configs: [{url: 'secret{{ .Status }}'}]", "invalid address of the server"},
@@ -624,15 +622,15 @@ func TestChannelErrors(t *testing.T) {
 		"details":      {"pagerduty_configs: [{routing_key: a, details: {a: ['{{ index .Alerts 9 }}']}}]", "invalid template"},
 		"jira 3":       {"jira_configs: [{api_url: 'https://a/rest/api/3', project: a, issue_type: b}]", "wants a description in JSON"},
 		"jira fields":  {"jira_configs: [{api_url: 'https://a', project: a, issue_type: b, fields: {c: '{{ index .Alerts 9 }}'}}]", "invalid template"},
-		"jira":         {"jira_configs: [{api_url: '" + closed.URL + "', project: a, issue_type: b}]", "search of the issue: "},
-		"wechat":       {"wechat_configs: [{api_url: '" + closed.URL + "', api_secret: secret, corp_id: b}]", "connection refused"},
+		"jira":         {"jira_configs: [{api_url: '" + gone + "', project: a, issue_type: b}]", "search of the issue: "},
+		"wechat":       {"wechat_configs: [{api_url: '" + gone + "', api_secret: secret, corp_id: b}]", "connection refused"},
 		"sns address":  {"sns_configs: [{topic_arn: a, api_url: 'secret{{ .Status }}'}]", "invalid address of the server"},
-		"sns":          {"sns_configs: [{topic_arn: a, api_url: '" + closed.URL + "', sigv4: {region: a, access_key: b, secret_key: secret}}]", "connection refused"},
+		"sns":          {"sns_configs: [{topic_arn: a, api_url: '" + gone + "', sigv4: {region: a, access_key: b, secret_key: secret}}]", "connection refused"},
 		"apprise type": {"apprise_configs: [{url: 'http://a', key: a, type: '{{ .Status }}'}]", `invalid type "firing"`},
 		"no recipient": {"signal_configs: [{url: 'http://a', number: a, to: '{{ .CommonLabels.none }}'}]", "there is no recipient"},
 		"no phone":     {"sms_configs: [{ovh: {service_name: a, application_key: b, application_secret: secret, consumer_key: secret}, to: ' ,'}]", "there is no recipient"},
-		"matrix alias": {"matrix_configs: [{url: '" + closed.URL + "', access_token: secret, room: '#a:b'}]", "search of the room: "},
-		"matrix":       {"matrix_configs: [{url: '" + closed.URL + "', access_token: secret, room: '!a', html: '{{ index .Alerts 9 }}'}]", "invalid template"},
+		"matrix alias": {"matrix_configs: [{url: '" + gone + "', access_token: secret, room: '#a:b'}]", "search of the room: "},
+		"matrix":       {"matrix_configs: [{url: '" + gone + "', access_token: secret, room: '!a', html: '{{ index .Alerts 9 }}'}]", "invalid template"},
 		"chat":         {"telegram_configs: [{bot_token: secret, chat_id_file: /dev/null}]", "must be a number"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -655,7 +653,7 @@ func TestChannelErrors(t *testing.T) {
 	if err := newChatNotifier(t, "webhook_configs: [{url: '"+stuck.URL+"'}]").send(900 * time.Millisecond); err == nil || !strings.Contains(err.Error(), "broken (attempts: 2)") {
 		t.Errorf("error = %v", err)
 	}
-	n := newChatNotifier(t, "webhook_configs: [{url: '"+closed.URL+"'}]")
+	n := newChatNotifier(t, "webhook_configs: [{url: '"+gone+"'}]")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := n.set.Send(ctx, n.notification); err == nil || n.set.Status()[0].Failed != 0 {

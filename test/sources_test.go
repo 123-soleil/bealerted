@@ -27,6 +27,10 @@ type sourceState struct {
 	Queries, Failures, Partial                                   int
 }
 
+// gone is the address of a server that is down: nothing listens on this port. The one of a
+// closed server may be used again at once.
+const gone = "http://127.0.0.1:1"
+
 func (r *running) sources() map[string]sourceState {
 	r.t.Helper()
 	status, body := r.request("GET", "/api/ui/v1/datasources")
@@ -66,15 +70,13 @@ func TestSources(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	gone := httptest.NewServer(nil)
-	gone.Close()
 
 	conf := "evaluation_interval: 50ms\ndatasources:\n" +
 		"  - {name: wrong, type: prometheus, url: '" + server.URL + "'}\n" +
 		"  - {name: tenant, type: victoriametrics, url: '" + server.URL + "/private/hidden?token=hidden'}\n" +
 		"  - {name: refused, type: prometheus, url: '" + server.URL + "/private'}\n" +
 		"  - {name: logs, type: victorialogs, url: '" + server.URL + "/logs'}\n" +
-		"  - {name: gone, type: prometheus, url: '" + gone.URL + "', bearer_token: hidden}\n"
+		"  - {name: gone, type: prometheus, url: '" + gone + "', bearer_token: hidden}\n"
 	group := func(name, source, list string) string {
 		return "  - {name: " + name + ", datasource: " + source + ", " + list + "}\n"
 	}
@@ -146,7 +148,7 @@ func TestSources(t *testing.T) {
 	mu.Unlock()
 
 	// A reload keeps what is known, unless the data source changes.
-	r.write("bealerted.conf", strings.Replace(conf, "{name: gone, type: prometheus, url: '"+gone.URL, "{name: gone, type: prometheus, url: '"+server.URL, 1))
+	r.write("bealerted.conf", strings.Replace(conf, "{name: gone, type: prometheus, url: '"+gone, "{name: gone, type: prometheus, url: '"+server.URL, 1))
 	r.reload()
 	after := r.sources()
 	if !after["wrong"].LastCheck.Equal(got["wrong"].LastCheck) || after["wrong"].Queries < got["wrong"].Queries {

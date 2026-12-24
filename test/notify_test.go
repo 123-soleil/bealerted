@@ -268,9 +268,7 @@ func TestNotifyRefused(t *testing.T) {
 func TestNotifyStop(t *testing.T) {
 	t.Run("unreachable", func(t *testing.T) {
 		var logs bytes.Buffer
-		am := newAlertmanager(t)
-		am.Close()
-		m := newNotifier(t, slog.New(slog.NewTextHandler(&logs, nil)), nil, am.URL)
+		m := newNotifier(t, slog.New(slog.NewTextHandler(&logs, nil)), nil, gone)
 		m.Send(firing("a"))
 		start(m)()
 		if !strings.Contains(logs.String(), "the last alerts are not sent") {
