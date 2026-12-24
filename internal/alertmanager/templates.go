@@ -1,7 +1,9 @@
 package alertmanager
 
 import (
+	"errors"
 	htmltemplate "html/template"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -13,6 +15,45 @@ import (
 	"github.com/bealerted/bealerted/internal/document"
 )
 
+// ownDefaults are the default texts of the channels that Alertmanager does not have.
+// They only use its templates and the functions of Go. The files can replace them.
+const ownDefaults = `
+{{- define "__bealerted_text" }}{{ if .Alerts.Firing }}Firing:
+{{ template "__text_alert_list" .Alerts.Firing }}{{ end }}{{ if .Alerts.Resolved }}Resolved:
+{{ template "__text_alert_list" .Alerts.Resolved }}{{ end }}{{ end }}
+{{- define "googlechat.default.text" }}*{{ template "__subject" . }}*
+{{ template "__bealerted_text" . }}{{ end }}
+{{- define "gotify.default.title" }}{{ template "__subject" . }}{{ end }}
+{{- define "gotify.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
+{{- define "ntfy.default.title" }}{{ template "__subject" . }}{{ end }}
+{{- define "ntfy.default.message" }}{{ template "__bealerted_text" . }}{{ end }}
+{{- define "ntfy.default.tags" }}{{ if eq .Status "firing" }}rotating_light{{ else }}white_check_mark{{ end }}{{ end }}`
+
+// NewTemplate reads the default templates, then those of the files.
+func NewTemplate(patterns []string) (*amtemplate.Template, error) {
+	t, _, err := newTemplate(patterns)
+	return t, err
+}
+
+func newTemplate(patterns []string) (*amtemplate.Template, *template.Template, error) {
+	var (
+		root       *template.Template
+		defaultErr error
+	)
+	t, err := amtemplate.FromGlobs(patterns, func(text *template.Template, html *htmltemplate.Template) {
+		root = text
+		_, textErr := text.Parse(ownDefaults)
+		_, htmlErr := html.Parse(ownDefaults)
+		defaultErr = errors.Join(textErr, htmlErr)
+	})
+	if err = errors.Join(defaultErr, err); err != nil {
+		return nil, nil, err
+	}
+	// The library requires an address.
+	t.ExternalURL = &url.URL{}
+	return t, root, nil
+}
+
 // templates checks the texts of the notifications.
 type templates struct {
 	// root has the default templates and those of the files. It is nil if they
@@ -21,8 +62,6 @@ type templates struct {
 }
 
 func (t *templates) load(p *parser, n *yaml.Node) {
-	var root *template.Template
-	capture := func(text *template.Template, _ *htmltemplate.Template) { root = text }
 	valid := true
 	for i, item := range p.Items(n, "templates") {
 		if i >= len(p.result.Templates) {
@@ -41,7 +80,8 @@ func (t *templates) load(p *parser, n *yaml.Node) {
 	if !valid {
 		return
 	}
-	if _, err := amtemplate.FromGlobs(p.result.Templates, capture); err != nil {
+	_, root, err := newTemplate(p.result.Templates)
+	if err != nil {
 		p.Errorf(n, "invalid template files: %w", err)
 		return
 	}

@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/textproto"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +28,12 @@ type Receiver struct {
 	Slack      []Slack
 	Telegram   []Telegram
 	Webhook    []Webhook
+
+	// Alertmanager does not have the next ones.
+
+	GoogleChat []GoogleChat
+	Gotify     []Gotify
+	Ntfy       []Ntfy
 }
 
 // The texts of the channels are templates, except when told otherwise. HTTP is never
@@ -217,6 +224,53 @@ type Webhook struct {
 	Payload any `yaml:"payload"`
 }
 
+// GoogleChat sends to the webhook of a Google Chat space.
+type GoogleChat struct {
+	HTTP           *commoncfg.HTTPClientConfig
+	SendResolved   bool   `yaml:"send_resolved"`
+	WebhookURL     *URL   `yaml:"webhook_url"`
+	WebhookURLFile string `yaml:"webhook_url_file"`
+	Text           string `yaml:"text"`
+	// ThreadKey puts the messages with the same key in a thread. It may be empty.
+	ThreadKey string `yaml:"thread_key"`
+}
+
+// Gotify sends to a Gotify server, with the token of an application.
+type Gotify struct {
+	HTTP         *commoncfg.HTTPClientConfig
+	SendResolved bool             `yaml:"send_resolved"`
+	URL          *URL             `yaml:"url"`
+	Token        commoncfg.Secret `yaml:"token"`
+	TokenFile    string           `yaml:"token_file"`
+	Title        string           `yaml:"title"`
+	Message      string           `yaml:"message"`
+	// Priority is a number once expanded.
+	Priority string `yaml:"priority"`
+	ClickURL string `yaml:"click_url"`
+	// Markdown is not a template.
+	Markdown bool `yaml:"markdown"`
+}
+
+// Ntfy sends to a topic of an ntfy server. The token, if any, is in HTTP.
+type Ntfy struct {
+	HTTP         *commoncfg.HTTPClientConfig
+	SendResolved bool             `yaml:"send_resolved"`
+	URL          *URL             `yaml:"url"`
+	Token        commoncfg.Secret `yaml:"token"`
+	TokenFile    string           `yaml:"token_file"`
+	Topic        string           `yaml:"topic"`
+	Title        string           `yaml:"title"`
+	Message      string           `yaml:"message"`
+	// Priority is a number from 1 to 5, or its name, once expanded.
+	Priority string `yaml:"priority"`
+	// Tags are separated by commas. Ntfy shows some of them as emojis.
+	Tags     string `yaml:"tags"`
+	ClickURL string `yaml:"click_url"`
+	IconURL  string `yaml:"icon_url"`
+	// Markdown is not a template.
+	Markdown bool `yaml:"markdown"`
+}
+
 // global has the values used by the receivers that do not set them.
 type global struct {
 	HTTP                  *commoncfg.HTTPClientConfig
@@ -246,6 +300,12 @@ type global struct {
 	RocketChatTokenFile   string            `yaml:"rocketchat_token_file"`
 	RocketChatTokenID     commoncfg.Secret  `yaml:"rocketchat_token_id"`
 	RocketChatTokenIDFile string            `yaml:"rocketchat_token_id_file"`
+	GotifyURL             *URL              `yaml:"gotify_url"`
+	GotifyToken           commoncfg.Secret  `yaml:"gotify_token"`
+	GotifyTokenFile       string            `yaml:"gotify_token_file"`
+	NtfyURL               *URL              `yaml:"ntfy_url"`
+	NtfyToken             commoncfg.Secret  `yaml:"ntfy_token"`
+	NtfyTokenFile         string            `yaml:"ntfy_token_file"`
 }
 
 // The global settings of the channels that are not supported. They have no effect, as
@@ -274,13 +334,12 @@ func mustURL(text string) *URL {
 func (p *parser) readGlobal(n *yaml.Node) {
 	defaultHTTP := commoncfg.DefaultHTTPClientConfig
 	g := &p.global
+	slackApp, telegram, rocketChat, ntfy := mustURL(slackMessageURL), mustURL("https://api.telegram.org"), mustURL("https://open.rocket.chat/"), mustURL("https://ntfy.sh")
 	*g = global{
 		HTTP: &defaultHTTP, SMTPTLS: &commoncfg.TLSConfig{},
 		ResolveTimeout: document.Duration(5 * time.Minute),
 		SMTPHello:      "localhost", SMTPRequireTLS: true,
-		SlackAppURL:      mustURL(slackMessageURL),
-		TelegramAPIURL:   mustURL("https://api.telegram.org"),
-		RocketChatAPIURL: mustURL("https://open.rocket.chat/"),
+		SlackAppURL: slackApp, TelegramAPIURL: telegram, RocketChatAPIURL: rocketChat, NtfyURL: ntfy,
 	}
 	defer func() { p.result.ResolveTimeout = time.Duration(g.ResolveTimeout) }()
 	if document.IsNull(document.Resolve(n)) {
@@ -294,6 +353,11 @@ func (p *parser) readGlobal(n *yaml.Node) {
 		more[name] = &ignored
 	}
 	found := p.Struct(n, "global", g, more)
+	// These addresses may be null in the file, but are required.
+	g.SlackAppURL = cmp.Or(g.SlackAppURL, slackApp)
+	g.TelegramAPIURL = cmp.Or(g.TelegramAPIURL, telegram)
+	g.RocketChatAPIURL = cmp.Or(g.RocketChatAPIURL, rocketChat)
+	g.NtfyURL = cmp.Or(g.NtfyURL, ntfy)
 	p.NotNegative(found["resolve_timeout"], "resolve_timeout", g.ResolveTimeout < 0)
 	g.HTTP = cmp.Or(p.http(http), g.HTTP)
 	g.SMTPTLS = cmp.Or(p.tls(smtpTLS, "smtp_tls_config"), g.SMTPTLS)
@@ -301,12 +365,13 @@ func (p *parser) readGlobal(n *yaml.Node) {
 	for _, name := range []string{
 		"smtp_auth_password", "smtp_auth_secret", "slack_api_url", "slack_app_token",
 		"telegram_bot_token", "rocketchat_token", "rocketchat_token_id",
+		"gotify_token", "ntfy_token",
 	} {
 		p.orFile(found, name)
 	}
 	if app := first(found, "slack_app_token", "slack_app_token_file"); app != nil && first(found, "slack_api_url", "slack_api_url_file") != nil {
 		// Both are accepted by Alertmanager if the addresses are the same.
-		if g.SlackAPIURL == nil || g.SlackAppURL == nil || g.SlackAPIURL.String() != g.SlackAppURL.String() {
+		if g.SlackAPIURL == nil || g.SlackAPIURL.String() != g.SlackAppURL.String() {
 			p.Errorf(app, "slack_app_token cannot be used with slack_api_url")
 		}
 	}
@@ -347,7 +412,7 @@ func (p *parser) readReceivers(n *yaml.Node) {
 			labels     *yaml.Node
 			nodes      = map[string]**yaml.Node{}
 			targets    = map[string]any{"name": &r.Name, "labels": &labels}
-			supported  = []string{"discord", "email", "msteams", "msteamsv2", "rocketchat", "slack", "telegram", "webhook"}
+			supported  = []string{"discord", "email", "msteams", "msteamsv2", "rocketchat", "slack", "telegram", "webhook", "googlechat", "gotify", "ntfy"}
 			receiverID = fmt.Sprintf("receivers[%d]", i)
 		)
 		if name := p.Peek(item, "name"); name != "" {
@@ -395,6 +460,9 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		each("slack", func(n *yaml.Node) { r.Slack = append(r.Slack, p.slack(n)) })
 		each("telegram", func(n *yaml.Node) { r.Telegram = append(r.Telegram, p.telegram(n)) })
 		each("webhook", func(n *yaml.Node) { r.Webhook = append(r.Webhook, p.webhook(n)) })
+		each("googlechat", func(n *yaml.Node) { r.GoogleChat = append(r.GoogleChat, p.googlechat(n)) })
+		each("gotify", func(n *yaml.Node) { r.Gotify = append(r.Gotify, p.gotify(n)) })
+		each("ntfy", func(n *yaml.Node) { r.Ntfy = append(r.Ntfy, p.ntfy(n)) })
 		p.result.Receivers = append(p.result.Receivers, r)
 	}
 }
@@ -705,4 +773,60 @@ func (p *parser) payload(n *yaml.Node) {
 	for _, child := range n.Content {
 		p.payload(child)
 	}
+}
+
+func (p *parser) googlechat(n *yaml.Node) GoogleChat {
+	c := GoogleChat{SendResolved: true, Text: use("googlechat.default.text")}
+	found := p.channel(n, "googlechat", &c, &c.HTTP, nil, "text", "thread_key")
+	p.oneOf(n, found, "webhook_url")
+	return c
+}
+
+func (p *parser) gotify(n *yaml.Node) Gotify {
+	c := Gotify{SendResolved: true, Title: use("gotify.default.title"), Message: use("gotify.default.message"), Priority: "5"}
+	found := p.channel(n, "gotify", &c, &c.HTTP, nil, "title", "message", "priority", "click_url")
+	g := &p.global
+	c.URL = cmp.Or(c.URL, g.GotifyURL)
+	if c.URL == nil {
+		p.Errorf(n, "url is required, here or as gotify_url in global")
+	}
+	p.orFile(found, "token")
+	inherit(&c.Token, &c.TokenFile, g.GotifyToken, g.GotifyTokenFile)
+	if c.Token == "" && c.TokenFile == "" {
+		p.Errorf(n, "token is required, here or as gotify_token in global")
+	}
+	if _, err := strconv.ParseUint(c.Priority, 10, 31); err != nil && !strings.Contains(c.Priority, "{{") {
+		p.Errorf(cmp.Or(found["priority"], n), "priority must be a positive number")
+	}
+	return c
+}
+
+var ntfyPriorities = []string{"1", "2", "3", "4", "5", "min", "low", "default", "high", "max", "urgent"}
+
+func (p *parser) ntfy(n *yaml.Node) Ntfy {
+	c := Ntfy{SendResolved: true, Title: use("ntfy.default.title"), Message: use("ntfy.default.message"), Priority: "default", Tags: use("ntfy.default.tags")}
+	found := p.channel(n, "ntfy", &c, &c.HTTP, nil, "topic", "title", "message", "priority", "tags", "click_url", "icon_url")
+	g := &p.global
+	custom := c.URL != nil && c.URL.Host != g.NtfyURL.Host
+	c.URL = cmp.Or(c.URL, g.NtfyURL)
+	if c.Topic == "" {
+		p.Errorf(n, "topic is required")
+	}
+	p.orFile(found, "token")
+	own := c.Token != "" || c.TokenFile != ""
+	if !own && !custom && c.HTTP.BasicAuth == nil && c.HTTP.Authorization == nil && c.HTTP.OAuth2 == nil {
+		// The global token is not for another server, nor needed with another
+		// authentication.
+		c.Token, c.TokenFile = g.NtfyToken, g.NtfyTokenFile
+	}
+	if own && (c.HTTP.BasicAuth != nil || c.HTTP.Authorization != nil || c.HTTP.OAuth2 != nil) {
+		p.Errorf(n, "token cannot be used with another authentication in http_config")
+	}
+	if c.Token != "" || c.TokenFile != "" {
+		c.HTTP.Authorization = &commoncfg.Authorization{Type: "Bearer", Credentials: c.Token, CredentialsFile: c.TokenFile}
+	}
+	if !strings.Contains(c.Priority, "{{") && !slices.Contains(ntfyPriorities, c.Priority) {
+		p.Errorf(cmp.Or(found["priority"], n), "priority must be one of: %s", strings.Join(ntfyPriorities, ", "))
+	}
+	return c
 }

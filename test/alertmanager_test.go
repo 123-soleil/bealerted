@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/alertmanager/template"
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
@@ -209,6 +211,98 @@ receivers:
 	}
 }
 
+func TestAlertmanagerOwnChannels(t *testing.T) {
+	c := parseAlertmanager(t, `
+global: {gotify_url: 'https://gotify', gotify_token: app, ntfy_token_file: /run/ntfy}
+route: {receiver: a}
+receivers:
+  - name: a
+    googlechat_configs: [{webhook_url: 'https://chat/x?key=k', thread_key: '{{ .GroupKey }}'}]
+    gotify_configs: [{priority: 8, markdown: true}, {url: 'https://other', token_file: f, priority: '{{ if .Alerts }}1{{ end }}', send_resolved: false}]
+    ntfy_configs:
+      - {topic: alerts, click_url: 'https://runbook'}
+      - {topic: '{{ .Receiver }}', url: 'https://ntfy.example.org', priority: high, tags: a}
+      - {topic: a, token: own}
+      - {topic: a, http_config: {basic_auth: {username: u, password: p}}}
+`)
+	r := c.Receivers[0]
+	if g := r.GoogleChat[0]; g.WebhookURL.String() != "https://chat/x?key=k" || g.ThreadKey != "{{ .GroupKey }}" || !g.SendResolved || g.HTTP == nil {
+		t.Errorf("Google Chat = %+v", g)
+	}
+	if g := r.Gotify[0]; g.URL.String() != "https://gotify" || g.Token != "app" || g.Priority != "8" || !g.Markdown || !g.SendResolved {
+		t.Errorf("Gotify = %+v", g)
+	}
+	if g := r.Gotify[1]; g.URL.String() != "https://other" || g.Token != "" || g.TokenFile != "f" || g.SendResolved {
+		t.Errorf("Gotify = %+v", g)
+	}
+	n := r.Ntfy
+	if n[0].URL.String() != "https://ntfy.sh" || n[0].HTTP.Authorization.CredentialsFile != "/run/ntfy" || n[0].Priority != "default" || n[0].ClickURL != "https://runbook" {
+		t.Errorf("ntfy = %+v", n[0])
+	}
+	if n[1].URL.String() != "https://ntfy.example.org" || n[1].HTTP.Authorization != nil || n[1].Priority != "high" || n[1].Tags != "a" {
+		t.Errorf("the global token is given to another server: %+v", n[1])
+	}
+	if a := n[2].HTTP.Authorization; string(a.Credentials) != "own" || a.CredentialsFile != "" {
+		t.Errorf("ntfy = %+v", a)
+	}
+	if n[3].HTTP.Authorization != nil || n[3].HTTP.BasicAuth.Username != "u" {
+		t.Errorf("ntfy = %+v", n[3])
+	}
+}
+
+func TestAlertmanagerNullAddresses(t *testing.T) {
+	c := parseAlertmanager(t, inReceiver("ntfy_url: , telegram_api_url: , rocketchat_api_url: , slack_app_url: ",
+		"ntfy_configs: [{topic: a}]\n    telegram_configs: [{bot_token: a, chat_id: 1}]\n    rocketchat_configs: [{token: a, token_id: b}]\n    slack_configs: [{app_token: a}]"))
+	r := c.Receivers[0]
+	for i, address := range []*alertmanager.URL{r.Ntfy[0].URL, r.Telegram[0].APIURL, r.RocketChat[0].APIURL, r.Slack[0].APIURL} {
+		if address == nil {
+			t.Errorf("no address for channel %d", i)
+		}
+	}
+}
+
+func TestAlertmanagerOwnTemplates(t *testing.T) {
+	alerts := []model.Alert{
+		{Labels: model.LabelSet{"alertname": "Up"}, StartsAt: time.Now()},
+		{Labels: model.LabelSet{"alertname": "Down"}, StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(-time.Minute)},
+	}
+	list := make([]*alert.Alert, len(alerts))
+	for i, a := range alerts {
+		list[i] = alert.New(a, time.Now(), false)
+	}
+	expand := func(templates *template.Template, name string, alerts ...*alert.Alert) string {
+		t.Helper()
+		data := templates.Data("receiver", model.LabelSet{"alertname": "Up"}, nil, "", alerts...)
+		text, err := templates.ExecuteTextString(`{{ template "`+name+`" . }}`, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return text
+	}
+	templates, err := alertmanager.NewTemplate(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"googlechat.default.text", "gotify.default.message", "ntfy.default.message"} {
+		if text := expand(templates, name, list...); !strings.Contains(text, "Firing:\nLabels:\n - alertname = Up") || !strings.Contains(text, "Resolved:\nLabels:\n - alertname = Down") {
+			t.Errorf("%s = %q", name, text)
+		}
+	}
+	for _, name := range []string{"googlechat.default.text", "gotify.default.title", "ntfy.default.title"} {
+		if text := expand(templates, name, list[0]); !strings.Contains(text, "[FIRING:1] Up") {
+			t.Errorf("%s = %q", name, text)
+		}
+	}
+	if firing, resolved := expand(templates, "ntfy.default.tags", list[0]), expand(templates, "ntfy.default.tags", list[1]); firing != "rotating_light" || resolved != "white_check_mark" {
+		t.Errorf("tags = %q, %q", firing, resolved)
+	}
+
+	file := writeRules(t, t.TempDir(), "a.tmpl", `{{ define "ntfy.default.title" }}mine{{ end }}`)
+	if templates, err = alertmanager.NewTemplate([]string{file}); err != nil || expand(templates, "ntfy.default.title", list[0]) != "mine" {
+		t.Errorf("a file does not replace the default template: %v", err)
+	}
+}
+
 func TestAlertmanagerSlackToken(t *testing.T) {
 	c := parseAlertmanager(t, inReceiver("slack_app_token: x", "slack_configs: [{channel: a}, {api_url: 'https://hook'}, {http_config: {authorization: {credentials: y}}, api_url: 'https://slack.com/api/chat.postMessage'}]"))
 	s := c.Receivers[0].Slack
@@ -320,6 +414,15 @@ func TestAlertmanagerErrors(t *testing.T) {
 		{"telegram chat", receiver("telegram_configs: [{bot_token: a}]"), "chat_id or chat_id_file is required"},
 		{"telegram chats", receiver("telegram_configs: [{bot_token: a, chat_id: 1, chat_id_file: b}]"), "chat_id_file cannot be used with chat_id"},
 		{"telegram mode", receiver("telegram_configs: [{bot_token: a, chat_id: 1, parse_mode: b}]"), "parse_mode must be"},
+		{"google chat", receiver("googlechat_configs: [{}]"), "webhook_url or webhook_url_file is required"},
+		{"gotify url", receiver("gotify_configs: [{token: a}]"), "url is required"},
+		{"gotify token", receiver("gotify_configs: [{url: 'https://a'}]"), "token is required"},
+		{"gotify priority", receiver("gotify_configs: [{url: 'https://a', token: b, priority: high}]"), "priority must be a positive number"},
+		{"ntfy topic", receiver("ntfy_configs: [{}]"), "topic is required"},
+		{"ntfy priority", receiver("ntfy_configs: [{topic: a, priority: 6}]"), "priority must be one of: 1, 2"},
+		{"ntfy tokens", receiver("ntfy_configs: [{topic: a, token: b, token_file: c}]"), "token_file cannot be used with token"},
+		{"ntfy authentication", receiver("ntfy_configs: [{topic: a, token: b, http_config: {bearer_token: c}}]"), "token cannot be used with another authentication"},
+		{"ntfy tags", receiver("ntfy_configs: [{topic: a, tags: '{{ template \"b\" }}'}]"), `tags uses the template "b"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c, err := alertmanager.Parse("am.yml", []byte(tt.content))
