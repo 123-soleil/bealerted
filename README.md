@@ -22,6 +22,7 @@ files you already have.
 | Query VictoriaMetrics, VictoriaLogs and Prometheus | Available |
 | Evaluate alerting rules | Available |
 | Templates in labels and annotations, and template files | Available |
+| [Unit tests of rules](https://bealerted.github.io/docs/unit-tests.html), with the files of promtool and vmalert-tool | Available |
 | [Replay](https://bealerted.github.io/docs/replay.html): evaluate new rules in the past | Available |
 | Send alerts to an existing Alertmanager | Available |
 | [Service discovery](https://bealerted.github.io/docs/configuration.html#discovery) of the data sources and of the Alertmanagers: DNS, Consul, files, HTTP | Available |

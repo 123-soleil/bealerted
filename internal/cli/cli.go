@@ -72,6 +72,12 @@ Commands:
            --max-points <number> is how many evaluations are asked for together,
            1000 by default. --rules-delay <duration> is the wait after each rule,
            until the storage shows its series to the next ones, 5s by default.
+  test-rules [--config <file>] [--templates <file>] [--run <regexp>]
+             <test file>...
+           Run the unit tests of rules, in the format of "promtool test rules" or
+           "vmalert-tool unittest", without any server. With a configuration,
+           each rule is evaluated in the language of its data source. --run only
+           runs the tests whose name matches.
   test-receiver --alertmanager-config <file> [--channel <name>]
                 [--label <name>=<value>] [--annotation <name>=<value>]
                 [--external-url <address>] <receiver>
@@ -93,6 +99,10 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		return 0
 	case len(args) > 0 && args[0] == "replay":
 		if code, ok := replay(ctx, args[1:], stderr); ok {
+			return code
+		}
+	case len(args) > 0 && args[0] == "test-rules":
+		if code, ok := testRules(ctx, args[1:], stdout, stderr); ok {
 			return code
 		}
 	case len(args) > 0 && args[0] == "test-receiver":

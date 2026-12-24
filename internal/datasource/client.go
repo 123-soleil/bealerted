@@ -165,7 +165,7 @@ func (c *Client) parse(body []byte) (Result, error) {
 		}
 		for _, s := range series {
 			if s.Value == nil {
-				return Result{}, histogramError(s.Metric)
+				return Result{}, HistogramError(s.Metric)
 			}
 			if s.Metric == nil {
 				s.Metric = map[string]string{}
@@ -184,7 +184,8 @@ func (c *Client) parse(body []byte) (Result, error) {
 	return result, nil
 }
 
-func histogramError(series map[string]string) error {
+// HistogramError tells that the result of a rule is a native histogram.
+func HistogramError(series map[string]string) error {
 	return fmt.Errorf("the series %v has no value: native histograms are not supported, use a function such as histogram_quantile", series)
 }
 
