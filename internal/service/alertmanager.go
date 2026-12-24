@@ -7,12 +7,15 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/alertmanager/pkg/labels"
 	"github.com/prometheus/common/model"
 
@@ -38,7 +41,8 @@ func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/receivers", s.receivers)
 	mux.HandleFunc("GET /api/v2/alerts", s.receivedAlerts)
 	mux.HandleFunc("POST /api/v2/alerts", s.receiveAlerts)
-	for _, path := range []string{"/api/v2/alerts/groups", "/api/v2/silences", "/api/v2/silence/"} {
+	mux.HandleFunc("GET /api/v2/alerts/groups", s.alertGroups)
+	for _, path := range []string{"/api/v2/silences", "/api/v2/silence/"} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
 			write(w, http.StatusNotImplemented, "bealerted does not support this yet")
 		})
@@ -166,64 +170,126 @@ type alertStatus struct {
 	MutedBy     []string `json:"mutedBy"`
 }
 
-func (s *Service) receivedAlerts(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	active := true
-	for _, param := range []string{"active", "silenced", "inhibited", "unprocessed"} {
-		text := query.Get(param)
+// newReceivedAlert describes an alert that is active, unless time intervals mute it.
+func newReceivedAlert(a *alert.Alert, receivers, mutedBy []string) receivedAlert {
+	r := receivedAlert{
+		Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, UpdatedAt: a.UpdatedAt,
+		Fingerprint: a.Fingerprint().String(), GeneratorURL: a.GeneratorURL, Receivers: []name{},
+		Status: alertStatus{State: "active", SilencedBy: []string{}, InhibitedBy: []string{}, MutedBy: []string{}},
+	}
+	if r.Annotations == nil {
+		r.Annotations = model.LabelSet{}
+	}
+	for _, receiver := range receivers {
+		r.Receivers = append(r.Receivers, name{receiver})
+	}
+	if len(mutedBy) > 0 {
+		r.Status.State, r.Status.MutedBy = "suppressed", mutedBy
+	}
+	return r
+}
+
+// alertQuery is the filter of a request.
+type alertQuery struct {
+	active, muted bool
+	filter        labels.Matchers
+	receiver      func(name string) bool
+}
+
+// accept tells whether an alert is selected. All of them are active: there are no
+// silences nor inhibitions yet.
+func (q alertQuery) accept(a *alert.Alert) bool { return q.active && q.filter.Matches(a.Labels) }
+
+func newAlertQuery(c *alertmanager.Config, values url.Values) (alertQuery, error) {
+	q := alertQuery{active: true, muted: true}
+	var ignored bool
+	for param, value := range map[string]*bool{
+		"active": &q.active, "muted": &q.muted, "silenced": &ignored, "inhibited": &ignored, "unprocessed": &ignored,
+	} {
+		text := values.Get(param)
 		if text == "" {
 			continue
 		}
-		value, err := strconv.ParseBool(text)
-		if err != nil {
-			write(w, http.StatusBadRequest, fmt.Sprintf("invalid %s, want true or false", param))
-			return
-		}
-		if param == "active" {
-			active = value
+		var err error
+		if *value, err = strconv.ParseBool(text); err != nil {
+			return q, fmt.Errorf("invalid %s, want true or false", param)
 		}
 	}
-	filter, err := matchers(query["filter"])
+	var err error
+	if q.filter, err = matchers(values["filter"]); err != nil {
+		return q, fmt.Errorf("invalid filter: %w", err)
+	}
+	selected, err := selectReceivers(c, values["receiver_matchers"])
 	if err != nil {
-		write(w, http.StatusBadRequest, "invalid filter: "+err.Error())
-		return
+		return q, fmt.Errorf("invalid receiver_matchers: %w", err)
 	}
+	pattern := values.Get("receiver")
+	expression, err := regexp.Compile("^(?:" + pattern + ")$")
+	if err != nil {
+		return q, fmt.Errorf("invalid receiver: %w", err)
+	}
+	q.receiver = func(name string) bool {
+		_, exists := selected[name]
+		return exists && (pattern == "" || expression.MatchString(name))
+	}
+	return q, nil
+}
+
+func (s *Service) receivedAlerts(w http.ResponseWriter, r *http.Request) {
 	c := s.alertmanager()
-	receivers, err := selectReceivers(c, query["receiver_matchers"])
+	query, err := newAlertQuery(c, r.URL.Query())
 	if err != nil {
-		write(w, http.StatusBadRequest, "invalid receiver_matchers: "+err.Error())
-		return
-	}
-	receiver, err := regexp.Compile("^(?:" + query.Get("receiver") + ")$")
-	if err != nil {
-		write(w, http.StatusBadRequest, "invalid receiver: "+err.Error())
+		write(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	list := []receivedAlert{}
 	for _, a := range s.store.Active() {
-		// All the alerts are active: there are no silences nor inhibitions yet.
-		if !active || !filter.Matches(a.Labels) {
+		if !query.accept(a) {
 			continue
 		}
-		names := []name{}
-		selected := false
+		var receivers []string
 		for _, route := range c.Route.Match(a.Labels) {
-			names = append(names, name{route.Receiver})
-			_, matches := receivers[route.Receiver]
-			selected = selected || matches && (query.Get("receiver") == "" || receiver.MatchString(route.Receiver))
+			receivers = append(receivers, route.Receiver)
 		}
-		if !selected {
+		if slices.ContainsFunc(receivers, query.receiver) {
+			list = append(list, newReceivedAlert(a, receivers, nil))
+		}
+	}
+	write(w, http.StatusOK, list)
+}
+
+func (s *Service) alertGroups(w http.ResponseWriter, r *http.Request) {
+	query, err := newAlertQuery(s.alertmanager(), r.URL.Query())
+	if err != nil {
+		write(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	type item struct {
+		Alerts      []receivedAlert `json:"alerts"`
+		Labels      model.LabelSet  `json:"labels"`
+		Receiver    name            `json:"receiver"`
+		RouteLabels model.LabelSet  `json:"routeLabels"`
+	}
+	groups := s.dispatcher.Groups(query.receiver, query.accept)
+	receivers := map[model.Fingerprint][]string{}
+	for _, g := range groups {
+		for _, a := range g.Alerts {
+			receivers[a.Fingerprint()] = append(receivers[a.Fingerprint()], g.Receiver)
+		}
+	}
+	for _, names := range receivers {
+		slices.Sort(names)
+	}
+	list := []item{}
+	for _, g := range groups {
+		if !query.muted && len(g.MutedBy) > 0 {
 			continue
 		}
-		annotations := a.Annotations
-		if annotations == nil {
-			annotations = model.LabelSet{}
+		one := item{Labels: g.Labels, Receiver: name{g.Receiver}, RouteLabels: g.RouteLabels}
+		for _, a := range g.Alerts {
+			one.Alerts = append(one.Alerts, newReceivedAlert(a, receivers[a.Fingerprint()], g.MutedBy))
 		}
-		list = append(list, receivedAlert{
-			Labels: a.Labels, Annotations: annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, UpdatedAt: a.UpdatedAt,
-			Fingerprint: a.Fingerprint().String(), GeneratorURL: a.GeneratorURL, Receivers: names,
-			Status: alertStatus{State: "active", SilencedBy: []string{}, InhibitedBy: []string{}, MutedBy: []string{}},
-		})
+		list = append(list, one)
 	}
 	write(w, http.StatusOK, list)
 }

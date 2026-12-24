@@ -16,6 +16,7 @@ import (
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
 	"github.com/bealerted/bealerted/internal/config"
+	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
@@ -40,8 +41,10 @@ type Service struct {
 	// engine is nil without rules.
 	engine *evaluation.Engine
 	// store has the alerts to notify. Its content survives a reload.
-	store    *alertstore.Store
-	received struct{ firing, resolved, invalid atomic.Uint64 }
+	store *alertstore.Store
+	// dispatcher groups the alerts. It is nil without an Alertmanager configuration.
+	dispatcher *dispatch.Dispatcher
+	received   struct{ firing, resolved, invalid atomic.Uint64 }
 
 	// reloading is held during a reload.
 	reloading sync.Mutex
@@ -62,7 +65,11 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		return nil, err
 	}
 	now := time.Now()
-	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing, store: alertstore.New()}
+	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing}
+	if files.routing != nil {
+		s.dispatcher = dispatch.New(files.routing, s.notify, log)
+		s.store = alertstore.New(s.dispatcher.Add)
+	}
 	if files.config != nil {
 		var local []notify.Local
 		if files.routing != nil {
@@ -122,6 +129,9 @@ func (s *Service) Reload(ctx context.Context) error {
 	if err == nil && s.engine != nil {
 		err = s.engine.Update(ctx, files.config, files.rules)
 	}
+	if err == nil && s.dispatcher != nil {
+		s.dispatcher.Update(files.routing)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadFailed = err != nil
@@ -134,11 +144,29 @@ func (s *Service) Reload(ctx context.Context) error {
 	return nil
 }
 
+// notify logs a notification, as the channels are not supported yet.
+func (s *Service) notify(_ context.Context, n dispatch.Notification) error {
+	firing := 0
+	for _, a := range n.Alerts {
+		if a.EndsAt.IsZero() {
+			firing++
+		}
+	}
+	s.log.Info("notification due, not sent", "receiver", n.Receiver, "channel", n.Channel.String(), "group", n.GroupKey,
+		"reason", string(n.Reason), "firing", firing, "resolved", len(n.Alerts)-firing)
+	return nil
+}
+
 // Run evaluates the rules until the context is done. It reloads the configuration at
 // each signal received, and receives alerts if asked. The listener may be nil.
 func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan os.Signal) {
 	var wg sync.WaitGroup
-	defer wg.Wait()
+	defer func() {
+		wg.Wait()
+		if s.dispatcher != nil {
+			s.dispatcher.Close()
+		}
+	}()
 	wg.Go(func() {
 		for {
 			select {
@@ -171,7 +199,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 		s.log.Info("listening", "address", listener.Addr().String())
 	}
 	if s.options.Alertmanager != "" {
-		s.log.Warn("the notifications of the Alertmanager configuration are not sent yet: alerts are only received and listed")
+		s.log.Warn("the notifications of the Alertmanager configuration are not sent yet: they are only logged")
 		wg.Go(func() { s.store.Run(ctx) })
 	}
 	s.log.Info("started", "groups", len(s.status().Groups))

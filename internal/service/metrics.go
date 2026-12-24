@@ -43,6 +43,7 @@ var (
 	ruleAlerts      = desc("alerts", "Current alerts of the rule.", "file", "group", "rule", "state")
 
 	activeAlerts    = desc("active_alerts", "Alerts of the rules and of other servers that are not resolved, with an Alertmanager configuration.")
+	alertGroups     = desc("alert_groups", "Groups of alerts of all the routes.")
 	receivedAlerts  = desc("received_alerts_total", "Alerts received by the API, invalid ones included.", "status")
 	receivedInvalid = desc("received_alerts_invalid_total", "Invalid alerts received by the API.")
 
@@ -70,7 +71,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
-		activeAlerts, receivedAlerts, receivedInvalid,
+		activeAlerts, alertGroups, receivedAlerts, receivedInvalid,
 	} {
 		ch <- d
 	}
@@ -134,6 +135,7 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 	if c.service.options.Alertmanager != "" {
 		received := &c.service.received
 		send(activeAlerts, gauge, float64(len(c.service.store.Active())))
+		send(alertGroups, gauge, float64(c.service.dispatcher.Count()))
 		send(receivedAlerts, counter, float64(received.firing.Load()), "firing")
 		send(receivedAlerts, counter, float64(received.resolved.Load()), "resolved")
 		send(receivedInvalid, counter, float64(received.invalid.Load()))

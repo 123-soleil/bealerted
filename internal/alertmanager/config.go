@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/prometheus/alertmanager/pkg/labels"
+	amtemplate "github.com/prometheus/alertmanager/template"
 	"github.com/prometheus/alertmanager/timeinterval"
 	commoncfg "github.com/prometheus/common/config"
 	"go.yaml.in/yaml/v3"
@@ -33,6 +34,18 @@ type Config struct {
 	TimeIntervals map[string][]timeinterval.TimeInterval
 	// Templates are the patterns of the template files.
 	Templates []string
+	// Template has the default templates and those of the files.
+	Template *amtemplate.Template
+}
+
+// Receiver returns the receiver of a route.
+func (c *Config) Receiver(name string) Receiver {
+	for _, r := range c.Receivers {
+		if r.Name == name {
+			return r
+		}
+	}
+	return Receiver{Name: name}
 }
 
 // Route is a node of the routing tree.

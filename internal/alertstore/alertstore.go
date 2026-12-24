@@ -22,12 +22,17 @@ const cleanupInterval = time.Minute
 
 // Store holds the last state of each alert, identified by its labels.
 type Store struct {
+	changed func([]*alert.Alert)
+
 	mu     sync.RWMutex
 	alerts map[model.Fingerprint]*alert.Alert
 }
 
-// New returns an empty store.
-func New() *Store { return &Store{alerts: map[model.Fingerprint]*alert.Alert{}} }
+// New returns an empty store. The function, if any, is given the new state of the alerts
+// received, in order. It must not use the store.
+func New(changed func([]*alert.Alert)) *Store {
+	return &Store{changed: changed, alerts: map[model.Fingerprint]*alert.Alert{}}
+}
 
 // Run forgets the resolved alerts until the context is done.
 func (s *Store) Run(ctx context.Context) {
@@ -76,7 +81,7 @@ func (s *Store) Receive(alerts []model.Alert, timeout time.Duration) []error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, a := range valid {
+	for i, a := range valid {
 		// It is the same occurrence of the alert if the periods overlap. Same rule as
 		// Alertmanager.
 		if old := s.alerts[a.Fingerprint()]; old != nil &&
@@ -84,6 +89,10 @@ func (s *Store) Receive(alerts []model.Alert, timeout time.Duration) []error {
 			a = old.Merge(a)
 		}
 		s.alerts[a.Fingerprint()] = a
+		valid[i] = a
+	}
+	if s.changed != nil && len(valid) > 0 {
+		s.changed(valid)
 	}
 	return errs
 }

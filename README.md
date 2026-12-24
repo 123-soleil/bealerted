@@ -29,7 +29,8 @@ additional features.
 | Configuration reload, metrics and API | Available |
 | Check an Alertmanager configuration file | Available |
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
-| Routing, grouping, silences, inhibition and notifications | Planned |
+| Routing, grouping, time intervals and deduplication, like Alertmanager | Available, notifications are only logged |
+| Notifications, silences and inhibition | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -96,12 +97,12 @@ it with the same configuration file:
 ```
 
 bealerted can also receive the alerts of Prometheus and vmalert, like Alertmanager. It
-only lists them for now, with their receivers: **it does not send notifications yet**, so
-keep your Alertmanager.
+groups them with your routes and logs each notification when it is due, but **it does not
+send notifications yet**, so keep your Alertmanager.
 
 ```sh
 ./bin/bealerted run --alertmanager-config alertmanager.yml
-curl http://localhost:8880/api/v2/alerts
+curl http://localhost:8880/api/v2/alerts/groups
 ```
 
 `check` reports every problem with its line and column, and exits with 1 if there
@@ -122,8 +123,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   firing fire again at the first evaluation.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
-- Received alerts are kept in memory: they are lost when bealerted stops, until the
-  servers send them again.
+- Received alerts, and what was notified about them, are kept in memory: a restart
+  loses them, so the alerts still firing are notified again.
 - The API has no authentication, so it only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are

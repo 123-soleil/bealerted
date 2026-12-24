@@ -1,0 +1,418 @@
+// Package dispatch groups the alerts of each route and decides when to notify, like
+// Alertmanager.
+package dispatch
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"maps"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/alertmanager/timeinterval"
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/alertmanager"
+)
+
+// minTimeout is the minimum time given to send a notification. It is the group interval
+// if this one is longer.
+const minTimeout = 10 * time.Second
+
+// Notification is what a channel has to send about a group.
+type Notification struct {
+	Receiver string
+	Channel  alertmanager.Channel
+	// GroupKey identifies the group, even after a reload.
+	GroupKey    string
+	GroupLabels model.LabelSet
+	RouteLabels model.LabelSet
+	Reason      Reason
+	// Alerts has no resolved alert if the channel does not want them. The firing ones
+	// have no end.
+	Alerts []*alert.Alert
+}
+
+// Sender sends a notification. If it fails, the notification is due again at the next
+// group interval.
+type Sender func(ctx context.Context, n Notification) error
+
+// Dispatcher holds the groups of alerts.
+type Dispatcher struct {
+	send Sender
+	log  *slog.Logger
+
+	// mu protects the next fields and the alerts of the groups.
+	mu      sync.Mutex
+	current *generation
+	sent    sentLog
+	closed  bool
+}
+
+// generation has the groups of a configuration.
+type generation struct {
+	config    *alertmanager.Config
+	intervals *timeinterval.Intervener
+	// keys has the key of each route.
+	keys   map[*alertmanager.Route]string
+	groups map[groupID]*group
+
+	ctx     context.Context
+	cancel  context.CancelFunc
+	running sync.WaitGroup
+	// ready is closed when the groups of the previous configurations are stopped, so
+	// that a notification is not sent twice at the same time.
+	ready chan struct{}
+}
+
+type groupID struct {
+	route  *alertmanager.Route
+	labels model.Fingerprint
+}
+
+type group struct {
+	id     groupID
+	key    string
+	labels model.LabelSet
+	// alerts are never changed, only replaced.
+	alerts map[model.Fingerprint]*alert.Alert
+}
+
+// New returns a dispatcher without alerts. Close must be called to stop it.
+func New(c *alertmanager.Config, send Sender, log *slog.Logger) *Dispatcher {
+	d := &Dispatcher{send: send, log: log, sent: sentLog{}}
+	d.current = newGeneration(c)
+	close(d.current.ready)
+	return d
+}
+
+func newGeneration(c *alertmanager.Config) *generation {
+	g := &generation{
+		config:    c,
+		intervals: timeinterval.NewIntervener(c.TimeIntervals),
+		keys:      map[*alertmanager.Route]string{},
+		groups:    map[groupID]*group{},
+		ready:     make(chan struct{}),
+	}
+	g.ctx, g.cancel = context.WithCancel(context.Background())
+	var name func(r *alertmanager.Route, prefix string)
+	name = func(r *alertmanager.Route, prefix string) {
+		g.keys[r] = prefix + r.Matchers.String()
+		for _, child := range r.Routes {
+			name(child, g.keys[r]+"/")
+		}
+	}
+	name(c.Route, "")
+	return g
+}
+
+// Add puts alerts, new or changed, in the groups of their routes. The alerts must not be
+// changed afterwards.
+func (d *Dispatcher) Add(alerts []*alert.Alert) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	for _, a := range alerts {
+		d.add(a)
+	}
+}
+
+func (d *Dispatcher) add(a *alert.Alert) {
+	gen := d.current
+	for _, route := range gen.config.Route.Match(a.Labels) {
+		labels := groupLabels(route, a.Labels)
+		id := groupID{route, labels.Fingerprint()}
+		if g := gen.groups[id]; g != nil {
+			g.alerts[a.Fingerprint()] = a
+			continue
+		}
+		g := &group{
+			id: id, key: gen.keys[route] + ":" + labels.String(), labels: labels,
+			alerts: map[model.Fingerprint]*alert.Alert{a.Fingerprint(): a},
+		}
+		gen.groups[id] = g
+		wait := route.GroupWait
+		if a.StartsAt.Add(wait).Before(time.Now()) {
+			wait = 0 // The alert is not new, for example after a restart.
+		}
+		gen.running.Go(func() { d.run(gen, g, wait) })
+	}
+}
+
+func groupLabels(route *alertmanager.Route, all model.LabelSet) model.LabelSet {
+	if route.GroupByAll {
+		return maps.Clone(all)
+	}
+	set := model.LabelSet{}
+	for _, name := range route.GroupBy {
+		if value, exists := all[model.LabelName(name)]; exists {
+			set[model.LabelName(name)] = value
+		}
+	}
+	return set
+}
+
+// Update replaces the configuration. The alerts are grouped again, and what was already
+// notified is remembered.
+func (d *Dispatcher) Update(c *alertmanager.Config) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return
+	}
+	old := d.current
+	old.cancel()
+	next := newGeneration(c)
+	go func() {
+		<-old.ready
+		old.running.Wait()
+		close(next.ready)
+	}()
+	d.current = next
+
+	// This includes the resolved alerts that are not notified yet.
+	all := map[model.Fingerprint]*alert.Alert{}
+	for _, g := range old.groups {
+		maps.Copy(all, g.alerts) // An alert is the same in all its groups.
+	}
+	// The oldest first: it decides whether the group has to wait.
+	for _, a := range slices.SortedFunc(maps.Values(all), func(a, b *alert.Alert) int {
+		return cmp.Or(a.StartsAt.Compare(b.StartsAt), cmp.Compare(a.Fingerprint(), b.Fingerprint()))
+	}) {
+		d.add(a)
+	}
+}
+
+// Close cancels the notifications that are being sent, and waits for them.
+func (d *Dispatcher) Close() {
+	d.mu.Lock()
+	d.closed = true
+	last := d.current
+	d.mu.Unlock()
+	last.cancel()
+	<-last.ready
+	last.running.Wait()
+}
+
+// run notifies about a group until it is empty, or the configuration changes.
+func (d *Dispatcher) run(gen *generation, g *group, wait time.Duration) {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-gen.ready:
+	case <-gen.ctx.Done():
+		return
+	}
+	for {
+		select {
+		case <-gen.ctx.Done():
+			return
+		case <-timer.C:
+		}
+		if gen.ctx.Err() != nil {
+			return
+		}
+		timer.Reset(g.id.route.GroupInterval)
+		if d.flush(gen, g, time.Now()) {
+			return
+		}
+	}
+}
+
+// flush sends the notifications due about a group. It tells whether the group is
+// removed, as it has no more alerts.
+func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
+	d.mu.Lock()
+	known := maps.Clone(g.alerts)
+	d.mu.Unlock()
+
+	var alerts, firing []*alert.Alert
+	resolved := map[model.Fingerprint]*alert.Alert{}
+	for fingerprint, a := range known {
+		// The state must not change while the notification is sent.
+		fixed := *a
+		if a.ResolvedAt(now) {
+			resolved[fingerprint] = a
+		} else {
+			fixed.EndsAt = time.Time{}
+			firing = append(firing, &fixed)
+		}
+		alerts = append(alerts, &fixed)
+	}
+	sort.Sort(alert.AlertSlice(alerts))
+	sort.Sort(alert.AlertSlice(firing))
+
+	// Like in Alertmanager, alerts resolved while the route is muted are forgotten.
+	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, firing, now) {
+		return false
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for fingerprint, a := range resolved {
+		if g.alerts[fingerprint] == a { // Otherwise it fires again.
+			delete(g.alerts, fingerprint)
+		}
+	}
+	if len(g.alerts) > 0 {
+		return false
+	}
+	delete(gen.groups, g.id)
+	return true
+}
+
+// notify sends the notification of each channel, if it is due. It tells whether all of
+// them succeed.
+func (d *Dispatcher) notify(gen *generation, g *group, alerts, firing []*alert.Alert, now time.Time) bool {
+	route := g.id.route
+	ctx, cancel := context.WithTimeout(gen.ctx, max(route.GroupInterval, minTimeout))
+	defer cancel()
+	var (
+		wg          sync.WaitGroup
+		channels    = gen.config.Receiver(route.Receiver).Channels()
+		errs        = make([]error, len(channels))
+		routeLabels = sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, alerts) })
+		state       = newSentState(alerts, now, 2*route.RepeatInterval)
+	)
+	for i, channel := range channels {
+		wg.Go(func() {
+			id := sentID{g.key, route.Receiver, channel.Type, channel.Index}
+			d.mu.Lock()
+			reason := d.sent.reason(id, state, channel.SendResolved, route.RepeatInterval)
+			d.mu.Unlock()
+			if reason == "" {
+				return
+			}
+			content := alerts
+			if !channel.SendResolved {
+				content = firing
+			}
+			// A channel that does not want the end of the alerts still forgets them.
+			if len(content) > 0 {
+				if errs[i] = d.send(ctx, Notification{
+					Receiver: route.Receiver, Channel: channel, GroupKey: g.key, GroupLabels: g.labels,
+					RouteLabels: routeLabels(), Reason: reason, Alerts: content,
+				}); errs[i] != nil {
+					level := slog.LevelError
+					if gen.ctx.Err() != nil {
+						level = slog.LevelDebug // It is stopped by a reload.
+					}
+					d.log.Log(ctx, level, "notification failed", "receiver", route.Receiver, "channel", channel.String(), "group", g.key, "error", errs[i])
+					return
+				}
+			}
+			d.mu.Lock()
+			d.sent.record(id, state)
+			d.mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return !slices.ContainsFunc(errs, func(err error) bool { return err != nil })
+}
+
+// routeLabels expands the templates of the labels of the route. Those that fail are left
+// out.
+func (d *Dispatcher) routeLabels(gen *generation, g *group, alerts []*alert.Alert) model.LabelSet {
+	set := model.LabelSet{}
+	route := g.id.route
+	if len(route.Labels) == 0 {
+		return set
+	}
+	texts := make(model.LabelSet, len(route.Labels))
+	for name, text := range route.Labels {
+		texts[model.LabelName(name)] = model.LabelValue(text)
+	}
+	template := gen.config.Template
+	render := template.RouteLabelRenderer(template.Data(route.Receiver, g.labels, texts, "unknown", alerts...))
+	for name := range texts {
+		value, err := render(string(name))
+		if err != nil {
+			d.log.Error("invalid label of a route", "label", name, "group", g.key, "error", err)
+			continue
+		}
+		set[name] = model.LabelValue(value)
+	}
+	return set
+}
+
+// mutedBy returns the names of the time intervals that mute a route.
+func (g *generation) mutedBy(route *alertmanager.Route, now time.Time) []string {
+	// The names are checked when the configuration is read.
+	var names []string
+	if len(route.ActiveTimeIntervals) > 0 {
+		if active, _ := g.intervals.ContainsTime(route.ActiveTimeIntervals, now); !active {
+			names = slices.Clone(route.ActiveTimeIntervals)
+		}
+	}
+	_, muted, _ := g.intervals.Mutes(route.MuteTimeIntervals, now)
+	return append(names, muted...)
+}
+
+// Group is the state of a group of alerts.
+type Group struct {
+	Receiver    string
+	Labels      model.LabelSet
+	RouteLabels model.LabelSet
+	// MutedBy has the time intervals that mute the group.
+	MutedBy []string
+	// Alerts are those that are not resolved. They must not be changed.
+	Alerts []*alert.Alert
+}
+
+// Groups returns the groups whose receiver and alerts are accepted, in the order of
+// Alertmanager.
+func (d *Dispatcher) Groups(receiver func(name string) bool, accept func(a *alert.Alert) bool) []Group {
+	now := time.Now()
+	type item struct {
+		group  *group
+		alerts []*alert.Alert
+	}
+	var items []item
+	d.mu.Lock()
+	gen := d.current
+	for _, g := range gen.groups {
+		if receiver(g.id.route.Receiver) {
+			items = append(items, item{g, slices.Collect(maps.Values(g.alerts))})
+		}
+	}
+	d.mu.Unlock()
+
+	var groups []Group
+	for _, item := range items {
+		all := item.alerts
+		selected := slices.DeleteFunc(slices.Clone(all), func(a *alert.Alert) bool { return a.ResolvedAt(now) || !accept(a) })
+		if len(selected) == 0 {
+			continue
+		}
+		sort.Sort(alert.AlertSlice(all))
+		sort.Sort(alert.AlertSlice(selected))
+		route := item.group.id.route
+		groups = append(groups, Group{
+			Receiver: route.Receiver, Labels: item.group.labels, RouteLabels: d.routeLabels(gen, item.group, all),
+			MutedBy: gen.mutedBy(route, now), Alerts: selected,
+		})
+	}
+	slices.SortFunc(groups, func(a, b Group) int {
+		switch {
+		case a.Labels.Equal(b.Labels):
+			return cmp.Compare(a.Receiver, b.Receiver)
+		case a.Labels.Before(b.Labels):
+			return -1
+		}
+		return 1
+	})
+	return groups
+}
+
+// Count returns the number of groups.
+func (d *Dispatcher) Count() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.current.groups)
+}
