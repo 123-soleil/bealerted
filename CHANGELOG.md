@@ -3,13 +3,25 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.2.0 - 2026-12-24
+
+Nineteen new channels, 29 in total:
 
 - All the channels of Alertmanager 0.35 are available. The new ones are Amazon SNS,
   incident.io, Jira, Mattermost, Opsgenie, PagerDuty, Pushover, Splunk On-Call (VictorOps),
   Webex and WeChat.
 - Nine channels that Alertmanager does not have: Apprise, DingTalk, Lark / Feishu, LINE,
   Matrix, Nextcloud Talk, Signal, SMS (Free Mobile, OVHcloud and Twilio) and Zulip.
+
+The [documentation](https://bealerted.github.io/docs/channels.html) describes each of them.
+Matrix, Nextcloud Talk and Apprise were tried with real servers, the other new ones only with
+fake servers: [tell us](https://github.com/bealerted/bealerted/issues) if one does not work.
+
+There is nothing to change in the configuration of 0.1.0, and its state is kept. A file with
+the global settings of these channels, which 0.1.0 ignored, is now checked.
+
+SMS with OVHcloud are signed with SHA-1, which its API requires. The
+[security policy](SECURITY.md#accepted-exceptions) explains this exception.
 
 ## 0.1.0 - 2026-12-24
 
