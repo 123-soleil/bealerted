@@ -10,6 +10,7 @@ package cluster
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,6 +70,8 @@ type Options struct {
 	Peers []*url.URL
 	// Token is asked to the other instances, and given to them. It may be empty.
 	Token string
+	// TLS has the settings to reach the other instances. It may be nil.
+	TLS *tls.Config
 	// PeerTimeout is how long an instance waits for each of those before it to notify.
 	// An instance without news for this time is considered stopped.
 	PeerTimeout time.Duration
@@ -125,11 +128,15 @@ func New(options Options, state State) (*Cluster, error) {
 	if err != nil {
 		return nil, err
 	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if options.TLS != nil {
+		transport.TLSClientConfig = options.TLS
+	}
 	c := &Cluster{
 		id: id.String(), options: options, state: state,
 		ready: make(chan struct{}), stopping: make(chan struct{}), changed: make(chan struct{}),
 		client: &http.Client{
-			Transport: http.DefaultTransport.(*http.Transport).Clone(),
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return errors.New("redirections are not followed, use the final address")
 			},

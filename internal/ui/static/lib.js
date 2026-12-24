@@ -38,11 +38,12 @@ export const settings = {
   },
 }
 
-// The addresses are relative, as a proxy may add a prefix.
+// The addresses are relative, as a proxy may add a prefix. A browser refuses them if the one
+// of the page has a password, so it is left out.
 export async function api(path, options) {
   let response
   try {
-    response = await fetch('../' + path, options)
+    response = await fetch(new URL('../' + path, location.origin + location.pathname), options)
   } catch {
     throw new Error('bealerted does not answer.')
   }

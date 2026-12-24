@@ -147,7 +147,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   may be repeated.
 - An alert that expired while bealerted was stopped is only considered resolved if there
   is no news of it for 5 minutes: its source could not say that it continues.
-- The API and ba-ui have no authentication, so bealerted only listens on `localhost` by default.
+- bealerted only listens on `localhost` by default. Before you open it to others, protect
+  the API and ba-ui with passwords and HTTPS: `--web-config-file` takes the same file as
+  the `--web.config.file` of Prometheus and Alertmanager.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
@@ -168,6 +170,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   functions in labels and annotations
 - [Evaluation](https://bealerted.github.io/docs/evaluation.html): states and labels
   of an alert, sending, failures, time of the queries
+- [Passwords and HTTPS](https://bealerted.github.io/docs/security.html): protect the API
+  and ba-ui
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 - [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):

@@ -3,6 +3,15 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- Passwords, HTTPS and client certificates for the API and ba-ui: `--web-config-file` takes
+  the same file as the `--web.config.file` of Prometheus and Alertmanager. Changes of the
+  passwords and certificates apply without a restart, and an invalid file changes nothing.
+- The instances of a cluster can use HTTPS with a private authority, and show a certificate:
+  `--cluster-ca-file`, `--cluster-cert-file` and `--cluster-key-file`.
+- bealerted warns when it starts if anyone on the network can use its API.
+
 ## 0.2.0 - 2026-12-24
 
 Nineteen new channels, 29 in total:

@@ -17,7 +17,8 @@ services:
       # To evaluate rules too:
       # - --config=/etc/bealerted/bealerted.yml
       # - /etc/bealerted/rules/*.yml
-    # The API has no authentication: do not open it to everybody.
+      # To ask for passwords and use HTTPS. Without it, do not open the API to everybody.
+      # - --web-config-file=/etc/bealerted/web.yml
     ports: ["127.0.0.1:8880:8880"]
     volumes:
       # The directory and not the file: a reload would not see a file that is replaced.

@@ -14,11 +14,14 @@ func (s *Service) joinCluster() error {
 	case s.options.LogNotifications:
 		return errors.New("an instance that only logs its notifications cannot be in a cluster: the others would believe that they are sent")
 	}
+	if s.options.Web.Users() > 0 && s.options.PeerToken == "" {
+		return errors.New("a cluster with passwords needs a token, which the instances use instead of a password")
+	}
 	timeout := s.options.PeerTimeout
 	if timeout == 0 {
 		timeout = cluster.DefaultPeerTimeout
 	}
-	c, err := cluster.New(cluster.Options{Peers: s.options.Peers, Token: s.options.PeerToken, PeerTimeout: timeout, Log: s.log}, sharedState{s})
+	c, err := cluster.New(cluster.Options{Peers: s.options.Peers, Token: s.options.PeerToken, TLS: s.options.PeerTLS, PeerTimeout: timeout, Log: s.log}, sharedState{s})
 	if err != nil {
 		return err
 	}

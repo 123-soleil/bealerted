@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"log/slog"
 	"net"
@@ -27,6 +28,7 @@ import (
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/silence"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 // Options tells what the service does.
@@ -51,7 +53,11 @@ type Options struct {
 	// how long an instance waits for each of those before it.
 	PeerToken   string
 	PeerTimeout time.Duration
-	Version     string
+	// PeerTLS has the settings to reach the other instances, or nil.
+	PeerTLS *tls.Config
+	// Web protects the API and the web interface with TLS and passwords, or is nil.
+	Web     *webconfig.Web
+	Version string
 }
 
 // Service is a running bealerted.
@@ -200,6 +206,7 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	files, err := load(s.options)
+	err = errors.Join(err, s.options.Web.Reload())
 	var set *channels.Set
 	if err == nil && files.routing != nil {
 		set, err = s.newChannels(files)
@@ -221,6 +228,20 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.routing, s.channels, s.reloadedAt = files.routing, set, time.Now()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
+}
+
+// logListening warns if anyone on the network can use the API or read the passwords.
+func (s *Service) logListening(address net.Addr) {
+	web := s.options.Web
+	s.log.Info("listening", "address", address.String(), "https", web.TLS(), "users", web.Users())
+	tcp, ok := address.(*net.TCPAddr)
+	switch {
+	case !ok || tcp.IP.IsLoopback():
+	case web.Users() == 0 && !web.ClientCertificates():
+		s.log.Warn("anyone who can connect to this address can use the API: set passwords with --web-config-file, or limit who can connect")
+	case !web.TLS():
+		s.log.Warn("the passwords are sent in clear: set a certificate with --web-config-file, or only accept connections from a proxy that uses HTTPS")
+	}
 }
 
 // mutes tells whether a silence or another alert mutes an alert.
@@ -275,13 +296,18 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 	if listener != nil {
 		server := &http.Server{
 			Handler:           s.Handler(),
+			TLSConfig:         s.options.Web.TLSConfig(),
 			ReadHeaderTimeout: 10 * time.Second,
 			ReadTimeout:       30 * time.Second,
 			IdleTimeout:       2 * time.Minute,
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		}
 		wg.Go(func() {
-			if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			serve := server.Serve
+			if server.TLSConfig != nil {
+				serve = func(l net.Listener) error { return server.ServeTLS(l, "", "") }
+			}
+			if err := serve(listener); !errors.Is(err, http.ErrServerClosed) {
 				s.log.Error("the HTTP server stopped", "error", err)
 			}
 		})
@@ -291,7 +317,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 			defer cancel()
 			_ = server.Shutdown(stopCtx)
 		})
-		s.log.Info("listening", "address", listener.Addr().String())
+		s.logListening(listener.Addr())
 	}
 	if s.options.Alertmanager != "" {
 		if s.options.LogNotifications {

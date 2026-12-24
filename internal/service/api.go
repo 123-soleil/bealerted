@@ -9,8 +9,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/evaluation"
 )
+
+var healthPaths = []string{"/-/healthy", "/-/ready", "/health"}
 
 // Handler returns the web interface and the HTTP API. The rules and alerts have the format of Prometheus, and
 // the received alerts the one of Alertmanager.
@@ -21,7 +24,7 @@ func (s *Service) Handler() http.Handler {
 	s.alertmanagerAPI(mux)
 	s.webInterface(mux)
 	mux.Handle("GET /metrics", s.metrics())
-	for _, path := range []string{"/-/healthy", "/-/ready", "/health"} {
+	for _, path := range healthPaths {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
 	mux.HandleFunc("POST /-/reload", func(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +35,13 @@ func (s *Service) Handler() http.Handler {
 		_, _ = io.WriteString(w, "OK\n")
 	})
 	// Web pages of other sites must not reload the configuration.
-	return http.NewCrossOriginProtection().Handler(mux)
+	return s.options.Web.Handler(http.NewCrossOriginProtection().Handler(mux), s.open)
+}
+
+// open tells which requests need no password: the health checks, which say nothing else, and
+// the other instances of the cluster, which give their token.
+func (s *Service) open(r *http.Request) bool {
+	return slices.Contains(healthPaths, r.URL.Path) || r.URL.Path == cluster.Path && s.options.PeerToken != ""
 }
 
 type apiGroup struct {

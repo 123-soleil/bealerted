@@ -94,7 +94,19 @@ try {
   const [base, alone] = await Promise.all([start('--config', config, '--alertmanager-config', routing, rules), start('--config', config, rules)])
   for (let i = 0; i < 100 && (await (await fetch(base + '/api/v2/alerts')).json()).length < 154; i++) await sleep(50)
 
+  // The hash of "browser-test", with the lowest cost.
+  const web = file('web.yml', `basic_auth_users: {tester: "$2a$04$xWW4rNWMzGK6d.VOql4v5.3.3c4XLh/QKI9tKtVO7f8TZvbsq2qSi"}\n`)
+  const locked = await start('--alertmanager-config', routing, '--storage-path', 'locked', '--web-config-file', web)
+
   const steps = {
+    async 'with a password'() {
+      assert.equal((await fetch(locked + '/ba-ui/')).status, 401)
+      // The browser keeps the password of the address, and the page uses it.
+      await visit(locked.replace('//', '//tester:browser-test@'), 'silences')
+      await has('No silence')
+      await visit(locked, 'status')
+      await has('Configuration loaded')
+    },
     async 'alerts: groups, details, no HTML'() {
       // The links of the notifications have no /ba-ui/.
       await page.go(base + '/#/alerts?receiver=team')
