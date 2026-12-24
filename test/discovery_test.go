@@ -449,7 +449,7 @@ func TestDiscoveredAlertmanagers(t *testing.T) {
 		}
 		waitFor(t, "failure", func() bool { return m.Discoveries()["am"].Failures > failures+2 })
 	}
-	if s := m.Discoveries()["am"]; s.Targets != 2 || s.LastError == "" || strings.Count(logs.String(), "discovery failed") != 1 {
+	if s := m.Discoveries()["am"]; s.Targets != 2 || s.LastError == "" || strings.Count(logs.String(), "discovery failed") != 2 { // Once for each error.
 		t.Errorf("status = %+v, logs = %s", s, logs)
 	}
 
