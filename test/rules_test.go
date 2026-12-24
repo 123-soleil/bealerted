@@ -26,7 +26,7 @@ func inRule(lines ...string) string {
 
 func parseOne(t *testing.T, content string) rules.Group {
 	t.Helper()
-	groups, err := rules.Parse("rules.yml", []byte(content), nil)
+	groups, err := rules.Parse("rules.yml", []byte(content), nil, nil)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestRulesParseAccepted(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil)
+			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil, nil)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -277,7 +277,7 @@ func TestRulesParseErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil)
+			groups, err := rules.Parse("rules.yml", []byte(tt.content), nil, nil)
 			if err == nil {
 				t.Fatalf("no error, want %q", tt.want)
 			}
@@ -299,7 +299,7 @@ func TestRulesParseErrors(t *testing.T) {
 }
 
 func TestRulesParseReportsEveryError(t *testing.T) {
-	_, err := rules.Parse("r", []byte(inGroup("interval: 5x", "foo: 1", "rules:", "  - {alert: A, expr: 'sum('}", "  - {alert: B}")), nil)
+	_, err := rules.Parse("r", []byte(inGroup("interval: 5x", "foo: 1", "rules:", "  - {alert: A, expr: 'sum('}", "  - {alert: B}")), nil, nil)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -316,7 +316,7 @@ func TestRulesParseReportsEveryError(t *testing.T) {
 }
 
 func TestRulesParseHidesHeaders(t *testing.T) {
-	_, err := rules.Parse("r", []byte(inGroup("headers: [s3cret]", "notifier_headers: [': s3cret', {s3cret: a}]")), nil)
+	_, err := rules.Parse("r", []byte(inGroup("headers: [s3cret]", "notifier_headers: [': s3cret', {s3cret: a}]")), nil, nil)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -340,7 +340,7 @@ func TestRulesLoad(t *testing.T) {
 	a := writeRules(t, dir, "a.yml", "groups:\n  - name: a\n")
 	special := writeRules(t, dir, "[c].yaml", "groups:\n  - name: c\n")
 
-	files, err := rules.Load(nil, filepath.Join(dir, "*.yml"), b, special)
+	files, err := rules.Load(nil, nil, filepath.Join(dir, "*.yml"), b, special)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestRulesLoadErrors(t *testing.T) {
 	good := writeRules(t, dir, "good.yml", "groups:\n  - name: a\n")
 	bad := writeRules(t, dir, "bad.yml", "foo: 1\n")
 
-	files, err := rules.Load(nil, filepath.Join(dir, "*.yml"), filepath.Join(dir, "none*"), "[", dir)
+	files, err := rules.Load(nil, nil, filepath.Join(dir, "*.yml"), filepath.Join(dir, "none*"), "[", dir)
 	if err == nil {
 		t.Fatal("no error")
 	}
@@ -379,7 +379,7 @@ func FuzzRulesParse(f *testing.F) {
 	f.Add([]byte("groups:\n  - <<: [a, [b]]\n    name: ~\n"))
 	f.Add([]byte("<<: a\n? [b]\n: c\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		groups, err := rules.Parse("fuzz", data, nil)
+		groups, err := rules.Parse("fuzz", data, nil, nil)
 		if err != nil && groups != nil {
 			t.Error("groups returned with an error")
 		}

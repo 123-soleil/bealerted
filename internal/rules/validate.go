@@ -13,7 +13,6 @@ import (
 
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/query"
-	"github.com/bealerted/bealerted/internal/template"
 )
 
 // resolveByType is used when no data source is configured.
@@ -34,6 +33,7 @@ func (p *parser) parseGroup(n *yaml.Node) Group {
 		evalOffset, evalDelay, queryOffset        *document.Duration
 		labels, headers, notifierHeaders, ruleSet *yaml.Node
 	)
+	g.Templates = p.templates
 	defer func() { p.Context = "" }()
 	// Read the name first: every error of the group mentions it.
 	if name := p.Peek(n, "name"); name != "" {
@@ -114,7 +114,7 @@ func (p *parser) parseGroup(n *yaml.Node) Group {
 	// As in Prometheus and vmalert, only alerting rules have templates.
 	var check func(string) error
 	if slices.ContainsFunc(g.Rules, func(r Rule) bool { return r.Alert != "" }) {
-		check = checkLabel
+		check = p.checkLabel
 	}
 	g.Labels = p.Names(labels, "label", check)
 	return g
@@ -185,11 +185,11 @@ func (p *parser) parseRule(n *yaml.Node, language query.Language) Rule {
 	}
 
 	if r.Alert != "" {
-		r.Labels = p.Names(labels, "label", checkLabel)
+		r.Labels = p.Names(labels, "label", p.checkLabel)
 	} else {
 		r.Labels = p.Names(labels, "label", nil)
 	}
-	r.Annotations = p.Names(annotations, "annotation", checkAnnotation)
+	r.Annotations = p.Names(annotations, "annotation", p.checkAnnotation)
 	if !document.IsNull(metadata) {
 		if r.Alert != "" {
 			p.Errorf(metadata, "metadata is not allowed in an alerting rule")
@@ -206,13 +206,13 @@ func (p *parser) parseRule(n *yaml.Node, language query.Language) Rule {
 	return r
 }
 
-func checkLabel(text string) error {
-	_, err := template.ParseLabel(text)
+func (p *parser) checkLabel(text string) error {
+	_, err := p.templates.ParseLabel(text)
 	return err
 }
 
-func checkAnnotation(text string) error {
-	_, err := template.ParseAnnotation(text)
+func (p *parser) checkAnnotation(text string) error {
+	_, err := p.templates.ParseAnnotation(text)
 	return err
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/service"
+	"github.com/bealerted/bealerted/internal/template"
 	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
@@ -30,18 +31,20 @@ const usage = `Usage: bealerted <command>
 
 Commands:
   check [--config <file>] [--alertmanager-config <file>]
-        [--web-config-file <file>] [<rule file>...]
+        [--web-config-file <file>] [--templates <file>] [<rule file>...]
            Check the configuration and rule files. Patterns such as
-           'rules/*.yml' are accepted. With a configuration, expressions are
+           'rules/*.yml' and 'rules/**/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source. The file of an
            Alertmanager can be checked too.
-  run --config <file> [--listen <address>] <rule file>...
+  run --config <file> [--listen <address>] [--templates <file>] <rule file>...
            Evaluate the rules, log the changes of the alerts and send
            them to the Alertmanagers of the configuration. The API and the
            metrics are on localhost:8880 by default, or disabled if the address
            is empty. SIGHUP reloads the configuration and the rules.
            --web-config-file <file> protects them with HTTPS and passwords, in
            the format of the --web.config.file of Prometheus.
+           --templates <file>, repeated for each file or pattern, has templates
+           that the labels and annotations of the rules can call.
            With --alertmanager-config <file>, bealerted replaces an
            Alertmanager: it receives alerts, groups them and notifies the
            receivers. Then --config and the rules are optional.
@@ -79,6 +82,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		configFile := flags.String("config", "", "")
 		alertmanagerFile := flags.String("alertmanager-config", "", "")
 		webFile := flags.String("web-config-file", "", "")
+		templates := repeated(flags, "templates")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
 		var instances clusterOptions
 		if args[0] == "run" {
@@ -101,6 +105,9 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				return 2
 			}
 			externalURL, err := externalAddress(*external, *address)
+			if err == nil && len(*templates) > 0 && *configFile == "" {
+				err = errors.New("--templates needs --config: they are the templates of the rules")
+			}
 			if err == nil && *webFile != "" && *address == "" {
 				err = errors.New("--web-config-file needs --listen")
 			}
@@ -112,18 +119,28 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				return 2
 			}
 			options := service.Options{
-				Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile,
+				Config: *configFile, Rules: patterns, Templates: *templates, Alertmanager: *alertmanagerFile,
 				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, Version: version,
 			}
 			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
 			return run(ctx, options, *address, instances, webOptions{*webFile, *external == ""}, stderr)
 		}
-		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || *webFile != "" || len(patterns) > 0) {
-			return max(checkWeb(*webFile, stdout, stderr), checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
+		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || *webFile != "" || len(*templates)+len(patterns) > 0) {
+			return max(checkWeb(*webFile, stdout, stderr), checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, *templates, patterns, stdout, stderr))
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
 	return 2
+}
+
+// repeated defines an option that can be given several times.
+func repeated(flags *flag.FlagSet, name string) *[]string {
+	var values []string
+	flags.Func(name, "", func(text string) error {
+		values = append(values, text)
+		return nil
+	})
+	return &values
 }
 
 // clusterOptions are the options about the other instances.
@@ -232,7 +249,7 @@ func checkAlertmanager(file string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
+func check(configFile string, templatePatterns, patterns []string, stdout, stderr io.Writer) int {
 	var (
 		resolve       rules.Resolver
 		configuration *config.Config
@@ -250,7 +267,20 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 		}
 	}
 	code := 0
-	files, err := rules.Load(resolve, patterns...)
+	templates, err := template.Load(templatePatterns...)
+	if err != nil {
+		// Without them, valid rules would have errors.
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if templates != nil {
+		for _, file := range templates.Files {
+			if _, err := fmt.Fprintf(stdout, "%s: valid\n", file); err != nil {
+				return 1
+			}
+		}
+	}
+	files, err := rules.Load(resolve, templates, patterns...)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		code = 1

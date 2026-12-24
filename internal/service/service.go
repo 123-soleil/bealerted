@@ -28,6 +28,7 @@ import (
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/silence"
+	"github.com/bealerted/bealerted/internal/template"
 	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
@@ -37,6 +38,8 @@ type Options struct {
 	// are empty to only receive alerts.
 	Config string
 	Rules  []string
+	// Templates are the patterns of the template files that the rules can call.
+	Templates []string
 	// Alertmanager is the file of an Alertmanager to replace. It may be empty.
 	Alertmanager string
 	// ExternalURL is the address of bealerted in the notifications, if the configuration
@@ -176,7 +179,10 @@ func load(options Options) (loaded, error) {
 	)
 	if options.Config != "" {
 		if l.config, configErr = config.Load(options.Config); configErr == nil {
-			l.rules, configErr = rules.Load(l.config.Resolve, options.Rules...)
+			var templates *template.Set
+			if templates, configErr = template.Load(options.Templates...); configErr == nil {
+				l.rules, configErr = rules.Load(l.config.Resolve, templates, options.Rules...)
+			}
 		}
 	}
 	if options.Alertmanager != "" {

@@ -85,10 +85,14 @@ func startService(t *testing.T, conf string, files map[string]string) *running {
 	t.Helper()
 	r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}, signals: make(chan os.Signal)}
 	r.write("bealerted.conf", conf)
+	options := service.Options{Config: filepath.Join(r.dir, "bealerted.conf"), Rules: []string{filepath.Join(r.dir, "*.yml")}, Version: "v1.2.3"}
 	for name, content := range files {
 		r.write(name, content)
+		if strings.HasSuffix(name, ".tmpl") {
+			options.Templates = []string{filepath.Join(r.dir, "*.tmpl")}
+		}
 	}
-	s, err := service.New(service.Options{Config: filepath.Join(r.dir, "bealerted.conf"), Rules: []string{filepath.Join(r.dir, "*.yml")}, Version: "v1.2.3"}, slog.New(slog.NewTextHandler(r.logs, nil)))
+	s, err := service.New(options, slog.New(slog.NewTextHandler(r.logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -113,7 +113,7 @@ func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.Exte
 	}
 	for _, labels := range []map[string]string{group.Labels, rule.Labels} {
 		for name, text := range labels {
-			parsed, err := template.ParseLabel(text)
+			parsed, err := group.Templates.ParseLabel(text)
 			if err != nil {
 				return nil, fmt.Errorf("rule %q: label %q: %w", rule.Alert, name, err)
 			}
@@ -121,7 +121,7 @@ func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.Exte
 		}
 	}
 	for name, text := range rule.Annotations {
-		parsed, err := template.ParseAnnotation(text)
+		parsed, err := group.Templates.ParseAnnotation(text)
 		if err != nil {
 			return nil, fmt.Errorf("rule %q: annotation %q: %w", rule.Alert, name, err)
 		}

@@ -37,7 +37,7 @@ var templateEnv = template.Env{
 }
 
 func annotation(text string, value float64) (string, error) {
-	parsed, err := template.ParseAnnotation(text)
+	parsed, err := (*template.Set)(nil).ParseAnnotation(text)
 	if err != nil {
 		return "", err
 	}
@@ -158,7 +158,7 @@ func TestTemplateCheck(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := rules.Parse("f.yml", []byte(inRule(tt.rule...)), nil)
+			_, err := rules.Parse("f.yml", []byte(inRule(tt.rule...)), nil, nil)
 			if tt.want == "" && err != nil || tt.want != "" && (err == nil || !strings.Contains(err.Error(), tt.want)) {
 				t.Errorf("error = %v, want %q", err, tt.want)
 			}
@@ -166,7 +166,7 @@ func TestTemplateCheck(t *testing.T) {
 	}
 	for kind, wantError := range map[string]bool{"alert": true, "record": false} {
 		data := "groups:\n  - name: g\n    labels: {a: '{{ foo }}'}\n    rules: [{" + kind + ": a, expr: up}]\n"
-		if _, err := rules.Parse("f.yml", []byte(data), nil); (err != nil) != wantError {
+		if _, err := rules.Parse("f.yml", []byte(data), nil, nil); (err != nil) != wantError {
 			t.Errorf("label of a group with %s: error = %v", kind, err)
 		}
 	}

@@ -4,11 +4,9 @@ package template
 
 import (
 	"context"
-	"fmt"
 	"regexp"
 	"strings"
 	texttemplate "text/template"
-	"text/template/parse"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
@@ -85,59 +83,24 @@ const (
 )
 
 // ParseLabel parses the value of a label.
-func ParseLabel(text string) (*Template, error) { return parseText(labelVariables, text) }
+func (s *Set) ParseLabel(text string) (*Template, error) { return s.parseText(labelVariables, text) }
 
 // ParseAnnotation parses the value of an annotation.
-func ParseAnnotation(text string) (*Template, error) { return parseText(annotationVariables, text) }
+func (s *Set) ParseAnnotation(text string) (*Template, error) {
+	return s.parseText(annotationVariables, text)
+}
 
-func parseText(variables, text string) (*Template, error) {
+func (s *Set) parseText(variables, text string) (*Template, error) {
 	t := &Template{text: text}
 	if !strings.Contains(text, "{{") {
 		return t, nil
 	}
-	parsed, err := texttemplate.New("text").Option("missingkey=zero").
-		Funcs(functions(context.Background(), Env{})).Parse(variables + text)
+	parsed, err := s.parse(variables + text)
 	if err != nil {
-		return nil, &Error{err}
-	}
-	for _, defined := range parsed.Templates() {
-		if name := undefined(parsed, defined.Root); name != "" {
-			return nil, fmt.Errorf("template %q is not defined, template files are not supported yet", name)
-		}
+		return nil, err
 	}
 	t.parsed = parsed
 	return t, nil
-}
-
-// undefined returns the name of a template that is called but does not exist.
-func undefined(t *texttemplate.Template, list *parse.ListNode) string {
-	if list == nil {
-		return ""
-	}
-	for _, node := range list.Nodes {
-		var branch *parse.BranchNode
-		switch n := node.(type) {
-		case *parse.TemplateNode:
-			if t.Lookup(n.Name) == nil {
-				return n.Name
-			}
-			continue
-		case *parse.IfNode:
-			branch = &n.BranchNode
-		case *parse.RangeNode:
-			branch = &n.BranchNode
-		case *parse.WithNode:
-			branch = &n.BranchNode
-		default:
-			continue
-		}
-		for _, list := range []*parse.ListNode{branch.List, branch.ElseList} {
-			if name := undefined(t, list); name != "" {
-				return name
-			}
-		}
-	}
-	return ""
 }
 
 // ExpandLabel expands a template returned by ParseLabel. The error wraps a
@@ -172,7 +135,7 @@ func (t *Template) expand(ctx context.Context, env Env, data any) (string, error
 type Error struct{ err error }
 
 // The position counts the variables added before the text, so it is wrong.
-var errorPrefix = regexp.MustCompile(`^template: text:\d+(:\d+)?: (executing "text" )?`)
+var errorPrefix = regexp.MustCompile(`^template: <text>:\d+(:\d+)?: (executing "<text>" )?`)
 
 // Error describes the problem.
 func (e *Error) Error() string { return errorPrefix.ReplaceAllString(e.err.Error(), "") }
