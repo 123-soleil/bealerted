@@ -62,7 +62,7 @@ type Client struct {
 func New(config Config) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = 16
-	tlsConfig, err := config.TLS.load()
+	tlsConfig, err := config.TLS.Load()
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +75,9 @@ func New(config Config) (*Client, error) {
 	}}, nil
 }
 
-func (t TLS) load() (*tls.Config, error) {
+// Load reads the certificates. The one of the client is read again at each connection, so
+// that it can be renewed.
+func (t TLS) Load() (*tls.Config, error) {
 	config := &tls.Config{
 		MinVersion:         tls.VersionTLS12,
 		ServerName:         t.ServerName,

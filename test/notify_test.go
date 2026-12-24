@@ -44,6 +44,12 @@ func (b *safeBuffer) String() string {
 	return b.buffer.String()
 }
 
+func (b *safeBuffer) Reset() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buffer.Reset()
+}
+
 type sentAlert struct {
 	Labels       labels
 	Annotations  labels

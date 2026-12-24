@@ -15,5 +15,9 @@ ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml"
 # For a cluster, add the address of every instance, and accept their connections:
 #   --listen :8880 --cluster-peer http://alerts-1:8880 --cluster-peer http://alerts-2:8880
 
+# To ask for passwords and use HTTPS, with the file that Prometheus and Alertmanager call
+# --web.config.file:
+#   --web-config-file /etc/bealerted/web.yml
+
 # The files can use environment variables: %{METRICS_TOKEN} is replaced with this value.
 #METRICS_TOKEN=

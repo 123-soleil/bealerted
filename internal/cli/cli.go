@@ -20,14 +20,17 @@ import (
 	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/service"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 const usage = `Usage: bealerted <command>
 
 Commands:
-  check [--config <file>] [--alertmanager-config <file>] [<rule file>...]
+  check [--config <file>] [--alertmanager-config <file>]
+        [--web-config-file <file>] [<rule file>...]
            Check the configuration and rule files. Patterns such as
            'rules/*.yml' are accepted. With a configuration, expressions are
            checked in the language of their data source. The file of an
@@ -37,6 +40,8 @@ Commands:
            them to the Alertmanagers of the configuration. The API and the
            metrics are on localhost:8880 by default, or disabled if the address
            is empty. SIGHUP reloads the configuration and the rules.
+           --web-config-file <file> protects them with HTTPS and passwords, in
+           the format of the --web.config.file of Prometheus.
            With --alertmanager-config <file>, bealerted replaces an
            Alertmanager: it receives alerts, groups them and notifies the
            receivers. Then --config and the rules are optional.
@@ -52,6 +57,9 @@ Commands:
            --cluster-token-file <file> has a secret that all the instances share.
            --cluster-peer-timeout <duration> is how long each instance leaves to
            those before it to notify, 15s by default.
+           --cluster-ca-file <file> has the authority of the certificates of the
+           other instances, if it is private. --cluster-cert-file <file> and
+           --cluster-key-file <file> are the certificate to show them.
   version, --version
            Show the version`
 
@@ -70,6 +78,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
 		alertmanagerFile := flags.String("alertmanager-config", "", "")
+		webFile := flags.String("web-config-file", "", "")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
 		var instances clusterOptions
 		if args[0] == "run" {
@@ -92,6 +101,9 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				return 2
 			}
 			externalURL, err := externalAddress(*external, *address)
+			if err == nil && *webFile != "" && *address == "" {
+				err = errors.New("--web-config-file needs --listen")
+			}
 			if err == nil {
 				err = instances.check(*alertmanagerFile, *address, *logNotifications)
 			}
@@ -104,10 +116,10 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, Version: version,
 			}
 			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
-			return run(ctx, options, *address, instances.tokenFile, stderr)
+			return run(ctx, options, *address, instances, webOptions{*webFile, *external == ""}, stderr)
 		}
-		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || len(patterns) > 0) {
-			return max(checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
+		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || *webFile != "" || len(patterns) > 0) {
+			return max(checkWeb(*webFile, stdout, stderr), checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
@@ -120,6 +132,7 @@ type clusterOptions struct {
 	peers     []*url.URL
 	tokenFile string
 	timeout   time.Duration
+	tls       httpclient.TLS
 }
 
 func (o *clusterOptions) define(flags *flag.FlagSet) {
@@ -128,6 +141,9 @@ func (o *clusterOptions) define(flags *flag.FlagSet) {
 		return nil
 	})
 	flags.StringVar(&o.tokenFile, "cluster-token-file", "", "")
+	flags.StringVar(&o.tls.CAFile, "cluster-ca-file", "", "")
+	flags.StringVar(&o.tls.CertFile, "cluster-cert-file", "", "")
+	flags.StringVar(&o.tls.KeyFile, "cluster-key-file", "", "")
 	flags.DurationVar(&o.timeout, "cluster-peer-timeout", cluster.DefaultPeerTimeout, "")
 }
 
@@ -140,8 +156,10 @@ func (o *clusterOptions) check(alertmanagerFile, listen string, logNotifications
 		o.peers = append(o.peers, u)
 	}
 	switch {
-	case len(o.peers) == 0 && (o.tokenFile != "" || o.timeout != cluster.DefaultPeerTimeout):
-		return errors.New("--cluster-token-file and --cluster-peer-timeout need --cluster-peer")
+	case len(o.peers) == 0 && (o.tokenFile != "" || o.timeout != cluster.DefaultPeerTimeout || o.tls != httpclient.TLS{}):
+		return errors.New("the other --cluster options need --cluster-peer")
+	case (o.tls.CertFile == "") != (o.tls.KeyFile == ""):
+		return errors.New("--cluster-cert-file and --cluster-key-file need each other")
 	case len(o.peers) == 0:
 		return nil
 	case alertmanagerFile == "":
@@ -182,6 +200,21 @@ func externalAddress(text, listen string) (*url.URL, error) {
 		host = net.JoinHostPort(host, port)
 	}
 	return &url.URL{Scheme: "http", Host: host}, nil
+}
+
+func checkWeb(file string, stdout, stderr io.Writer) int {
+	if file == "" {
+		return 0
+	}
+	web, err := webconfig.Load(file, slog.New(slog.DiscardHandler))
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if _, err := fmt.Fprintf(stdout, "%s: valid, HTTPS: %t, users: %d\n", file, web.TLS(), web.Users()); err != nil {
+		return 1
+	}
+	return 0
 }
 
 func checkAlertmanager(file string, stdout, stderr io.Writer) int {
@@ -240,7 +273,14 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func run(ctx context.Context, options service.Options, address, tokenFile string, stderr io.Writer) int {
+// webOptions are the options about the protection of the API.
+type webOptions struct {
+	file string
+	// guessed tells that the external address is not an option of the user.
+	guessed bool
+}
+
+func run(ctx context.Context, options service.Options, address string, instances clusterOptions, web webOptions, stderr io.Writer) int {
 	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
@@ -253,7 +293,22 @@ func run(ctx context.Context, options service.Options, address, tokenFile string
 	if options.Config == "" && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
 	}
-	if tokenFile != "" {
+	if web.file != "" {
+		var err error
+		if options.Web, err = webconfig.Load(web.file, log); err != nil {
+			return fail(err)
+		}
+		if web.guessed && options.Web.TLS() {
+			options.ExternalURL.Scheme = "https"
+		}
+	}
+	if len(options.Peers) > 0 {
+		var err error
+		if options.PeerTLS, err = instances.tls.Load(); err != nil {
+			return fail(err)
+		}
+	}
+	if tokenFile := instances.tokenFile; tokenFile != "" {
 		token, err := os.ReadFile(tokenFile)
 		if err != nil {
 			return fail(err)
