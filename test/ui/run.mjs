@@ -288,7 +288,8 @@ try {
         assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), name + ' is wider than the screen')
       }
       assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
-      await page.size(910, 800) // The narrowest with the whole menu.
+      assert(await page.js('document.querySelector("header").offsetHeight < 60'), 'the header takes two lines')
+      await page.size(1070, 800) // The narrowest with the whole menu.
       await page.until('getComputedStyle(document.querySelector("nav")).display !== "none"')
       assert(await page.js('document.querySelector("header").offsetHeight < 60 && document.documentElement.scrollWidth <= innerWidth'), 'the header is too wide')
       await page.size(380, 800)
