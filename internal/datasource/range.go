@@ -12,16 +12,16 @@ import (
 	"time"
 )
 
-// logQueries is the number of simultaneous queries of a range of logs.
-const logQueries = 4
+// simultaneous is the number of queries sent together by queryEach.
+const simultaneous = 4
 
 // QueryRange evaluates an expression at count times: the time of the query, then one at
 // each interval. It returns the result of each time. As for Query, an error means that
 // they are unknown.
 func (c *Client) QueryRange(ctx context.Context, q Query, count int) ([]Result, error) {
-	read := c.queryRange
-	if c.config.Type.Logs() {
-		read = c.queryLogs
+	read := c.queryEach
+	if c.config.Type == Prometheus {
+		read = c.queryRange
 	}
 	results, err := read(ctx, q, count)
 	if err != nil {
@@ -37,11 +37,6 @@ func (c *Client) queryRange(ctx context.Context, q Query, count int) ([]Result, 
 	form.Set("start", timestamp(q.Time))
 	form.Set("end", timestamp(q.Time.Add(time.Duration(count-1)*q.Interval)))
 	form.Set("step", strconv.FormatFloat(q.Interval.Seconds(), 'f', -1, 64))
-	if c.config.Type == VictoriaMetrics {
-		// Otherwise it moves the start and the end, and its cache may miss the series that
-		// were just written.
-		form.Set("nocache", "1")
-	}
 	body, err := c.post(ctx, "/api/v1/query_range", form, q)
 	if err != nil {
 		return nil, err
@@ -87,13 +82,24 @@ func (c *Client) queryRange(ctx context.Context, q Query, count int) ([]Result, 
 	return results, nil
 }
 
-// queryLogs sends a query for each time. The range queries of VictoriaLogs do not give the
-// same results: they refuse time filters, and have nothing for the intervals without logs.
-func (c *Client) queryLogs(ctx context.Context, q Query, count int) ([]Result, error) {
+// queryEach sends a query for each time. The range queries of VictoriaMetrics and VictoriaLogs
+// do not give the same results. Those of VictoriaMetrics look for the previous samples as far
+// as it guesses from their interval. Those of VictoriaLogs refuse time filters, and have
+// nothing for the intervals without logs.
+func (c *Client) queryEach(ctx context.Context, q Query, count int) ([]Result, error) {
+	if c.config.Type == VictoriaMetrics {
+		// Otherwise it may move the time, and its cache may miss the series that were just
+		// written.
+		q.Params = maps.Clone(q.Params)
+		if q.Params == nil {
+			q.Params = url.Values{}
+		}
+		q.Params.Set("nocache", "1")
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results, errs := make([]Result, count), make([]error, count)
-	slots := make(chan struct{}, logQueries)
+	slots := make(chan struct{}, simultaneous)
 	var wg sync.WaitGroup
 	for i := range count {
 		slots <- struct{}{}

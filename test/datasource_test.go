@@ -73,7 +73,13 @@ func TestDatasourceRequest(t *testing.T) {
 			"VictoriaMetrics", datasource.VictoriaMetrics,
 			datasource.Query{Expr: "up", Time: evalTime, Interval: 1500 * time.Millisecond, Params: url.Values{"nocache": {"1"}, "query": {"other"}}},
 			"/prefix/api/v1/query",
-			url.Values{"query": {"up"}, "time": {"2026-01-02T03:04:05.5Z"}, "step": {"1.5s"}, "nocache": {"1"}},
+			url.Values{"query": {"up"}, "time": {"2026-01-02T03:04:05.5Z"}, "step": {"5m"}, "nocache": {"1"}},
+		},
+		{
+			"VictoriaMetrics with another step", datasource.VictoriaMetrics,
+			datasource.Query{Expr: "up", Time: evalTime, Interval: time.Minute, Params: url.Values{"step": {"30s"}}},
+			"/prefix/api/v1/query",
+			url.Values{"query": {"up"}, "time": {"2026-01-02T03:04:05.5Z"}, "step": {"30s"}},
 		},
 		{
 			"VictoriaLogs", datasource.VictoriaLogs,

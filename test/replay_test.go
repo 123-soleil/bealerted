@@ -225,7 +225,7 @@ func TestReplayRequests(t *testing.T) {
 		want              []string // Start and end of each query.
 	}{
 		{"split", "prometheus", group, 0, 100 * time.Second, []string{at(0), at(30 * time.Second), at(time.Minute), at(90 * time.Second)}},
-		{"aligned", "victoriametrics", group, 10 * time.Second, time.Minute, []string{at(30 * time.Second), at(time.Minute)}},
+		{"aligned", "prometheus", group, 10 * time.Second, time.Minute, []string{at(30 * time.Second), at(time.Minute)}},
 		{"offset", "prometheus", strings.Replace(group, "interval: 30s", "interval: 30s, eval_offset: 5s", 1), 0, time.Minute, []string{at(5 * time.Second), at(35 * time.Second)}},
 		{"negative offset", "prometheus", strings.Replace(group, "interval: 30s", "interval: 30s, eval_offset: -5s", 1), 0, time.Minute, []string{at(25 * time.Second), at(55 * time.Second)}},
 		{"too short", "prometheus", group, time.Second, 2 * time.Second, nil},
@@ -239,7 +239,7 @@ func TestReplayRequests(t *testing.T) {
 			var got []string
 			for i, r := range server.all() {
 				got = append(got, r.Get("start"), r.Get("end"))
-				if server.paths[i] != "/api/v1/query_range" || r.Get("step") != "30" || r.Get("extra") != "e" || server.header.Get("X-Tenant") != "t" || r.Has("nocache") != (tt.kind == "victoriametrics") {
+				if server.paths[i] != "/api/v1/query_range" || r.Get("step") != "30" || r.Get("extra") != "e" || server.header.Get("X-Tenant") != "t" || r.Has("nocache") {
 					t.Errorf("request %s %v, %v", server.paths[i], r, server.header)
 				}
 			}
@@ -253,6 +253,32 @@ func TestReplayRequests(t *testing.T) {
 	}
 }
 
+// VictoriaMetrics receives the same queries as with Run: its range queries give other results.
+func TestReplayInstants(t *testing.T) {
+	for params, step := range map[string]string{"": "5m", "params: {extra: [e], step: [9]}, ": "9"} {
+		server, storage := newPast(t), newStorage(t)
+		group := "groups:\n  - {name: g, interval: 30s, " + params + "rules: [{record: r, expr: 'a'}]}\n"
+		if _, err := replayRules(t, pastConf("victoriametrics", server.URL, storage.URL), group, evaluation.ReplayOptions{From: replayStart, To: replayStart.Add(100 * time.Second), MaxPoints: 3}); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for i, r := range server.all() {
+			got = append(got, r.Get("time"))
+			if server.paths[i] != "/api/v1/query" || r.Get("step") != step || r.Get("nocache") != "1" || r.Has("extra") != (params != "") {
+				t.Errorf("request %s %v", server.paths[i], r)
+			}
+		}
+		slices.Sort(got)
+		var want []string
+		for i := range 4 {
+			want = append(want, replayStart.Add(time.Duration(i)*30*time.Second).UTC().Format(time.RFC3339))
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("times = %v, want %v", got, want)
+		}
+	}
+}
+
 // The storage does not have the most recent data yet, as for Run.
 func TestReplayUntilNow(t *testing.T) {
 	server, storage := newPast(t), newStorage(t)
@@ -261,8 +287,13 @@ func TestReplayUntilNow(t *testing.T) {
 		evaluation.ReplayOptions{From: now.Add(-time.Minute), To: now.Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	end, err := time.Parse(time.RFC3339, server.all()[0].Get("end"))
-	if delay := now.Sub(end); err != nil || delay < 29*time.Second || delay > 32*time.Second {
+	var end time.Time
+	for _, r := range server.all() {
+		if at, err := time.Parse(time.RFC3339, r.Get("time")); err == nil && at.After(end) {
+			end = at
+		}
+	}
+	if delay := now.Sub(end); delay < 29*time.Second || delay > 32*time.Second {
 		t.Errorf("end = %s, now = %s, want 30s before", end, now)
 	}
 }
