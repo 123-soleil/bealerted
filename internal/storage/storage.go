@@ -46,6 +46,9 @@ func Open(path string) (*Directory, error) {
 // Close lets another bealerted use the directory.
 func (d *Directory) Close() error { return d.lock.Release() }
 
+// Path returns the path of a directory for data that does not fit in one file.
+func (d *Directory) Path(name string) string { return filepath.Join(d.path, name) }
+
 func (d *Directory) file(name string) string { return filepath.Join(d.path, name+".json") }
 
 // Read decodes a file and returns when it was written: the zero time if it does not exist.

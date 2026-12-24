@@ -54,6 +54,12 @@ func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
 
 // receiveRules stores the alerts of the rules.
 func (s *Service) receiveRules(alerts []notify.Alert) {
+	for _, err := range s.store.Receive(modelAlerts(alerts), 0) {
+		s.log.Error("invalid alert from a rule", "error", err)
+	}
+}
+
+func modelAlerts(alerts []notify.Alert) []model.Alert {
 	list := make([]model.Alert, len(alerts))
 	for i, a := range alerts {
 		list[i] = model.Alert{
@@ -61,9 +67,7 @@ func (s *Service) receiveRules(alerts []notify.Alert) {
 			StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
 		}
 	}
-	for _, err := range s.store.Receive(list, 0) {
-		s.log.Error("invalid alert from a rule", "error", err)
-	}
+	return list
 }
 
 func labelSet(texts map[string]string) model.LabelSet {

@@ -34,7 +34,8 @@ type persistence struct {
 		alerts   storedAlerts
 		at       time.Time
 	}
-	silences, alerts *savedFile
+	// silences and alerts are nil without dispatcher, and history if there is none.
+	silences, alerts, history *savedFile
 }
 
 // savedFile is the state of a file.
@@ -95,9 +96,13 @@ func (s *Service) openStorage(path string) (*persistence, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &persistence{service: s, directory: directory, silences: &savedFile{name: "silences"}, alerts: &savedFile{name: "alerts"}}
-	if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil && !s.options.LogNotifications {
-		p.read.at, err = directory.Read(p.alerts.name, &p.read.alerts)
+	p := &persistence{service: s, directory: directory}
+	if s.dispatcher != nil {
+		p.silences = &savedFile{name: "silences"}
+		if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil && !s.options.LogNotifications {
+			p.alerts = &savedFile{name: "alerts"}
+			p.read.at, err = directory.Read(p.alerts.name, &p.read.alerts)
+		}
 	}
 	if err != nil {
 		_ = directory.Close()
@@ -109,9 +114,15 @@ func (s *Service) openStorage(path string) (*persistence, error) {
 // restore gives the state of the previous run to the service.
 func (p *persistence) restore() {
 	s := p.service
+	if s.dispatcher == nil {
+		return
+	}
 	s.silences.Restore(p.read.silences)
 	known, waiting := s.store.Restore(restoreAlerts(p.read.alerts.Alerts), restoreAlerts(p.read.alerts.Waiting), p.read.at)
 	s.inhibitor.Add(slices.Concat(known, waiting)) // First, as these alerts may mute each other.
+	if s.history != nil {
+		s.history.Add(slices.Concat(known, waiting))
+	}
 	s.dispatcher.Restore(p.read.alerts.Notifications)
 	s.dispatcher.Add(known)
 	if s.engine != nil {
@@ -123,6 +134,9 @@ func (p *persistence) restore() {
 
 // run stores the state regularly until the context is done.
 func (p *persistence) run(ctx context.Context) {
+	if p.silences == nil {
+		return
+	}
 	ticker := time.NewTicker(saveInterval)
 	defer ticker.Stop()
 	var saved uint64
@@ -136,7 +150,7 @@ func (p *persistence) run(ctx context.Context) {
 				p.saveSilences()
 			}
 			changes := p.service.dispatcher.Changes()
-			if changes != saved || now.Sub(last) >= alertsInterval || p.alerts.hasFailed() {
+			if changes != saved || now.Sub(last) >= alertsInterval || p.alerts != nil && p.alerts.hasFailed() {
 				p.saveAlerts()
 				saved, last = changes, now
 			}
@@ -146,8 +160,10 @@ func (p *persistence) run(ctx context.Context) {
 
 // close stores the final state, once nothing changes it anymore.
 func (p *persistence) close() {
-	p.saveSilences()
-	p.saveAlerts()
+	if p.silences != nil {
+		p.saveSilences()
+		p.saveAlerts()
+	}
 	if err := p.directory.Close(); err != nil {
 		p.service.log.Error("the storage is not closed properly", "error", err)
 	}
@@ -163,7 +179,7 @@ func (p *persistence) saveSilences() {
 }
 
 func (p *persistence) saveAlerts() {
-	if p.service.options.LogNotifications {
+	if p.alerts == nil {
 		return // Nobody received the notifications: a later run must send them.
 	}
 	p.save(p.alerts, func() any {
@@ -220,14 +236,13 @@ func (p *persistence) status() []savedStatus {
 	if p == nil {
 		return nil
 	}
-	files := []*savedFile{p.silences}
-	if !p.service.options.LogNotifications {
-		files = append(files, p.alerts)
-	}
-	list := make([]savedStatus, len(files))
-	for i, f := range files {
+	var list []savedStatus
+	for _, f := range []*savedFile{p.silences, p.alerts, p.history} {
+		if f == nil {
+			continue
+		}
 		f.mu.Lock()
-		list[i] = savedStatus{f.name, f.failed, f.savedAt}
+		list = append(list, savedStatus{f.name, f.failed, f.savedAt})
 		f.mu.Unlock()
 	}
 	return list

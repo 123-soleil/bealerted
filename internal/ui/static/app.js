@@ -1,4 +1,5 @@
 import alerts from './alerts.js'
+import history from './history.js'
 import { api, button, dialog, h, icon, select, settings } from './lib.js'
 import notifiers from './notifiers.js'
 import rules from './rules.js'
@@ -6,7 +7,7 @@ import silences from './silences.js'
 import sources from './sources.js'
 import status from './status.js'
 
-const pages = { alerts, rules, silences, sources, notifiers, status }
+const pages = { alerts, history, rules, silences, sources, notifiers, status }
 const main = document.getElementById('main'), nav = document.getElementById('nav'), menu = document.getElementById('menu')
 // How many lines are shown before a button.
 const lines = 100
@@ -36,9 +37,12 @@ class Page {
   set(values, redraw = false) {
     for (const [name, value] of Object.entries(values)) value ? this.params.set(name, value) : this.params.delete(name)
     const query = this.params.toString()
-    history.replaceState(null, '', '#/' + this.path.join('/') + (query ? '?' + query : ''))
+    window.history.replaceState(null, '', '#/' + this.path.join('/') + (query ? '?' + query : ''))
     if (redraw) this.toolbar.replaceChildren(...this.view.toolbar(this).filter(Boolean))
-    this.draw()
+    if (!this.view.remote) return this.draw()
+    this.content.setAttribute('aria-busy', 'true')
+    clearTimeout(this.typing) // The server filters: wait for the end of a word.
+    this.typing = setTimeout(() => { if (current === this) this.refresh() }, 250)
   }
 
   once(what) { return !this.done.has(what) && Boolean(this.done.add(what)) }
@@ -49,9 +53,14 @@ class Page {
   }
 
   async refresh() {
+    const mine = this.asked = (this.asked ?? 0) + 1
+    // A slow answer must not replace a newer one.
+    const late = () => current !== this || mine < (this.answered ?? 0)
     try {
-      const data = await this.view.load(this.status)
-      if (current !== this) return
+      const data = await this.view.load(this.status, this)
+      if (late()) return
+      this.answered = mine
+      if (mine === this.asked) this.content.removeAttribute('aria-busy')
       this.fail('')
       // The minute is there for the durations, such as "ends in 2h".
       const text = Math.floor(Date.now() / 60000) + JSON.stringify(data)
@@ -65,7 +74,9 @@ class Page {
         this.view.start?.(this)
       }
     } catch (e) {
-      if (current === this) this.fail(e.message + (this.data ? ' This page is not up to date.' : ''))
+      if (late()) return
+      this.content.removeAttribute('aria-busy')
+      this.fail(e.message + (this.data ? ' This page is not up to date.' : ''))
     }
   }
 
@@ -104,7 +115,7 @@ async function route() {
     return
   }
   if (mine !== visit) return // Another page was opened meanwhile.
-  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules))
+  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history))
   if (!visible.includes(parts[0])) parts.splice(0, parts.length, 'alerts')
   const name = parts[0]
   nav.replaceChildren(...visible.map(p => h('a', { href: '#/' + p, 'aria-current': p === name ? 'page' : undefined }, pages[p].title)))

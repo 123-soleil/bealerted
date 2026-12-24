@@ -3,6 +3,15 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- History of the alerts: a new page of ba-ui has the alerts that are over, with their start,
+  their end, their labels and their annotations. It loads 50 alerts at a time, and searches by
+  period, state, label or text. The alerts are kept for 90 days in the storage directory, up
+  to 1 GB: `--history-retention` changes the duration, and `0` disables the history.
+- `--storage-path` works without `--alertmanager-config`, to keep the history of the rules.
+  By default, it is then only in memory.
+
 ## 0.4.0 - 2026-12-24
 
 Test the rules and the notifications before relying on them.
