@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>ba-ui</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header">
+    <button class="icon-button menu-button" id="menu" type="button" aria-label="Menu" aria-expanded="false" aria-controls="nav"></button>
+    <a class="logo" href="#/alerts" aria-label="ba-ui, list of the alerts">
+      <svg viewBox="0 0 28 20" aria-hidden="true"><path d="M2 14h6l4-11 5 14 3-7h6" fill="none" stroke="currentColor" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span><b>BA</b>UI</span>
+    </a>
+    <nav id="nav" aria-label="Main"></nav>
+    <div class="controls" id="controls"></div>
+  </header>
+  <main id="main" tabindex="-1">
+    <noscript><p class="notice error">ba-ui needs JavaScript.</p></noscript>
+  </main>
+  <footer class="footer">
+    <a href="https://bealerted.github.io/docs/">Documentation</a>
+    <a href="https://github.com/bealerted/bealerted">Source code</a>
+    <a href="https://github.com/bealerted/bealerted/issues">Create an issue</a>
+    <span id="version"></span>
+  </footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

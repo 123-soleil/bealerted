@@ -12,13 +12,14 @@ import (
 	"github.com/bealerted/bealerted/internal/evaluation"
 )
 
-// Handler returns the HTTP API. The rules and alerts have the format of Prometheus, and
+// Handler returns the web interface and the HTTP API. The rules and alerts have the format of Prometheus, and
 // the received alerts the one of Alertmanager.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/rules", s.rules)
 	mux.HandleFunc("GET /api/v1/alerts", s.alerts)
 	s.alertmanagerAPI(mux)
+	s.webInterface(mux)
 	mux.Handle("GET /metrics", s.metrics())
 	for _, path := range []string{"/-/healthy", "/-/ready", "/health"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })

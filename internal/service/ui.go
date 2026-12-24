@@ -1,0 +1,117 @@
+package service
+
+import (
+	"net/http"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/delivery"
+	"github.com/bealerted/bealerted/internal/ui"
+)
+
+func (s *Service) webInterface(mux *http.ServeMux) {
+	mux.HandleFunc("GET /{$}", ui.Redirect)
+	mux.HandleFunc("GET /ba-ui", ui.Redirect)
+	mux.Handle("GET "+ui.Path, ui.Handler())
+	mux.HandleFunc("GET /api/ui/v1/status", s.uiStatus)
+}
+
+type uiChannel struct {
+	Name           string `json:"name"`
+	SendResolved   bool   `json:"sendResolved"`
+	Sent           uint64 `json:"sent"`
+	Failed         uint64 `json:"failed"`
+	FailedRequests uint64 `json:"failedRequests"`
+}
+
+type uiReceiver struct {
+	Name     string      `json:"name"`
+	Channels []uiChannel `json:"channels"`
+}
+
+type uiServer struct {
+	Name           string `json:"name"`
+	Sent           uint64 `json:"sent"`
+	Refused        uint64 `json:"refused"`
+	Dropped        uint64 `json:"dropped"`
+	FailedRequests uint64 `json:"failedRequests"`
+	Pending        int    `json:"pending"`
+}
+
+func newUIServers(list []delivery.Status) []uiServer {
+	servers := make([]uiServer, len(list))
+	for i, s := range list {
+		servers[i] = uiServer{s.Name, s.Sent, s.Refused, s.Dropped, s.Failures, s.Pending}
+	}
+	return servers
+}
+
+type uiFile struct {
+	Name    string    `json:"name"`
+	Saved   bool      `json:"saved"`
+	SavedAt time.Time `json:"savedAt,omitzero"`
+}
+
+type uiPeer struct {
+	Address string `json:"address"`
+	Running bool   `json:"running"`
+}
+
+type uiCluster struct {
+	Ready    bool     `json:"ready"`
+	Position int      `json:"position"`
+	Peers    []uiPeer `json:"peers"`
+}
+
+// uiStatus gives to the web interface what the other APIs do not have. It has names, and
+// no address of a server or a channel, which may be a secret.
+func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	routing, set, failed, reloadedAt := s.routing, s.channels, s.reloadFailed, s.reloadedAt
+	s.mu.Unlock()
+	engine := s.status()
+	answer := struct {
+		Version string `json:"version"`
+		// Rules and Notifications tell which parts of bealerted are used.
+		Rules            bool         `json:"rules"`
+		Notifications    bool         `json:"notifications"`
+		LogNotifications bool         `json:"logNotifications"`
+		StartedAt        time.Time    `json:"startedAt"`
+		ReloadedAt       time.Time    `json:"reloadedAt"`
+		ReloadFailed     bool         `json:"reloadFailed"`
+		Receivers        []uiReceiver `json:"receivers"`
+		Alertmanagers    []uiServer   `json:"alertmanagers"`
+		RemoteWrite      []uiServer   `json:"remoteWrite"`
+		Storage          []uiFile     `json:"storage"`
+		Cluster          *uiCluster   `json:"cluster"`
+	}{
+		Version: s.options.Version, Rules: s.engine != nil, Notifications: routing != nil, LogNotifications: s.options.LogNotifications,
+		StartedAt: s.startedAt, ReloadedAt: reloadedAt, ReloadFailed: failed,
+		Receivers: []uiReceiver{}, Alertmanagers: newUIServers(engine.Alertmanagers), RemoteWrite: newUIServers(engine.RemoteWrite), Storage: []uiFile{},
+	}
+	if routing != nil {
+		counters := map[[2]string]uiChannel{}
+		for _, c := range set.Status() {
+			counters[[2]string{c.Receiver, c.Channel}] = uiChannel{Sent: c.Sent, Failed: c.Failed, FailedRequests: c.FailedRequests}
+		}
+		for _, receiver := range routing.Receivers {
+			one := uiReceiver{receiver.Name, []uiChannel{}}
+			for _, channel := range receiver.Channels() {
+				c := counters[[2]string{receiver.Name, channel.String()}]
+				c.Name, c.SendResolved = channel.String(), channel.SendResolved
+				one.Channels = append(one.Channels, c)
+			}
+			answer.Receivers = append(answer.Receivers, one)
+		}
+	}
+	for _, f := range s.persistence.status() {
+		answer.Storage = append(answer.Storage, uiFile{f.name, !f.failed, f.savedAt})
+	}
+	if s.cluster != nil {
+		status := s.cluster.Status()
+		answer.Cluster = &uiCluster{status.Ready, status.Position, []uiPeer{}}
+		for _, p := range status.Peers {
+			answer.Cluster.Peers = append(answer.Cluster.Peers, uiPeer{p.Address, p.Running})
+		}
+	}
+	write(w, http.StatusOK, answer)
+}

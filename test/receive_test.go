@@ -348,7 +348,7 @@ func TestReceiveRules(t *testing.T) {
 	}
 	r.serve(s)
 	waitFor(t, "alerts", func() bool { return r.received("") == "A>db Gone>db" })
-	if _, body := r.request("GET", "/api/v2/alerts"); !strings.Contains(body, `"generatorURL":"https://bealerted"`) {
+	if _, body := r.request("GET", "/api/v2/alerts"); !strings.Contains(body, `"generatorURL":"https://bealerted/ba-ui/#/rules?group=g\u0026rule=A"`) {
 		t.Errorf("alerts = %s", body)
 	}
 	// The alert of a removed rule is resolved.

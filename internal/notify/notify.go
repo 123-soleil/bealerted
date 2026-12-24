@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -57,8 +59,8 @@ type Manager struct {
 type Local func(alerts []Alert)
 
 // New returns a manager that is not started. The external labels are added to the
-// alerts that do not have them. The source is the link of the alerts, it may be
-// empty.
+// alerts that do not have them. The source is the address of bealerted, for the
+// links of the alerts. It may be empty.
 func New(configs []Config, externalLabels map[string]string, source string, log *slog.Logger, local ...Local) (*Manager, error) {
 	m := &Manager{labels: externalLabels, source: source, local: local}
 	for _, config := range configs {
@@ -71,6 +73,14 @@ func New(configs []Config, externalLabels map[string]string, source string, log 
 		m.senders = append(m.senders, s)
 	}
 	return m, nil
+}
+
+// link returns the address of the rule of an alert in the web interface.
+func (m *Manager) link(labels map[string]string) string {
+	if m.source == "" {
+		return ""
+	}
+	return strings.TrimRight(m.source, "/") + "/ba-ui/#/rules?" + url.Values{"group": {labels["alertgroup"]}, "rule": {labels["alertname"]}}.Encode()
 }
 
 // Send plans the sending of alerts and returns at once.
@@ -86,11 +96,11 @@ func (m *Manager) Send(alerts ...Alert) {
 			labels = map[string]string{}
 		}
 		maps.Copy(labels, alert.Labels)
-		alert.Labels, alert.GeneratorURL = labels, m.source
+		alert.Labels, alert.GeneratorURL = labels, m.link(alert.Labels)
 		complete = append(complete, alert)
 		i := &item{
 			payload: payload{
-				Labels: labels, Annotations: alert.Annotations, StartsAt: alert.StartsAt, EndsAt: alert.EndsAt, GeneratorURL: m.source,
+				Labels: labels, Annotations: alert.Annotations, StartsAt: alert.StartsAt, EndsAt: alert.EndsAt, GeneratorURL: alert.GeneratorURL,
 			},
 			expiresAt: alert.ExpiresAt,
 			headers:   alert.Headers,

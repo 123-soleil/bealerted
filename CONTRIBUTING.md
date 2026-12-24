@@ -41,6 +41,11 @@ make image                   # Docker image bealerted:dev
 test/docker/run.sh bealerted:dev
 ```
 
+The web interface, in `internal/ui/static`, is plain HTML, CSS and JavaScript, without
+dependency or build step. After a change, use it in a real browser with `make test-ui`,
+which needs Node.js 20 or later and Firefox. `SHOTS=<directory>` also keeps images of the
+pages.
+
 CI also tests the Debian package under a real systemd, with `test/systemd/run.sh`. Do not
 run this script on your machine: it installs and removes the package.
 
