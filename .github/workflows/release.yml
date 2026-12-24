@@ -1,4 +1,4 @@
-name: Release binaries
+name: Release
 
 on:
   release:
@@ -37,12 +37,12 @@ jobs:
       matrix:
         include:
           # linux
-          - { goos: linux, goarch: "386", suffix: "386" }
-          - { goos: linux, goarch: amd64, suffix: amd64 }
-          - { goos: linux, goarch: arm64, suffix: arm64 }
+          - { goos: linux, goarch: "386", suffix: "386", package: "386" }
+          - { goos: linux, goarch: amd64, suffix: amd64, package: "amd64" }
+          - { goos: linux, goarch: arm64, suffix: arm64, package: "arm64" }
           - { goos: linux, goarch: arm, goarm: "5", suffix: armv5 }
           - { goos: linux, goarch: arm, goarm: "6", suffix: armv6 }
-          - { goos: linux, goarch: arm, goarm: "7", suffix: armv7 }
+          - { goos: linux, goarch: arm, goarm: "7", suffix: armv7, package: "arm7" }
           # darwin (no 386 or arm: Go only supports darwin/amd64 and darwin/arm64)
           - { goos: darwin, goarch: amd64, suffix: amd64 }
           - { goos: darwin, goarch: arm64, suffix: arm64 }
@@ -84,35 +84,38 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
           GOARM: ${{ matrix.goarm }}
           TAG: ${{ github.event.release.tag_name }}
-        run: make build VERSION="${TAG#v}"
+        run: make build licenses VERSION="${TAG#v}"
 
       - name: Package tar.gz (binary, documentation, deploy/)
         env:
           ARCHIVE: bealerted_${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.suffix }}.tar.gz
         run: |
           mkdir -p package
-          cp bin/bealerted package/
-          # Documentation and examples are added once they exist.
-          for f in README.md CHANGELOG.md LICENSE deploy; do
-            if [ -e "$f" ]; then cp -R "$f" package/; fi
-          done
-          tar -czf "$ARCHIVE" -C package .
-          echo "ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          cp -R bin/bealerted bin/THIRD_PARTY_LICENSES README.md CHANGELOG.md LICENSE deploy package/
+          mkdir -p dist
+          tar -czf "dist/$ARCHIVE" -C package .
 
-      - name: Upload release asset
+      - name: Debian and RPM packages
+        if: matrix.package
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          ARCH: ${{ matrix.package }}
+        run: make package VERSION="${TAG#v}" PACKAGE_ARCH="$ARCH"
+
+      - name: Upload release assets
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" "$ARCHIVE" --clobber --repo "${{ github.repository }}"
+        run: gh release upload "$TAG" dist/* --clobber --repo "${{ github.repository }}"
 
-      - name: Compute sha256 checksum
-        run: sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
+      - name: Compute sha256 checksums
+        run: cd dist && sha256sum -- * > ../checksums.sha256
 
-      - name: Upload checksum artifact
+      - name: Upload checksums artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: checksum-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.goarm && format('-v{0}', matrix.goarm) || '' }}
-          path: ${{ env.ARCHIVE }}.sha256
+          path: checksums.sha256
           retention-days: 1
 
   checksums:
@@ -124,15 +127,14 @@ jobs:
       id-token: write # sign the provenance attestation (Sigstore)
       attestations: write # store the attestation
     steps:
-      - name: Download all per-archive checksums
+      - name: Download the checksums of all the platforms
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: checksum-*
           path: checksums
-          merge-multiple: true
 
       - name: Combine into sha256sums.txt
-        run: cat checksums/*.sha256 | sort -k2 > sha256sums.txt
+        run: cat checksums/*/checksums.sha256 | sort -k2 > sha256sums.txt
 
       # Build provenance for every archive listed in sha256sums.txt: proves
       # it was built by this workflow from the release commit. Check with
@@ -147,3 +149,50 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name }}
         run: gh release upload "$TAG" sha256sums.txt --clobber --repo "${{ github.repository }}"
+
+  image:
+    name: Docker image
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push the image to ghcr.io
+      id-token: write # sign the provenance attestation (Sigstore)
+      attestations: write # store the attestation
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+      TAG: ${{ github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Test the image
+        run: |
+          docker buildx build --load -t bealerted:test --build-arg VERSION="${TAG#v}" .
+          test/docker/run.sh bealerted:test
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      # A pre-release does not become the latest version.
+      - name: Build and push
+        id: push
+        run: |
+          tags=(-t "$IMAGE:${TAG#v}")
+          if [ "$PRERELEASE" != true ]; then tags+=(-t "$IMAGE:latest"); fi
+          docker buildx build --push --platform linux/amd64,linux/arm64,linux/arm/v7 \
+            --build-arg VERSION="${TAG#v}" --metadata-file metadata.json "${tags[@]}" .
+          echo "digest=$(jq -r '."containerimage.digest"' metadata.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true

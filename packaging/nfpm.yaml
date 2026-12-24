@@ -1,0 +1,53 @@
+# Debian and RPM packages, built by "make package". See https://nfpm.goreleaser.com.
+name: bealerted
+arch: ${PACKAGE_ARCH}
+platform: linux
+version: ${PACKAGE_VERSION}
+section: net
+priority: optional
+maintainer: The bealerted contributors <140493478+123-soleil@users.noreply.github.com>
+description: |
+  Alerting for Prometheus, VictoriaMetrics and VictoriaLogs.
+  bealerted evaluates alerting and recording rules, like vmalert, and routes,
+  groups and notifies alerts, like Prometheus Alertmanager.
+homepage: https://bealerted.github.io
+license: AGPL-3.0-or-later
+
+contents:
+  - src: bin/bealerted
+    dst: /usr/bin/bealerted
+    file_info: { mode: 0755 }
+  - src: deploy/systemd/bealerted.service
+    dst: /usr/lib/systemd/system/bealerted.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/bealerted.conf
+    dst: /usr/lib/sysusers.d/bealerted.conf
+    file_info: { mode: 0644 }
+  # It may hold secrets. systemd reads it as root.
+  - src: deploy/default/bealerted
+    dst: /etc/default/bealerted
+    type: config|noreplace
+    file_info: { mode: 0640 }
+  - dst: /etc/bealerted
+    type: dir
+    file_info: { mode: 0755 }
+  - src: LICENSE
+    dst: /usr/share/doc/bealerted/copyright
+    file_info: { mode: 0644 }
+  - src: bin/THIRD_PARTY_LICENSES
+    dst: /usr/share/doc/bealerted/THIRD_PARTY_LICENSES
+    file_info: { mode: 0644 }
+  - src: README.md
+    dst: /usr/share/doc/bealerted/README.md
+    file_info: { mode: 0644 }
+
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+  postremove: packaging/postremove.sh
+
+overrides:
+  deb:
+    recommends: [systemd, ca-certificates]
+  rpm:
+    recommends: [systemd, ca-certificates]

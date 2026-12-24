@@ -25,12 +25,27 @@ You need Go 1.26.12 or later, `make`, and a C compiler for the race detector.
 | `cmd/bealerted/`      | Entry point, without business logic   |
 | `internal/<feature>/` | Code of each feature                  |
 | `test/`               | Test suites                           |
+| `packaging/`, `deploy/` | Packages, service and Docker files  |
 
 ```sh
 make fmt    # format the code
 make check  # formatting, go.mod, go vet, tests and build
 make cover  # test coverage
 ```
+
+The files of the packages are in `packaging/` and `deploy/`. To build and try them:
+
+```sh
+make build licenses package  # Debian and RPM packages, in dist/
+make image                   # Docker image bealerted:dev
+test/docker/run.sh bealerted:dev
+```
+
+CI also tests the Debian package under a real systemd, with `test/systemd/run.sh`. Do not
+run this script on your machine: it installs and removes the package.
+
+To publish a version, write its notes in `CHANGELOG.md`, then publish a GitHub release with
+a tag such as `v0.1.0`: the binaries, packages and image are built and added to it.
 
 CI also runs [golangci-lint](https://golangci-lint.run/), govulncheck and
 CodeQL.

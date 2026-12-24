@@ -144,3 +144,48 @@ jobs:
             echo "== $GOOS/$target"
             GOARCH=$arch GOARM=$arm go build -o /dev/null ./cmd/bealerted
           done
+
+  image:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for every platform of the releases
+        run: docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 .
+
+      - name: Build the image to test
+        run: docker buildx build --load -t bealerted:test --build-arg VERSION=ci .
+
+      - name: Run it like the documentation
+        run: test/docker/run.sh bealerted:test
+
+  package:
+    name: Packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      - name: Check the scripts
+        run: shellcheck -x -P SCRIPTDIR packaging/*.sh test/lib.sh test/*/run.sh
+
+      - name: Build the packages
+        run: make build licenses package
+
+      - name: Install the RPM package
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && bealerted version'
+
+      # The runner has a real systemd.
+      - name: Install, upgrade and remove the Debian package
+        run: sudo test/systemd/run.sh dist/*.deb

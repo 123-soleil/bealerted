@@ -1,0 +1,33 @@
+# bealerted with Docker Compose, in place of Alertmanager. Put alertmanager.yml in the
+# directory config, readable by the user 65532 of the image, then:
+#
+#   docker compose up -d
+#   docker compose kill -s HUP bealerted   # reload the configuration
+
+services:
+  bealerted:
+    image: ghcr.io/bealerted/bealerted:latest # better: an exact version
+    restart: unless-stopped
+    command:
+      - run
+      - --alertmanager-config=/etc/bealerted/alertmanager.yml
+      - --listen=:8880
+      # The address of bealerted for the people who receive the notifications.
+      # - --external-url=https://alerts.example.com
+      # To evaluate rules too:
+      # - --config=/etc/bealerted/bealerted.yml
+      # - /etc/bealerted/rules/*.yml
+    # The API has no authentication: do not open it to everybody.
+    ports: ["127.0.0.1:8880:8880"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced.
+      - ./config:/etc/bealerted:ro
+      # Silences, alerts and what was notified.
+      - state:/var/lib/bealerted
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+
+volumes:
+  state:

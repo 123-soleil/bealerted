@@ -13,6 +13,28 @@ help: ## Show this help
 build: ## Build a static binary into bin/
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/$(BINARY) ./cmd/$(BINARY)
 
+.PHONY: licenses
+licenses: ## Write the licenses of the dependencies into bin/
+	@mkdir -p $(BIN_DIR)
+	./packaging/licenses.sh > $(BIN_DIR)/THIRD_PARTY_LICENSES
+
+# A package needs a version with numbers, which a commit without tag does not have.
+PACKAGE_ARCH    ?= $(shell go env GOARCH)
+PACKAGE_VERSION ?= $(or $(shell echo '$(VERSION)' | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+' | sed 's/^v//'),0.0.0-dev)
+NFPM            := github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
+
+.PHONY: package
+package: ## Put bin/bealerted in Debian and RPM packages, in dist/
+	@mkdir -p dist
+	@for format in deb rpm; do \
+		PACKAGE_ARCH=$(PACKAGE_ARCH) PACKAGE_VERSION=$(PACKAGE_VERSION) GOOS= GOARCH= GOARM= \
+			go run $(NFPM) package -f packaging/nfpm.yaml -p $$format -t dist/ || exit 1; \
+	done
+
+.PHONY: image
+image: ## Build the Docker image bealerted:dev
+	docker build -t bealerted:dev --build-arg VERSION=$(VERSION) .
+
 .PHONY: test
 test: ## Run the tests with the race detector
 	go test -race -shuffle=on ./...
