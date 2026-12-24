@@ -20,18 +20,27 @@ import (
 // cleanupInterval is how often the resolved alerts are forgotten.
 const cleanupInterval = time.Minute
 
+// An alert whose end passed while bealerted was stopped is only over if there is no news
+// of it for some time: its source could not say that it continues.
+const (
+	minGrace = 5 * time.Minute
+	maxGrace = time.Hour
+)
+
 // Store holds the last state of each alert, identified by its labels.
 type Store struct {
 	changed func([]*alert.Alert)
 
 	mu     sync.RWMutex
 	alerts map[model.Fingerprint]*alert.Alert
+	// waiting has the alerts of a previous run without news yet.
+	waiting map[model.Fingerprint]*alert.Alert
 }
 
 // New returns an empty store. The function, if any, is given the new state of the alerts
 // received, in order. It must not use the store.
 func New(changed func([]*alert.Alert)) *Store {
-	return &Store{changed: changed, alerts: map[model.Fingerprint]*alert.Alert{}}
+	return &Store{changed: changed, alerts: map[model.Fingerprint]*alert.Alert{}, waiting: map[model.Fingerprint]*alert.Alert{}}
 }
 
 // Run forgets the resolved alerts until the context is done.
@@ -52,6 +61,69 @@ func (s *Store) cleanup(now time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	maps.DeleteFunc(s.alerts, func(_ model.Fingerprint, a *alert.Alert) bool { return a.ResolvedAt(now) })
+	var ended []*alert.Alert
+	maps.DeleteFunc(s.waiting, func(_ model.Fingerprint, a *alert.Alert) bool {
+		if a.ResolvedAt(now) {
+			ended = append(ended, a)
+			return true
+		}
+		return false
+	})
+	if s.changed != nil && len(ended) > 0 {
+		s.changed(ended)
+	}
+}
+
+// Restore adds the alerts of a previous run, stored at the given time, with those that
+// were already waiting. It returns them, without giving them to the function of the
+// store: known ones are as they were, and there must be news of the waiting ones before
+// notifying about them. If there is none, the function will receive them once they are
+// over.
+func (s *Store) Restore(alerts, alreadyWaiting []*alert.Alert, storedAt time.Time) (known, waiting []*alert.Alert) {
+	now := time.Now().Round(0)
+	ended := func(a *alert.Alert) bool { return a.ResolvedAt(now) && !a.ResolvedAt(storedAt) }
+	for _, a := range alerts {
+		if ended(a) {
+			alreadyWaiting = append(alreadyWaiting[:len(alreadyWaiting):len(alreadyWaiting)], a)
+		} else {
+			known = append(known, a)
+		}
+	}
+	for _, a := range alreadyWaiting {
+		if ended(a) {
+			extended := *a
+			extended.EndsAt = now.Add(min(max(a.EndsAt.Sub(storedAt), minGrace), maxGrace))
+			a = &extended
+		}
+		waiting = append(waiting, a)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range known {
+		s.alerts[a.Fingerprint()] = a
+	}
+	for _, a := range waiting {
+		s.alerts[a.Fingerprint()], s.waiting[a.Fingerprint()] = a, a
+	}
+	return known, waiting
+}
+
+// Waiting returns the alerts of a previous run without news yet.
+func (s *Store) Waiting() []*alert.Alert {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return slices.Collect(maps.Values(s.waiting))
+}
+
+// StartedAt returns when an alert started, if it is active.
+func (s *Store) StartedAt(labels model.LabelSet) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	a := s.alerts[labels.Fingerprint()]
+	if a == nil || a.ResolvedAt(time.Now()) {
+		return time.Time{}, false
+	}
+	return a.StartsAt, true
 }
 
 // Receive stores alerts. An alert without an end is resolved after the timeout, if it is
@@ -89,6 +161,7 @@ func (s *Store) Receive(alerts []model.Alert, timeout time.Duration) []error {
 			a = old.Merge(a)
 		}
 		s.alerts[a.Fingerprint()] = a
+		delete(s.waiting, a.Fingerprint())
 		valid[i] = a
 	}
 	if s.changed != nil && len(valid) > 0 {

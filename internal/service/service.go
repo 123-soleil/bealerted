@@ -41,7 +41,10 @@ type Options struct {
 	ExternalURL *url.URL
 	// LogNotifications logs the notifications instead of sending them.
 	LogNotifications bool
-	Version          string
+	// Storage is the directory that keeps the silences, the alerts and what was notified
+	// across restarts. Without it, they are only in memory.
+	Storage string
+	Version string
 }
 
 // Service is a running bealerted.
@@ -58,7 +61,9 @@ type Service struct {
 	// silences and inhibitor mute alerts. They are nil without dispatcher, as the store.
 	silences  *silence.Store
 	inhibitor *inhibit.Inhibitor
-	received  struct{ firing, resolved, invalid atomic.Uint64 }
+	// persistence is nil without storage.
+	persistence *persistence
+	received    struct{ firing, resolved, invalid atomic.Uint64 }
 
 	// reloading is held during a reload.
 	reloading sync.Mutex
@@ -100,6 +105,11 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			local = append(local, s.receiveRules)
 		}
 		if s.engine, err = evaluation.New(files.config, files.rules, log, local...); err != nil {
+			return nil, err
+		}
+	}
+	if options.Storage != "" && s.dispatcher != nil {
+		if s.persistence, err = s.openStorage(options.Storage); err != nil {
 			return nil, err
 		}
 	}
@@ -227,7 +237,14 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 		if s.dispatcher != nil {
 			s.dispatcher.Close()
 		}
+		if s.persistence != nil {
+			s.persistence.close()
+		}
 	}()
+	if s.persistence != nil {
+		s.persistence.restore()
+		wg.Go(func() { s.persistence.run(ctx) })
+	}
 	wg.Go(func() {
 		for {
 			select {

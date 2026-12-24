@@ -41,6 +41,9 @@ Commands:
            --external-url <address> is the address of bealerted in the
            notifications, if the configuration has no external_url.
            --log-notifications logs the notifications instead of sending them.
+           --storage-path <directory> keeps the silences, the alerts and what was
+           notified after a restart. It is "data" by default. If it is empty,
+           a restart loses them.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -58,11 +61,12 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		flags.SetOutput(io.Discard)
 		configFile := flags.String("config", "", "")
 		alertmanagerFile := flags.String("alertmanager-config", "", "")
-		address, external, logNotifications := new(string), new(string), new(bool)
+		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
 			external = flags.String("external-url", "", "")
 			logNotifications = flags.Bool("log-notifications", false, "")
+			storage = flags.String("storage-path", "data", "")
 		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
@@ -70,8 +74,10 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		}
 		patterns := flags.Args()
 		if args[0] == "run" && (*configFile != "") == (len(patterns) > 0) && (*configFile != "" || *alertmanagerFile != "") {
-			if *alertmanagerFile == "" && (*external != "" || *logNotifications) {
-				_, _ = fmt.Fprintln(stderr, "--external-url and --log-notifications need --alertmanager-config")
+			storageSet := false
+			flags.Visit(func(f *flag.Flag) { storageSet = storageSet || f.Name == "storage-path" })
+			if *alertmanagerFile == "" && (*external != "" || *logNotifications || storageSet) {
+				_, _ = fmt.Fprintln(stderr, "--external-url, --log-notifications and --storage-path need --alertmanager-config")
 				return 2
 			}
 			externalURL, err := externalAddress(*external, *address)
@@ -81,7 +87,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 			}
 			options := service.Options{
 				Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile,
-				ExternalURL: externalURL, LogNotifications: *logNotifications, Version: version,
+				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, Version: version,
 			}
 			return run(ctx, options, *address, stderr)
 		}
@@ -178,15 +184,20 @@ func run(ctx context.Context, options service.Options, address string, stderr io
 	if options.Config == "" && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
 	}
-	s, err := service.New(options, log)
-	if err != nil {
-		return fail(err)
-	}
 	var listener net.Listener
 	if address != "" {
+		var err error
 		if listener, err = (&net.ListenConfig{}).Listen(ctx, "tcp", address); err != nil {
 			return fail(err)
 		}
+	}
+	// Last, as it takes the storage.
+	s, err := service.New(options, log)
+	if err != nil {
+		if listener != nil {
+			_ = listener.Close()
+		}
+		return fail(err)
 	}
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)

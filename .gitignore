@@ -27,6 +27,9 @@ dist/
 build/
 coverage/
 
+# State of bealerted run from here
+/data/
+
 # Logs and temporary files
 *.log
 *.tmp

@@ -50,6 +50,9 @@ var (
 
 	silences = desc("silences", "Silences by state, those that expired in the last 5 days included.", "state")
 
+	storageSuccess = desc("storage_last_save_successful", "Whether the last save of the file succeeded.", "file")
+	storageTime    = desc("storage_last_save_success_timestamp_seconds", "When the file was saved for the last time. Zero if it was not since the start.", "file")
+
 	receiverSent     = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
 	receiverFailed   = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
 	receiverFailures = desc("receiver_failed_requests_total", "Attempts to send a notification that failed.", "receiver", "channel")
@@ -78,7 +81,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
-		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences,
+		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime,
 		receiverSent, receiverFailed, receiverFailures,
 	} {
 		ch <- d
@@ -149,6 +152,17 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 		send(receivedInvalid, counter, float64(received.invalid.Load()))
 		for state, count := range c.service.silences.Count(time.Now()) {
 			send(silences, gauge, float64(count), string(state))
+		}
+		for _, file := range c.service.persistence.status() {
+			saved, at := 1.0, 0.0
+			if file.failed {
+				saved = 0
+			}
+			if !file.savedAt.IsZero() {
+				at = float64(file.savedAt.Unix())
+			}
+			send(storageSuccess, gauge, saved, file.name)
+			send(storageTime, gauge, at, file.name)
 		}
 		for _, status := range set.Status() {
 			send(receiverSent, counter, float64(status.Sent), status.Receiver, status.Channel)

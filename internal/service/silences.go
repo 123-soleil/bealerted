@@ -153,6 +153,7 @@ func (s *Service) setSilence(w http.ResponseWriter, r *http.Request) {
 		refuse(status, err)
 		return
 	}
+	s.persistence.saveSilences()
 	log := s.log.With("id", logText(stored.ID), "matchers", logText(stored.Matchers.String()), "from", stored.StartsAt, "to", stored.EndsAt,
 		"by", logText(stored.CreatedBy), "comment", logText(stored.Comment))
 	switch wanted.ID {
@@ -172,6 +173,7 @@ func (s *Service) expireSilence(w http.ResponseWriter, r *http.Request) {
 		write(w, http.StatusNotFound, err.Error())
 		return
 	}
+	s.persistence.saveSilences()
 	s.log.Info("silence ended", "id", logText(ended.ID), "matchers", logText(ended.Matchers.String()))
 	w.WriteHeader(http.StatusOK)
 }

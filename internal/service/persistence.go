@@ -1,0 +1,234 @@
+package service
+
+import (
+	"context"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/prometheus/alertmanager/alert"
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/dispatch"
+	"github.com/bealerted/bealerted/internal/silence"
+	"github.com/bealerted/bealerted/internal/storage"
+)
+
+const (
+	// saveInterval is how long what was notified may wait to be stored: a crash repeats
+	// at most the notifications of this time.
+	saveInterval = 5 * time.Second
+	// alertsInterval is how often the alerts are stored if nothing is notified. Their
+	// sources send them again anyway.
+	alertsInterval = time.Minute
+)
+
+// persistence keeps the state of the service in a directory.
+type persistence struct {
+	service   *Service
+	directory *storage.Directory
+	// read is what the files had at the start.
+	read struct {
+		silences []*silence.Silence
+		alerts   storedAlerts
+		at       time.Time
+	}
+	silences, alerts *savedFile
+}
+
+// savedFile is the state of a file.
+type savedFile struct {
+	name string
+	// saving is held to write the file, so that the last state wins.
+	saving sync.Mutex
+
+	mu      sync.Mutex
+	failed  bool
+	savedAt time.Time
+}
+
+// storedAlerts has the alerts with what was notified about them: if one was older than
+// the other, a restart could announce again an alert that is over.
+type storedAlerts struct {
+	Alerts []storedAlert `json:"alerts"`
+	// Waiting has the alerts without news since a previous run.
+	Waiting       []storedAlert   `json:"waiting,omitempty"`
+	Notifications []dispatch.Sent `json:"notifications"`
+}
+
+type storedAlert struct {
+	Labels       model.LabelSet `json:"labels"`
+	Annotations  model.LabelSet `json:"annotations,omitempty"`
+	StartsAt     time.Time      `json:"startsAt"`
+	EndsAt       time.Time      `json:"endsAt"`
+	GeneratorURL string         `json:"generatorURL,omitempty"`
+	UpdatedAt    time.Time      `json:"updatedAt"`
+	// Timeout tells that the end is not known, but estimated.
+	Timeout bool `json:"timeout,omitempty"`
+}
+
+func newStoredAlerts(alerts []*alert.Alert) []storedAlert {
+	list := make([]storedAlert, len(alerts))
+	for i, a := range alerts {
+		list[i] = storedAlert{
+			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
+			UpdatedAt: a.UpdatedAt, Timeout: a.Timeout,
+		}
+	}
+	return list
+}
+
+func restoreAlerts(list []storedAlert) []*alert.Alert {
+	alerts := make([]*alert.Alert, len(list))
+	for i, a := range list {
+		alerts[i] = alert.New(model.Alert{
+			Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, GeneratorURL: a.GeneratorURL,
+		}, a.UpdatedAt, a.Timeout)
+	}
+	return alerts
+}
+
+// openStorage reads the files. Nothing is notified before restore.
+func (s *Service) openStorage(path string) (*persistence, error) {
+	directory, err := storage.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	p := &persistence{service: s, directory: directory, silences: &savedFile{name: "silences"}, alerts: &savedFile{name: "alerts"}}
+	if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil && !s.options.LogNotifications {
+		p.read.at, err = directory.Read(p.alerts.name, &p.read.alerts)
+	}
+	if err != nil {
+		_ = directory.Close()
+		return nil, err
+	}
+	return p, nil
+}
+
+// restore gives the state of the previous run to the service.
+func (p *persistence) restore() {
+	s := p.service
+	s.silences.Restore(p.read.silences)
+	known, waiting := s.store.Restore(restoreAlerts(p.read.alerts.Alerts), restoreAlerts(p.read.alerts.Waiting), p.read.at)
+	s.inhibitor.Add(slices.Concat(known, waiting)) // First, as these alerts may mute each other.
+	s.dispatcher.Restore(p.read.alerts.Notifications)
+	s.dispatcher.Add(known)
+	if s.engine != nil {
+		s.engine.KeepFiring(func(labels map[string]string) (time.Time, bool) { return s.store.StartedAt(labelSet(labels)) })
+	}
+	s.log.Info("state restored", "silences", len(p.read.silences), "alerts", len(known)+len(waiting), "notifications", len(p.read.alerts.Notifications))
+	p.read.silences, p.read.alerts = nil, storedAlerts{}
+}
+
+// run stores the state regularly until the context is done.
+func (p *persistence) run(ctx context.Context) {
+	ticker := time.NewTicker(saveInterval)
+	defer ticker.Stop()
+	var saved uint64
+	last := time.Now()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if p.silences.hasFailed() {
+				p.saveSilences()
+			}
+			changes := p.service.dispatcher.Changes()
+			if changes != saved || now.Sub(last) >= alertsInterval || p.alerts.hasFailed() {
+				p.saveAlerts()
+				saved, last = changes, now
+			}
+		}
+	}
+}
+
+// close stores the final state, once nothing changes it anymore.
+func (p *persistence) close() {
+	p.saveSilences()
+	p.saveAlerts()
+	if err := p.directory.Close(); err != nil {
+		p.service.log.Error("the storage is not closed properly", "error", err)
+	}
+}
+
+// saveSilences stores the silences at once: nobody else knows them. It does nothing
+// without storage.
+func (p *persistence) saveSilences() {
+	if p == nil {
+		return
+	}
+	p.save(p.silences, func() any { return p.service.silences.All() })
+}
+
+func (p *persistence) saveAlerts() {
+	if p.service.options.LogNotifications {
+		return // Nobody received the notifications: a later run must send them.
+	}
+	p.save(p.alerts, func() any {
+		// First the waiting ones: they may move to the dispatcher in the meantime.
+		waiting := p.service.store.Waiting()
+		alerts, sent := p.service.dispatcher.Snapshot()
+		moved := make(map[model.Fingerprint]bool, len(alerts))
+		for _, a := range alerts {
+			moved[a.Fingerprint()] = true
+		}
+		waiting = slices.DeleteFunc(waiting, func(a *alert.Alert) bool { return moved[a.Fingerprint()] })
+		return storedAlerts{Alerts: newStoredAlerts(alerts), Waiting: newStoredAlerts(waiting), Notifications: sent}
+	})
+}
+
+func (p *persistence) save(f *savedFile, data func() any) {
+	f.saving.Lock()
+	defer f.saving.Unlock()
+	now := time.Now().Round(0).UTC()
+	err := p.directory.Write(f.name, now, data())
+	f.done(now, err, p.service.log)
+}
+
+// done records the result. A failure is logged once, as it is likely to last.
+func (f *savedFile) done(now time.Time, err error, log *slog.Logger) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case err != nil && !f.failed:
+		log.Error("the state is not saved, a restart would lose it", "file", f.name, "error", err)
+	case err == nil && f.failed:
+		log.Info("the state is saved again", "file", f.name)
+	}
+	f.failed = err != nil
+	if err == nil {
+		f.savedAt = now
+	}
+}
+
+func (f *savedFile) hasFailed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed
+}
+
+type savedStatus struct {
+	name    string
+	failed  bool
+	savedAt time.Time
+}
+
+// status returns the state of the files. There is none without storage.
+func (p *persistence) status() []savedStatus {
+	if p == nil {
+		return nil
+	}
+	files := []*savedFile{p.silences}
+	if !p.service.options.LogNotifications {
+		files = append(files, p.alerts)
+	}
+	list := make([]savedStatus, len(files))
+	for i, f := range files {
+		f.mu.Lock()
+		list[i] = savedStatus{f.name, f.failed, f.savedAt}
+		f.mu.Unlock()
+	}
+	return list
+}

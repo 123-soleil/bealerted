@@ -121,6 +121,7 @@ func (g *Group) adopt(old *Group, next *Engine) {
 		}
 		a, b := rule.alerting, p.alerting
 		a.alerts, a.sent, a.written, a.writtenAt = b.alerts, b.sent, b.written, b.writtenAt
+		a.fired = b.fired
 		// The state is only read again if it was not yet.
 		if a.toRestore = a.toRestore && b.toRestore; a.toRestore {
 			a.restored = b.restored

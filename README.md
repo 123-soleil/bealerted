@@ -32,7 +32,7 @@ additional features.
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
 | Notifications: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
 | Silences, with `amtool` or the API, and inhibition | Available |
-| Silences and alerts kept across restarts | Planned |
+| Silences, alerts and notifications kept across restarts | Available |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -99,8 +99,9 @@ If you use Alertmanager, check that bealerted supports its configuration file:
 
 With this file, bealerted receives the alerts of Prometheus and vmalert, groups them with
 your routes, applies your inhibition rules and silences, and notifies the receivers, like
-Alertmanager. **A restart loses the silences for now**, so try it first next to your
-Alertmanager: `--log-notifications` logs the notifications instead of sending them.
+Alertmanager. It keeps its state in the directory `data`, or the one of `--storage-path`.
+Try it first next to your Alertmanager: `--log-notifications` logs the notifications
+instead of sending them.
 
 ```sh
 ./bin/bealerted run --alertmanager-config alertmanager.yml --log-notifications
@@ -122,14 +123,17 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - An Alertmanager that is down receives the last state of each alert when it is
   back.
 - With `remote_write`, alerts keep their state after a restart: those that were
-  firing fire again at the first evaluation.
+  firing fire again at the first evaluation. With `--alertmanager-config`, this is also
+  true without `remote_write`, but pending alerts start again.
 - A notification that fails is tried again, and is due again at the next
   `group_interval` if it still fails.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
-- Silences, received alerts and what was notified about them are kept in memory: a
-  restart loses them, so the alerts still firing are notified again, even if they were
-  silenced.
+- With `--alertmanager-config`, a restart repeats no notification, and loses neither a
+  silence nor the end of an alert. After a crash, the notifications of the last 5 seconds
+  may be repeated.
+- An alert that expired while bealerted was stopped is only considered resolved if there
+  is no news of it for 5 minutes: its source could not say that it continues.
 - The API has no authentication, so it only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are

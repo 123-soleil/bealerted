@@ -43,6 +43,20 @@ func (r *AlertingRule) Restore(samples []datasource.Sample) {
 	}
 }
 
+// FiredFunc returns when an alert started to fire in a previous run, if it is still
+// firing. The labels are those sent to Alertmanager.
+type FiredFunc func(labels map[string]string) (time.Time, bool)
+
+// previousFiring returns when an alert that was firing became active, at the latest. It
+// must not wait again before it fires.
+func (r *AlertingRule) previousFiring(labels map[string]string) (time.Time, bool) {
+	if r.fired == nil || r.rule.For == 0 {
+		return time.Time{}, false
+	}
+	at, ok := r.fired(r.withExternal(labels))
+	return at.Add(-r.rule.For), ok
+}
+
 type restored struct {
 	labels   map[string]string
 	activeAt time.Time
