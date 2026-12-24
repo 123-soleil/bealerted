@@ -500,8 +500,9 @@ func TestReloadDuringEvaluation(t *testing.T) {
 	blocked.Store(true)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.FormValue("query") != "1" { // Not a check of the data source.
+			block := blocked.Load() // Read first: the test changes it as soon as it gets the query.
 			queries <- r.FormValue("time")
-			if blocked.Load() {
+			if block {
 				<-r.Context().Done()
 				return
 			}
