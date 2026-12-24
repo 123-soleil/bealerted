@@ -288,8 +288,9 @@ func TestDispatchRestore(t *testing.T) {
 				t.Error("a failure is remembered")
 			}
 			g = g.restart(routing(""), 0)
+			before := g.dispatcher.Changes()
 			g.want(time.Second, "1m0s ops A: first notification")
-			if g.dispatcher.Changes() != 1 {
+			if g.dispatcher.Changes() != before+1 {
 				t.Error("the change is not counted")
 			}
 		},

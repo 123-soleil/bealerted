@@ -14,8 +14,10 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
@@ -44,6 +46,12 @@ Commands:
            --storage-path <directory> keeps the silences, the alerts and what was
            notified after a restart. It is "data" by default. If it is empty,
            a restart loses them.
+           --cluster-peer <address>, repeated for each other instance, shares the
+           silences and the notifications with bealerted that receive the same
+           alerts. The address is the one of their API.
+           --cluster-token-file <file> has a secret that all the instances share.
+           --cluster-peer-timeout <duration> is how long each instance leaves to
+           those before it to notify, 15s by default.
   version  Show the version`
 
 // Run executes the requested command and returns the exit code of the program:
@@ -62,11 +70,13 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 		configFile := flags.String("config", "", "")
 		alertmanagerFile := flags.String("alertmanager-config", "", "")
 		address, external, logNotifications, storage := new(string), new(string), new(bool), new(string)
+		var instances clusterOptions
 		if args[0] == "run" {
 			address = flags.String("listen", "localhost:8880", "")
 			external = flags.String("external-url", "", "")
 			logNotifications = flags.Bool("log-notifications", false, "")
 			storage = flags.String("storage-path", "data", "")
+			instances.define(flags)
 		}
 		if err := flags.Parse(args[1:]); err != nil {
 			_, _ = fmt.Fprintln(stderr, err)
@@ -81,6 +91,9 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				return 2
 			}
 			externalURL, err := externalAddress(*external, *address)
+			if err == nil {
+				err = instances.check(*alertmanagerFile, *address, *logNotifications)
+			}
 			if err != nil {
 				_, _ = fmt.Fprintln(stderr, err)
 				return 2
@@ -89,7 +102,8 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 				Config: *configFile, Rules: patterns, Alertmanager: *alertmanagerFile,
 				ExternalURL: externalURL, LogNotifications: *logNotifications, Storage: *storage, Version: version,
 			}
-			return run(ctx, options, *address, stderr)
+			options.Peers, options.PeerTimeout = instances.peers, instances.timeout
+			return run(ctx, options, *address, instances.tokenFile, stderr)
 		}
 		if args[0] == "check" && (*configFile != "" || *alertmanagerFile != "" || len(patterns) > 0) {
 			return max(checkAlertmanager(*alertmanagerFile, stdout, stderr), check(*configFile, patterns, stdout, stderr))
@@ -99,12 +113,62 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 	return 2
 }
 
+// clusterOptions are the options about the other instances.
+type clusterOptions struct {
+	addresses []string
+	peers     []*url.URL
+	tokenFile string
+	timeout   time.Duration
+}
+
+func (o *clusterOptions) define(flags *flag.FlagSet) {
+	flags.Func("cluster-peer", "", func(text string) error {
+		o.addresses = append(o.addresses, text) // Read later: an error here would show a password.
+		return nil
+	})
+	flags.StringVar(&o.tokenFile, "cluster-token-file", "", "")
+	flags.DurationVar(&o.timeout, "cluster-peer-timeout", cluster.DefaultPeerTimeout, "")
+}
+
+func (o *clusterOptions) check(alertmanagerFile, listen string, logNotifications bool) error {
+	for _, text := range o.addresses {
+		u, err := baseAddress(text)
+		if err != nil {
+			return errors.New("invalid --cluster-peer, want an address such as http://bealerted-2:8880")
+		}
+		o.peers = append(o.peers, u)
+	}
+	switch {
+	case len(o.peers) == 0 && (o.tokenFile != "" || o.timeout != cluster.DefaultPeerTimeout):
+		return errors.New("--cluster-token-file and --cluster-peer-timeout need --cluster-peer")
+	case len(o.peers) == 0:
+		return nil
+	case alertmanagerFile == "":
+		return errors.New("--cluster-peer needs --alertmanager-config: instances that only evaluate rules have nothing to share")
+	case logNotifications:
+		return errors.New("--cluster-peer cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
+	case listen == "":
+		return errors.New("--cluster-peer needs --listen, for the other instances")
+	case o.timeout < time.Second:
+		return errors.New("--cluster-peer-timeout must be at least 1s")
+	}
+	return nil
+}
+
+func baseAddress(text string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(text, "/"))
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid address")
+	}
+	return u, nil
+}
+
 // externalAddress returns the address of bealerted for the people. By default, it is the
 // name of the machine with the port of the API, like in Alertmanager.
 func externalAddress(text, listen string) (*url.URL, error) {
 	if text != "" {
-		u, err := url.Parse(strings.TrimRight(text, "/"))
-		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		u, err := baseAddress(text)
+		if err != nil {
 			return nil, errors.New("invalid --external-url, want an address such as https://alerts.example.com/path")
 		}
 		return u, nil
@@ -175,7 +239,7 @@ func check(configFile string, patterns []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-func run(ctx context.Context, options service.Options, address string, stderr io.Writer) int {
+func run(ctx context.Context, options service.Options, address, tokenFile string, stderr io.Writer) int {
 	fail := func(err error) int {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
@@ -187,6 +251,15 @@ func run(ctx context.Context, options service.Options, address string, stderr io
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	if options.Config == "" && address == "" {
 		return fail(errors.New("without rules, --listen must have an address to receive alerts"))
+	}
+	if tokenFile != "" {
+		token, err := os.ReadFile(tokenFile)
+		if err != nil {
+			return fail(err)
+		}
+		if options.PeerToken = strings.TrimSpace(string(token)); options.PeerToken == "" {
+			return fail(fmt.Errorf("%s is empty, it must have the token of the cluster", tokenFile))
+		}
 	}
 	var listener net.Listener
 	if address != "" {

@@ -5,6 +5,7 @@ package dispatch
 import (
 	"cmp"
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
 	"slices"
@@ -47,10 +48,20 @@ type Sender func(ctx context.Context, n Notification) error
 // Muter tells whether an alert must not be notified now.
 type Muter func(a *alert.Alert) bool
 
+// Cluster has the other instances that notify the same alerts.
+type Cluster interface {
+	// Turn waits until this instance may notify. It fails if the context is done.
+	Turn(ctx context.Context) error
+	// Changed is called after each notification to tell to the others.
+	Changed()
+}
+
 // Dispatcher holds the groups of alerts.
 type Dispatcher struct {
 	mutes Muter
 	log   *slog.Logger
+	// cluster is nil if this instance is alone.
+	cluster Cluster
 
 	// mu protects the next fields and the alerts of the groups.
 	mu      sync.Mutex
@@ -98,6 +109,9 @@ func New(c *alertmanager.Config, send Sender, mutes Muter, log *slog.Logger) *Di
 	close(d.current.ready)
 	return d
 }
+
+// Join shares the notifications with other instances. It must be called before Add.
+func (d *Dispatcher) Join(c Cluster) { d.cluster = c }
 
 func newGeneration(c *alertmanager.Config, send Sender) *generation {
 	g := &generation{
@@ -208,14 +222,34 @@ func (g *generation) alerts() []*alert.Alert {
 func (d *Dispatcher) Snapshot() ([]*alert.Alert, []Sent) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.current.alerts(), d.sent.export(time.Now())
+	return d.current.alerts(), d.sent.export(time.Now(), 0)
 }
 
 // Restore remembers what a previous run notified. It must be called before Add.
 func (d *Dispatcher) Restore(sent []Sent) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.sent = importSent(sent)
+	d.sent = sentLog{}
+	d.changes++
+	d.sent.merge(sent, time.Now(), d.changes)
+}
+
+// Since returns the notifications after a number of changes, and the current number.
+func (d *Dispatcher) Since(changes uint64) ([]Sent, uint64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sent.export(time.Now(), changes), d.changes
+}
+
+// Merge remembers what another instance notified. It tells whether something is new.
+func (d *Dispatcher) Merge(sent []Sent) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.sent.merge(sent, time.Now(), d.changes+1) {
+		return false
+	}
+	d.changes++
+	return true
 }
 
 // Changes returns a number that increases with each notification to remember.
@@ -264,26 +298,26 @@ func (d *Dispatcher) run(gen *generation, g *group, wait time.Duration) {
 // flush sends the notifications due about a group. It tells whether the group is
 // removed, as it has no more alerts.
 func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
-	d.mu.Lock()
-	known := maps.Clone(g.alerts)
-	d.mu.Unlock()
-
-	var alerts []*alert.Alert
-	resolved := map[model.Fingerprint]*alert.Alert{}
-	for fingerprint, a := range known {
-		// The state must not change while the notification is sent.
-		fixed := *a
-		if a.ResolvedAt(now) {
-			resolved[fingerprint] = a
-		} else {
-			fixed.EndsAt = time.Time{}
+	alerts, resolved := d.read(g, now)
+	var decided *sentState
+	if d.cluster != nil {
+		state := sentState{}
+		if unmuted := slices.DeleteFunc(slices.Clone(alerts), d.mutes); len(unmuted) > 0 && len(gen.mutedBy(g.id.route, now)) == 0 {
+			state = newSentState(unmuted, now, 0)
 		}
-		alerts = append(alerts, &fixed)
+		decided = &state
+		if d.due(gen, g, state) {
+			if d.cluster.Turn(gen.ctx) != nil {
+				return false
+			}
+			// The alerts may have changed while the other instances were notifying.
+			now = time.Now()
+			alerts, resolved = d.read(g, now)
+		}
 	}
-	sort.Sort(alert.AlertSlice(alerts))
 
 	// Like in Alertmanager, alerts resolved while they are muted are forgotten.
-	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, now) {
+	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, now, decided) {
 		return false
 	}
 
@@ -301,9 +335,48 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 	return true
 }
 
+// due tells whether a channel has something to notify.
+func (d *Dispatcher) due(gen *generation, g *group, state sentState) bool {
+	route := g.id.route
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.ContainsFunc(gen.config.Receiver(route.Receiver).Channels(), func(channel alertmanager.Channel) bool {
+		return d.sent.reason(sentID{g.key, route.Receiver, channel.Type, channel.Index}, state, channel.SendResolved, route.RepeatInterval) != ""
+	})
+}
+
+// read returns the alerts of a group as they are now, and those that are resolved.
+func (d *Dispatcher) read(g *group, now time.Time) ([]*alert.Alert, map[model.Fingerprint]*alert.Alert) {
+	d.mu.Lock()
+	known := maps.Clone(g.alerts)
+	d.mu.Unlock()
+
+	var alerts []*alert.Alert
+	resolved := map[model.Fingerprint]*alert.Alert{}
+	for fingerprint, a := range known {
+		// The state must not change while the notification is sent.
+		fixed := *a
+		if a.ResolvedAt(now) {
+			resolved[fingerprint] = a
+		} else {
+			fixed.EndsAt = time.Time{}
+		}
+		alerts = append(alerts, &fixed)
+	}
+	sort.Sort(alert.AlertSlice(alerts))
+	return alerts, resolved
+}
+
+// errLater means that a notification is left to the next group interval.
+var errLater = errors.New("not decided yet")
+
 // notify sends the notification of each channel, if it is due. It tells whether all of
 // them succeed.
-func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now time.Time) bool {
+//
+// In a cluster, decided is the state before the turn of this instance. A notification is
+// only due if this state is not notified yet. Otherwise it is for a change that came
+// during the turn, which another instance may be notifying now.
+func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now time.Time, decided *sentState) bool {
 	alerts := slices.DeleteFunc(slices.Clone(all), d.mutes)
 	if len(alerts) == 0 {
 		return true // What was notified is remembered, for the end of the silence.
@@ -324,11 +397,16 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 			id := sentID{g.key, route.Receiver, channel.Type, channel.Index}
 			d.mu.Lock()
 			reason := d.sent.reason(id, state, channel.SendResolved, route.RepeatInterval)
+			waits := reason != "" && decided != nil && d.sent.reason(id, *decided, channel.SendResolved, route.RepeatInterval) == ""
 			memory := map[string]string{}
 			if reason != FirstNotification {
 				maps.Copy(memory, d.sent[id].memory)
 			}
 			d.mu.Unlock()
+			if waits {
+				errs[i] = errLater
+				return
+			}
 			if reason == "" {
 				return
 			}
@@ -351,9 +429,12 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 				}
 			}
 			d.mu.Lock()
-			d.sent.record(id, state, memory)
 			d.changes++
+			d.sent.record(id, state, memory, d.changes)
 			d.mu.Unlock()
+			if d.cluster != nil {
+				d.cluster.Changed()
+			}
 		})
 	}
 	wg.Wait()

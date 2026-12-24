@@ -44,6 +44,8 @@ type sentState struct {
 	at, expires      time.Time
 	firing, resolved fingerprints
 	memory           map[string]string
+	// version is the number of the change that brought this state.
+	version uint64
 }
 
 func newSentState(alerts []*alert.Alert, now time.Time, lifetime time.Duration) sentState {
@@ -58,15 +60,17 @@ func newSentState(alerts []*alert.Alert, now time.Time, lifetime time.Duration) 
 	return s
 }
 
-// sentLog has the last notification of each channel about each group, if it had firing
-// alerts.
+// sentLog has the last notification of each channel about each group. Without firing
+// alerts, it only tells the other instances of the cluster that the end was notified.
 type sentLog map[sentID]sentState
 
 // reason compares the state of a group with what the channel knows.
 func (l sentLog) reason(id sentID, state sentState, sendResolved bool, repeat time.Duration) Reason {
 	last, exists := l[id]
 	switch {
-	case !exists || !state.at.Before(last.expires):
+	case state.firing == nil:
+		return "" // All the alerts are muted.
+	case !exists || !state.at.Before(last.expires) || len(last.firing) == 0:
 		if len(state.firing) > 0 {
 			return FirstNotification
 		}
@@ -83,14 +87,30 @@ func (l sentLog) reason(id sentID, state sentState, sendResolved bool, repeat ti
 	return ""
 }
 
-func (l sentLog) record(id sentID, state sentState, memory map[string]string) {
+func (l sentLog) record(id sentID, state sentState, memory map[string]string, version uint64) {
 	maps.DeleteFunc(l, func(_ sentID, s sentState) bool { return !state.at.Before(s.expires) })
-	if len(state.firing) == 0 {
-		delete(l, id) // The next alert will be a first notification.
-		return
+	if last, exists := l[id]; exists && !state.at.After(last.at) {
+		state.at = last.at.Add(time.Nanosecond) // The clock of another instance is in advance.
 	}
-	state.memory = memory
+	state.memory, state.version = nil, version
+	if len(state.firing) > 0 {
+		state.memory = memory
+	}
 	l[id] = state
+}
+
+// merge takes the notifications of another instance that are newer. It tells whether there
+// are some.
+func (l sentLog) merge(list []Sent, now time.Time, version uint64) bool {
+	merged := false
+	for id, state := range importSent(list) {
+		if last, exists := l[id]; now.Before(state.expires) && (!exists || state.at.After(last.at)) {
+			state.version = version
+			l[id] = state
+			merged = true
+		}
+	}
+	return merged
 }
 
 // Sent is what a channel knows about a group, in a form that can be stored.
@@ -107,10 +127,11 @@ type Sent struct {
 	Memory   map[string]string `json:"memory,omitempty"`
 }
 
-func (l sentLog) export(now time.Time) []Sent {
+// export returns the notifications more recent than a version.
+func (l sentLog) export(now time.Time, version uint64) []Sent {
 	list := make([]Sent, 0, len(l))
 	for id, s := range l {
-		if now.Before(s.expires) {
+		if now.Before(s.expires) && s.version > version {
 			list = append(list, Sent{
 				Group: id.group, Receiver: id.receiver, Channel: id.channel, Index: id.index,
 				At: s.at.Round(0), ExpiresAt: s.expires.Round(0), Firing: s.firing.export(), Resolved: s.resolved.export(), Memory: s.memory,

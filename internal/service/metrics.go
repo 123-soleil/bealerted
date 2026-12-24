@@ -53,6 +53,9 @@ var (
 	storageSuccess = desc("storage_last_save_successful", "Whether the last save of the file succeeded.", "file")
 	storageTime    = desc("storage_last_save_success_timestamp_seconds", "When the file was saved for the last time. Zero if it was not since the start.", "file")
 
+	clusterPeer     = desc("cluster_peer_up", "Whether the instance of the cluster answers.", "peer")
+	clusterPosition = desc("cluster_position", "Rank of this instance to notify, from 0.")
+
 	receiverSent     = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
 	receiverFailed   = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
 	receiverFailures = desc("receiver_failed_requests_total", "Attempts to send a notification that failed.", "receiver", "channel")
@@ -81,7 +84,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
-		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime,
+		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime, clusterPeer, clusterPosition,
 		receiverSent, receiverFailed, receiverFailures,
 	} {
 		ch <- d
@@ -163,6 +166,17 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			}
 			send(storageSuccess, gauge, saved, file.name)
 			send(storageTime, gauge, at, file.name)
+		}
+		if c.service.cluster != nil {
+			status := c.service.cluster.Status()
+			send(clusterPosition, gauge, float64(status.Position))
+			for _, peer := range status.Peers {
+				up := 0.0
+				if peer.Running {
+					up = 1
+				}
+				send(clusterPeer, gauge, up, peer.Address)
+			}
 		}
 		for _, status := range set.Status() {
 			send(receiverSent, counter, float64(status.Sent), status.Receiver, status.Channel)

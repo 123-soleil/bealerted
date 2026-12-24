@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/notify"
 )
 
@@ -38,6 +39,9 @@ func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
 		return
 	}
 	mux.HandleFunc("GET /api/v2/status", s.alertmanagerStatus)
+	if s.cluster != nil {
+		mux.Handle("GET "+cluster.Path, s.cluster)
+	}
 	mux.HandleFunc("GET /api/v2/receivers", s.receivers)
 	mux.HandleFunc("GET /api/v2/alerts", s.receivedAlerts)
 	mux.HandleFunc("POST /api/v2/alerts", s.receiveAlerts)
@@ -374,7 +378,7 @@ func (s *Service) receivers(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) alertmanagerStatus(w http.ResponseWriter, _ *http.Request) {
 	write(w, http.StatusOK, map[string]any{
-		"cluster": map[string]any{"status": "disabled", "peers": []any{}},
+		"cluster": s.clusterStatus(),
 		"versionInfo": map[string]string{
 			"version": s.options.Version, "goVersion": runtime.Version(), "revision": "", "branch": "", "buildUser": "", "buildDate": "",
 		},

@@ -32,7 +32,7 @@ files you already have.
 | Silences, with `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | Debian and RPM packages, Docker image | Ready for the first release |
-| High availability | Planned |
+| [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
 | Web interface | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
@@ -162,6 +162,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   what is supported in an existing file, how to receive alerts, group them and silence them
 - [Notification channels](https://bealerted.github.io/docs/channels.html): settings of
   each channel, templates of the messages, test, failures
+- [High availability](https://bealerted.github.io/docs/high-availability.html): several
+  instances that work together
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

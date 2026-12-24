@@ -14,7 +14,8 @@ First version. It can replace vmalert, Prometheus Alertmanager, or both:
 - ten channels: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat,
   Slack, Telegram and webhooks;
 - silences and inhibition, with the API of Alertmanager, which `amtool` can use;
+- several instances that share the silences and notify only once;
 - state kept across restarts, reload without interruption, metrics;
 - binaries, Debian and RPM packages, and a Docker image.
 
-Known limits: no high availability, no web interface, and no authentication of the API.
+Known limits: no web interface, and no authentication of the API.

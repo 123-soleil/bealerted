@@ -74,6 +74,18 @@ type Store struct {
 	mu sync.RWMutex
 	// silences are in the order of their creation.
 	silences []*Silence
+	// changes counts the changes, and versions has the last one of each silence.
+	changes  uint64
+	versions map[string]uint64
+}
+
+// changed must be called for each silence that is new or different.
+func (s *Store) changed(id string) {
+	if s.versions == nil {
+		s.versions = map[string]uint64{}
+	}
+	s.changes++
+	s.versions[id] = s.changes
 }
 
 // Run forgets the old silences until the context is done.
@@ -93,8 +105,53 @@ func (s *Store) Run(ctx context.Context) {
 func (s *Store) cleanup() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	limit := time.Now().Add(-retention)
-	s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool { return !one.EndsAt.After(limit) })
+	now := time.Now()
+	s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool {
+		if one.forgotten(now) {
+			delete(s.versions, one.ID)
+			return true
+		}
+		return false
+	})
+}
+
+func (s *Silence) forgotten(now time.Time) bool { return !s.EndsAt.After(now.Add(-retention)) }
+
+// Since returns the silences that changed after a number of changes, and the current
+// number.
+func (s *Store) Since(changes uint64) ([]*Silence, uint64) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var list []*Silence
+	for _, one := range s.silences {
+		if s.versions[one.ID] > changes {
+			list = append(list, one)
+		}
+	}
+	return list, s.changes
+}
+
+// Merge takes the silences of another store that are newer, and returns them.
+func (s *Store) Merge(silences []*Silence) []*Silence {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var merged []*Silence
+	for _, one := range silences {
+		if one == nil || one.ID == "" || len(one.Matchers) == 0 || one.forgotten(now) {
+			continue
+		}
+		if i := s.index(one.ID); i < 0 {
+			s.silences = append(s.silences, one)
+		} else if one.UpdatedAt.After(s.silences[i].UpdatedAt) {
+			s.silences[i] = one
+		} else {
+			continue
+		}
+		s.changed(one.ID)
+		merged = append(merged, one)
+	}
+	return merged
 }
 
 // All returns the silences in the order of their creation, to store them.
@@ -108,6 +165,9 @@ func (s *Store) All() []*Silence {
 func (s *Store) Restore(silences []*Silence) {
 	s.mu.Lock()
 	s.silences = slices.Clone(silences)
+	for _, one := range silences {
+		s.changed(one.ID)
+	}
 	s.mu.Unlock()
 	s.cleanup()
 }
@@ -133,7 +193,9 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 			return nil, ErrNotFound
 		}
 		if canChange(s.silences[i], &silence, now) {
+			silence.UpdatedAt = after(now, s.silences[i].UpdatedAt)
 			s.silences[i] = &silence
+			s.changed(silence.ID)
 			return &silence, nil
 		}
 		s.expire(i, now)
@@ -147,7 +209,17 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 		silence.StartsAt = now
 	}
 	s.silences = append(s.silences, &silence)
+	s.changed(silence.ID)
 	return &silence, nil
+}
+
+// after returns the time of a change, which must be after the previous one even if it
+// comes from a clock in advance: the last change wins.
+func after(now, previous time.Time) time.Time {
+	if now.After(previous) {
+		return now
+	}
+	return previous.Add(time.Nanosecond)
 }
 
 func validate(s *Silence, now time.Time) error {
@@ -209,8 +281,9 @@ func (s *Store) expire(i int, now time.Time) {
 	case Pending:
 		ended.StartsAt = now
 	}
-	ended.EndsAt, ended.UpdatedAt = now, now
+	ended.EndsAt, ended.UpdatedAt = now, after(now, ended.UpdatedAt)
 	s.silences[i] = &ended
+	s.changed(ended.ID)
 }
 
 func (s *Store) index(id string) int {
