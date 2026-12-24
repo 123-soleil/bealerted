@@ -1,50 +1,53 @@
-/* The look follows vmui, the interface of VictoriaMetrics, for people who use both. */
+/* The layout follows vmui, the interface of VictoriaMetrics, for people who use both. The
+   colors are those of the website of bealerted. */
 :root {
   color-scheme: light;
-  --primary: #3f51b5;
-  --header: #3f51b5;
-  --firing: #d50b10;
-  --pending: #b35a00;
+  --primary: #b3261e;
+  --on-primary: #ffffff;
+  --brand: #b3261e; /* As in logo.svg. */
+  --firing: #c5281f;
+  --pending: #8f6200;
   --ok: #0277bd;
-  --inactive: #2e7d32;
+  --inactive: #2e7d4f;
   --error: #a020e0;
-  --muted-state: #5d6267;
-  --body: #fefeff;
+  --muted-state: #55615b;
+  --body: #f7f8f6;
   --block: #ffffff;
-  --item: #f8f9fa;
-  --code: #ecedee;
+  --item: #f4f6f3;
+  --code: #eceeea;
   --hover: #0000000f;
-  --text: #110f0f;
-  --text-2: #666565;
-  --border: #00000026;
-  --field: #00000073;
+  --text: #18211d;
+  --text-2: #55615b;
+  --border: #cfd5cf;
+  --field: #7d8983;
   --shadow: 1px 2px 6px #00000014;
   --popper: 0 2px 8px #00000033;
-  --bad: #ffe3e4;
+  --bad: #fbe4e2;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --primary: #589df6;
-  --header: #2d333b;
-  --firing: #ff7b72;
-  --pending: #d9a441;
+  --primary: #ff8a80;
+  --on-primary: #2a0906;
+  --brand: #e5483d;
+  --firing: #ff6b60;
+  --pending: #f0b929;
   --ok: #6cb2ff;
-  --inactive: #6cc070;
+  --inactive: #69c28d;
   --error: #d68cff;
-  --muted-state: #a7acb3;
-  --body: #22272e;
-  --block: #2d333b;
-  --item: #313944;
-  --code: #22272e;
+  --muted-state: #a0ada6;
+  --body: #121815;
+  --block: #1b2420;
+  --item: #222d28;
+  --code: #121815;
   --hover: #ffffff14;
-  --text: #cdd9e5;
-  --text-2: #9aa7b4;
-  --border: #636e7b80;
-  --field: #8b96a3;
+  --text: #e6ebe7;
+  --text-2: #a0ada6;
+  --border: #35413b;
+  --field: #77857e;
   --shadow: 1px 2px 6px #00000029;
   --popper: 0 2px 8px #00000066;
-  --bad: #4a2222;
+  --bad: #45211e;
 }
 
 * { box-sizing: border-box; }
@@ -58,20 +61,24 @@ svg.icon { width: 1rem; height: 1rem; flex: none; fill: none; stroke: currentCol
 .skip { position: absolute; left: -999px; }
 .skip:focus { left: 0.5rem; top: 0.5rem; z-index: 9; padding: 0.5rem; background: var(--block); }
 
-.header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 0.75rem; min-height: 3.375rem; padding: 0 0.75rem; background: var(--header); color: #fff; }
-.header :focus-visible { outline-color: #fff; }
-.logo { display: flex; align-items: center; gap: 0.4rem; color: #fff; font-size: 1.125rem; text-decoration: none; }
-.logo svg { width: 1.6rem; height: 1.15rem; }
+.header { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 0.75rem; min-height: 3.375rem; padding: 0 0.75rem; border-bottom: 1px solid var(--border); background: var(--block); }
+.logo { display: flex; align-items: center; gap: 0.5rem; margin-right: 0.5rem; color: var(--text); text-decoration: none; }
+.logo svg { width: 1.9rem; height: 1.9rem; }
+.wordmark { font: 700 1.125rem var(--mono); }
+.wordmark b { color: var(--brand); }
+.logo small { color: var(--text-2); font: 0.8125rem var(--mono); }
+.brand-fill { fill: var(--brand); }
+.brand-ring { stroke: var(--brand); }
 .header nav { display: flex; gap: 0.25rem; }
-.header nav a { padding: 0.55rem 0.6rem 0.45rem; border-bottom: 2px solid transparent; color: #fff; font-size: 0.9rem; text-decoration: none; }
-.header nav a:hover { background: #ffffff1a; }
-.header nav a[aria-current] { border-color: #ffffffb3; }
+.header nav a { padding: 0.55rem 0.6rem 0.45rem; border-bottom: 2px solid transparent; color: var(--text); font-size: 0.9rem; text-decoration: none; }
+.header nav a:hover { background: var(--hover); }
+.header nav a[aria-current] { border-color: var(--brand); font-weight: 600; }
 .controls { display: flex; gap: 0.5rem; margin-left: auto; }
-.header .control, .header .icon-button { display: flex; align-items: center; gap: 0.5rem; min-height: 1.9rem; padding: 0 0.7rem; border: 1px solid #00000040; border-radius: 6px; background: none; color: #fff; }
+.header .control, .header .icon-button { display: flex; align-items: center; gap: 0.5rem; min-height: 1.9rem; padding: 0 0.7rem; border: 1px solid var(--border); border-radius: 6px; background: none; }
 .header .icon-button { padding: 0 0.45rem; }
-.header .control:hover, .header .icon-button:hover { background: #ffffff1a; }
-.header select { border: 0; background: none; color: #fff; }
-.header select option { background: var(--block); color: var(--text); }
+.header .control:hover, .header .icon-button:hover { background: var(--hover); }
+.header select { border: 0; background: none; }
+.header select option { background: var(--block); }
 .menu-button { display: none !important; }
 
 main { flex: 1; width: 100%; padding: 0.75rem; outline: none; }
@@ -86,9 +93,9 @@ main { flex: 1; width: 100%; padding: 0.75rem; outline: none; }
 .field input[type="search"] { font-family: var(--mono); }
 .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--primary); }
 ::placeholder { color: var(--text-2); opacity: 1; }
-.button { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 1.9rem; padding: 0.2rem 0.75rem; border: 1px solid var(--primary); border-radius: 6px; background: none; color: var(--primary); text-decoration: none; white-space: nowrap; }
+.button { display: inline-flex; align-items: center; gap: 0.45rem; min-height: 1.9rem; padding: 0.2rem 0.75rem; border: 1px solid var(--field); border-radius: 6px; background: none; color: var(--text); text-decoration: none; white-space: nowrap; }
 .button:hover { background: var(--hover); }
-.button.filled { background: var(--primary); color: var(--block); }
+.button.filled { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .button.filled:hover { filter: brightness(1.12); }
 .button.plain { border-color: transparent; }
 .button.danger { border-color: var(--firing); color: var(--firing); }
@@ -161,12 +168,14 @@ legend { margin-bottom: 0.9rem; padding: 0; font-weight: 700; }
 .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 9; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.7rem 1rem; border-radius: 6px; background: #323232; color: #fff; box-shadow: var(--popper); overflow-wrap: anywhere; }
 .toast:empty { display: none; }
 
-@media (max-width: 56rem) {
-  .header { flex-wrap: wrap; padding: 0.6rem 0.75rem; }
+@media (max-width: 66rem) {
+  .header { flex-wrap: wrap; gap: 0.5rem; padding: 0.6rem 0.75rem; }
+  .logo { margin: 0; }
+  .controls { gap: 0.35rem; }
   .menu-button { display: flex !important; }
   .header nav { display: none; order: 9; flex-direction: column; width: 100%; }
   .header nav.open { display: flex; }
-  .control .wide { display: none; }
+  .control .wide, .logo small { display: none; }
   main { padding: 0.5rem; }
   .field { flex: 1 1 9rem; min-width: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }
