@@ -87,7 +87,8 @@ func (c sms) ovh(m *message, text string) (attempt, error) {
 	}
 	address := ovhAddresses[c.OVH.Endpoint] + "/sms/" + url.PathEscape(c.OVH.ServiceName) + "/jobs"
 	return func(ctx context.Context) error {
-		// The signature is only valid for a short time.
+		// The signature is only valid for a short time. The API only accepts SHA-1 for it: see
+		// the accepted exceptions in SECURITY.md.
 		now := strconv.FormatInt(time.Now().Unix(), 10)
 		hash := sha1.Sum([]byte(strings.Join([]string{key, consumer, http.MethodPost, address, string(content), now}, "+"))) //nolint:gosec // OVHcloud wants it.
 		return c.now(ctx, request{
