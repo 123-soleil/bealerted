@@ -1,0 +1,259 @@
+// Package silence keeps the silences, which mute the alerts that they match for some
+// time, like Alertmanager.
+package silence
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/common/model"
+)
+
+const (
+	// retention is how long the expired silences are kept, so that people can see them
+	// or create them again.
+	retention       = 5 * 24 * time.Hour
+	cleanupInterval = 15 * time.Minute
+)
+
+// ErrNotFound means that no silence has the identifier.
+var ErrNotFound = errors.New("silence not found")
+
+// State tells whether a silence mutes alerts.
+type State string
+
+// The states of a silence.
+const (
+	Active  State = "active"
+	Pending State = "pending"
+	Expired State = "expired"
+)
+
+// Silence mutes the alerts that match all its matchers. It is never changed once it is in
+// a store, only replaced.
+type Silence struct {
+	ID        string
+	Matchers  labels.Matchers
+	StartsAt  time.Time
+	EndsAt    time.Time
+	UpdatedAt time.Time
+	CreatedBy string
+	Comment   string
+	// Annotations are free texts.
+	Annotations map[string]string
+}
+
+// State returns the state of the silence at a time.
+func (s *Silence) State(now time.Time) State {
+	switch {
+	case now.Before(s.StartsAt):
+		return Pending
+	case now.Before(s.EndsAt):
+		return Active
+	}
+	return Expired
+}
+
+// has tells whether the silence is defined with a matcher.
+func (s *Silence) has(m *labels.Matcher) bool {
+	return slices.ContainsFunc(s.Matchers, func(own *labels.Matcher) bool { return same(own, m) })
+}
+
+func same(a, b *labels.Matcher) bool {
+	return a.Name == b.Name && a.Type == b.Type && a.Value == b.Value
+}
+
+// Store holds the silences.
+type Store struct {
+	mu sync.RWMutex
+	// silences are in the order of their creation.
+	silences []*Silence
+}
+
+// Run forgets the old silences until the context is done.
+func (s *Store) Run(ctx context.Context) {
+	ticker := time.NewTicker(cleanupInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			limit := time.Now().Add(-retention)
+			s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool { return !one.EndsAt.After(limit) })
+			s.mu.Unlock()
+		}
+	}
+}
+
+// Set creates a silence, or changes the one that has the same identifier. If the change
+// would rewrite the past, the old silence ends and a new one replaces it. Set returns the
+// silence as it is stored.
+func (s *Store) Set(silence Silence) (*Silence, error) {
+	now := time.Now().Round(0).UTC()
+	if silence.StartsAt.IsZero() {
+		silence.StartsAt = now
+	}
+	if err := validate(&silence, now); err != nil {
+		return nil, err
+	}
+	silence.UpdatedAt = now
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if silence.ID != "" {
+		i := s.index(silence.ID)
+		if i < 0 {
+			return nil, ErrNotFound
+		}
+		if canChange(s.silences[i], &silence, now) {
+			s.silences[i] = &silence
+			return &silence, nil
+		}
+		s.expire(i, now)
+	}
+	id, err := uuid.NewRandom()
+	if err != nil {
+		return nil, err
+	}
+	silence.ID = id.String()
+	if silence.StartsAt.Before(now) {
+		silence.StartsAt = now
+	}
+	s.silences = append(s.silences, &silence)
+	return &silence, nil
+}
+
+func validate(s *Silence, now time.Time) error {
+	if !s.StartsAt.Before(s.EndsAt) {
+		return errors.New("the silence must start before its end")
+	}
+	if s.EndsAt.Before(now) {
+		return errors.New("the end of the silence is in the past")
+	}
+	useful := false
+	for _, m := range s.Matchers {
+		if !model.UTF8Validation.IsValidLabelName(m.Name) {
+			return fmt.Errorf("invalid label name %q", m.Name)
+		}
+		if !model.LabelValue(m.Value).IsValid() {
+			return fmt.Errorf("invalid value %q", m.Value)
+		}
+		// Like in Alertmanager, a negative matcher is enough.
+		useful = useful || m.Type == labels.MatchNotEqual || m.Type == labels.MatchNotRegexp || !m.Matches("")
+	}
+	if !useful {
+		return errors.New("at least one matcher must not match an empty value: the silence would mute too many alerts")
+	}
+	return nil
+}
+
+// canChange tells whether a silence can be replaced without changing what it did before.
+func canChange(old, changed *Silence, now time.Time) bool {
+	if !slices.EqualFunc(old.Matchers, changed.Matchers, same) {
+		return false
+	}
+	switch old.State(now) {
+	case Active:
+		// Clients may not keep the fractions of a second.
+		return old.StartsAt.Unix() == changed.StartsAt.Unix()
+	case Pending:
+		return !changed.StartsAt.Before(now)
+	}
+	return false
+}
+
+// Expire ends a silence. It does nothing if it is already over.
+func (s *Store) Expire(id string) (*Silence, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := s.index(id)
+	if i < 0 {
+		return nil, ErrNotFound
+	}
+	s.expire(i, time.Now().Round(0).UTC())
+	return s.silences[i], nil
+}
+
+func (s *Store) expire(i int, now time.Time) {
+	ended := *s.silences[i]
+	switch ended.State(now) {
+	case Expired:
+		return
+	case Pending:
+		ended.StartsAt = now
+	}
+	ended.EndsAt, ended.UpdatedAt = now, now
+	s.silences[i] = &ended
+}
+
+func (s *Store) index(id string) int {
+	return slices.IndexFunc(s.silences, func(one *Silence) bool { return one.ID == id })
+}
+
+// Get returns a silence.
+func (s *Store) Get(id string) (*Silence, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if i := s.index(id); i >= 0 {
+		return s.silences[i], nil
+	}
+	return nil, ErrNotFound
+}
+
+// List returns the silences that are defined with all the matchers: active ones first,
+// then pending and expired ones, the next to change or the last expired first.
+func (s *Store) List(now time.Time, matchers labels.Matchers) []*Silence {
+	s.mu.RLock()
+	list := slices.Clone(s.silences)
+	s.mu.RUnlock()
+	list = slices.DeleteFunc(list, func(one *Silence) bool {
+		return slices.ContainsFunc(matchers, func(m *labels.Matcher) bool { return !one.has(m) })
+	})
+	order := map[State]int{Active: 0, Pending: 1, Expired: 2}
+	slices.SortStableFunc(list, func(a, b *Silence) int {
+		state := a.State(now)
+		if other := b.State(now); state != other {
+			return order[state] - order[other]
+		}
+		switch state {
+		case Active:
+			return a.EndsAt.Compare(b.EndsAt)
+		case Pending:
+			return a.StartsAt.Compare(b.StartsAt)
+		}
+		return b.EndsAt.Compare(a.EndsAt)
+	})
+	return list
+}
+
+// MutedBy returns the identifiers of the active silences that match labels.
+func (s *Store) MutedBy(set model.LabelSet, now time.Time) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var ids []string
+	for _, one := range s.silences {
+		if one.State(now) == Active && one.Matchers.Matches(set) {
+			ids = append(ids, one.ID)
+		}
+	}
+	return ids
+}
+
+// Count returns the number of silences in each state.
+func (s *Store) Count(now time.Time) map[State]int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	count := map[State]int{Active: 0, Pending: 0, Expired: 0}
+	for _, one := range s.silences {
+		count[one.State(now)]++
+	}
+	return count
+}

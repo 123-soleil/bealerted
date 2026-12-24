@@ -12,6 +12,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
@@ -31,6 +32,8 @@ type grouping struct {
 	sent  []string
 	send  func(ctx context.Context, n dispatch.Notification) error
 	extra func(n dispatch.Notification) string
+	// muted has the names of the alerts to mute.
+	muted map[string]bool
 }
 
 func parseRouting(t *testing.T, text string) *alertmanager.Config {
@@ -45,7 +48,11 @@ func parseRouting(t *testing.T, text string) *alertmanager.Config {
 func newGrouping(t *testing.T, config string) *grouping {
 	t.Helper()
 	g := &grouping{t: t, start: time.Now(), logs: &safeBuffer{}}
-	g.dispatcher = dispatch.New(parseRouting(t, config), g.record, slog.New(slog.NewTextHandler(g.logs, nil)))
+	g.dispatcher = dispatch.New(parseRouting(t, config), g.record, func(a *alert.Alert) bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.muted[string(a.Labels["alertname"])]
+	}, slog.New(slog.NewTextHandler(g.logs, nil)))
 	g.store = alertstore.New(g.dispatcher.Add)
 	t.Cleanup(g.dispatcher.Close)
 	return g

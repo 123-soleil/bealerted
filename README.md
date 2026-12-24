@@ -31,7 +31,8 @@ additional features.
 | Receive alerts like Alertmanager, from Prometheus or vmalert | Available |
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
 | Notifications: Discord, email, Google Chat, Gotify, Microsoft Teams, ntfy, Rocket.Chat, Slack, Telegram and webhooks | Available |
-| Silences and inhibition | Planned |
+| Silences, with `amtool` or the API, and inhibition | Available |
+| Silences and alerts kept across restarts | Planned |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
@@ -97,9 +98,9 @@ If you use Alertmanager, check that bealerted supports its configuration file:
 ```
 
 With this file, bealerted receives the alerts of Prometheus and vmalert, groups them with
-your routes and notifies the receivers, like Alertmanager. **Silences do not exist yet, and
-inhibition rules are ignored with a warning**, so try it first next to your Alertmanager:
-`--log-notifications` logs the notifications instead of sending them.
+your routes, applies your inhibition rules and silences, and notifies the receivers, like
+Alertmanager. **A restart loses the silences for now**, so try it first next to your
+Alertmanager: `--log-notifications` logs the notifications instead of sending them.
 
 ```sh
 ./bin/bealerted run --alertmanager-config alertmanager.yml --log-notifications
@@ -126,8 +127,9 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   `group_interval` if it still fails.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
-- Received alerts, and what was notified about them, are kept in memory: a restart
-  loses them, so the alerts still firing are notified again.
+- Silences, received alerts and what was notified about them are kept in memory: a
+  restart loses them, so the alerts still firing are notified again, even if they were
+  silenced.
 - The API has no authentication, so it only listens on `localhost` by default.
 - Template files (`-rule.templates` in vmalert) are not supported yet.
 - A few files accepted by Prometheus or vmalert are
@@ -148,7 +150,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - [Command line](https://bealerted.github.io/docs/command-line.html): commands and
   exit codes
 - [Alertmanager configuration](https://bealerted.github.io/docs/alertmanager.html):
-  what is supported in an existing file, how to receive alerts and notify people
+  what is supported in an existing file, how to receive
+  alerts, silence them and notify people
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,
   health, reload and metrics
 

@@ -42,11 +42,10 @@ func (s *Service) alertmanagerAPI(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v2/alerts", s.receivedAlerts)
 	mux.HandleFunc("POST /api/v2/alerts", s.receiveAlerts)
 	mux.HandleFunc("GET /api/v2/alerts/groups", s.alertGroups)
-	for _, path := range []string{"/api/v2/silences", "/api/v2/silence/"} {
-		mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
-			write(w, http.StatusNotImplemented, "bealerted does not support this yet")
-		})
-	}
+	mux.HandleFunc("GET /api/v2/silences", s.listSilences)
+	mux.HandleFunc("POST /api/v2/silences", s.setSilence)
+	mux.HandleFunc("GET /api/v2/silence/{id}", s.getSilence)
+	mux.HandleFunc("DELETE /api/v2/silence/{id}", s.expireSilence)
 }
 
 // receiveRules stores the alerts of the rules.
@@ -82,6 +81,7 @@ type postedAlert struct {
 // postedTime accepts the formats of Alertmanager. An empty text is no time.
 type postedTime struct{ time.Time }
 
+// UnmarshalJSON implements json.Unmarshaler.
 func (t *postedTime) UnmarshalJSON(data []byte) error {
 	var text string
 	if err := json.Unmarshal(data, &text); err != nil || text == "" {
@@ -96,10 +96,10 @@ func (t *postedTime) UnmarshalJSON(data []byte) error {
 	return fmt.Errorf("invalid time %q", text)
 }
 
-// logText returns an error on a single line, without what exceeds a reasonable size: it
-// may have the content of a large request.
-func logText(err error) string {
-	text := strings.ReplaceAll(err.Error(), "\n", "; ")
+// logText returns the text of a client on a single line, without what exceeds a reasonable
+// size: the request may be large.
+func logText(text string) string {
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", ""), "\n", "; ")
 	if len(text) > maxLogText {
 		text = strings.ToValidUTF8(text[:maxLogText], "") + "..."
 	}
@@ -108,7 +108,7 @@ func logText(err error) string {
 
 func (s *Service) receiveAlerts(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err))
+		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err.Error()))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))
@@ -170,12 +170,25 @@ type alertStatus struct {
 	MutedBy     []string `json:"mutedBy"`
 }
 
-// newReceivedAlert describes an alert that is active, unless time intervals mute it.
-func newReceivedAlert(a *alert.Alert, receivers, mutedBy []string) receivedAlert {
+// mutedBy tells what mutes an alert, except time intervals, which depend on the route.
+func (s *Service) mutedBy(a *alert.Alert) alertStatus {
+	now := time.Now()
+	status := alertStatus{State: "active", SilencedBy: s.silences.MutedBy(a.Labels, now), InhibitedBy: s.inhibitor.MutedBy(a.Labels, now), MutedBy: []string{}}
+	if len(status.SilencedBy) > 0 || len(status.InhibitedBy) > 0 {
+		status.State = "suppressed"
+	}
+	// They are lists for the clients, even empty.
+	status.SilencedBy, status.InhibitedBy = append([]string{}, status.SilencedBy...), append([]string{}, status.InhibitedBy...)
+	return status
+}
+
+// newReceivedAlert describes an alert. The time intervals that mute it are added to its
+// status.
+func newReceivedAlert(a *alert.Alert, status alertStatus, receivers, mutedBy []string) receivedAlert {
 	r := receivedAlert{
 		Labels: a.Labels, Annotations: a.Annotations, StartsAt: a.StartsAt, EndsAt: a.EndsAt, UpdatedAt: a.UpdatedAt,
 		Fingerprint: a.Fingerprint().String(), GeneratorURL: a.GeneratorURL, Receivers: []name{},
-		Status: alertStatus{State: "active", SilencedBy: []string{}, InhibitedBy: []string{}, MutedBy: []string{}},
+		Status: status,
 	}
 	if r.Annotations == nil {
 		r.Annotations = model.LabelSet{}
@@ -191,20 +204,32 @@ func newReceivedAlert(a *alert.Alert, receivers, mutedBy []string) receivedAlert
 
 // alertQuery is the filter of a request.
 type alertQuery struct {
-	active, muted bool
-	filter        labels.Matchers
-	receiver      func(name string) bool
+	active, silenced, inhibited, muted bool
+	filter                             labels.Matchers
+	receiver                           func(name string) bool
 }
 
-// accept tells whether an alert is selected. All of them are active: there are no
-// silences nor inhibitions yet.
-func (q alertQuery) accept(a *alert.Alert) bool { return q.active && q.filter.Matches(a.Labels) }
+// selector returns a function that tells whether an alert is selected, and keeps its
+// status.
+func (s *Service) selector(q alertQuery, statuses map[model.Fingerprint]alertStatus) func(a *alert.Alert) bool {
+	return func(a *alert.Alert) bool {
+		if !q.filter.Matches(a.Labels) {
+			return false
+		}
+		status, known := statuses[a.Fingerprint()]
+		if !known {
+			status = s.mutedBy(a)
+			statuses[a.Fingerprint()] = status
+		}
+		return (q.active || status.State != "active") && (q.silenced || len(status.SilencedBy) == 0) && (q.inhibited || len(status.InhibitedBy) == 0)
+	}
+}
 
 func newAlertQuery(c *alertmanager.Config, values url.Values) (alertQuery, error) {
-	q := alertQuery{active: true, muted: true}
+	q := alertQuery{active: true, silenced: true, inhibited: true, muted: true}
 	var ignored bool
 	for param, value := range map[string]*bool{
-		"active": &q.active, "muted": &q.muted, "silenced": &ignored, "inhibited": &ignored, "unprocessed": &ignored,
+		"active": &q.active, "muted": &q.muted, "silenced": &q.silenced, "inhibited": &q.inhibited, "unprocessed": &ignored,
 	} {
 		text := values.Get(param)
 		if text == "" {
@@ -243,8 +268,10 @@ func (s *Service) receivedAlerts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	list := []receivedAlert{}
+	statuses := map[model.Fingerprint]alertStatus{}
+	accept := s.selector(query, statuses)
 	for _, a := range s.store.Active() {
-		if !query.accept(a) {
+		if !accept(a) {
 			continue
 		}
 		var receivers []string
@@ -252,7 +279,7 @@ func (s *Service) receivedAlerts(w http.ResponseWriter, r *http.Request) {
 			receivers = append(receivers, route.Receiver)
 		}
 		if slices.ContainsFunc(receivers, query.receiver) {
-			list = append(list, newReceivedAlert(a, receivers, nil))
+			list = append(list, newReceivedAlert(a, statuses[a.Fingerprint()], receivers, nil))
 		}
 	}
 	write(w, http.StatusOK, list)
@@ -270,7 +297,8 @@ func (s *Service) alertGroups(w http.ResponseWriter, r *http.Request) {
 		Receiver    name            `json:"receiver"`
 		RouteLabels model.LabelSet  `json:"routeLabels"`
 	}
-	groups := s.dispatcher.Groups(query.receiver, query.accept)
+	statuses := map[model.Fingerprint]alertStatus{}
+	groups := s.dispatcher.Groups(query.receiver, s.selector(query, statuses))
 	receivers := map[model.Fingerprint][]string{}
 	for _, g := range groups {
 		for _, a := range g.Alerts {
@@ -287,7 +315,7 @@ func (s *Service) alertGroups(w http.ResponseWriter, r *http.Request) {
 		}
 		one := item{Labels: g.Labels, Receiver: name{g.Receiver}, RouteLabels: g.RouteLabels}
 		for _, a := range g.Alerts {
-			one.Alerts = append(one.Alerts, newReceivedAlert(a, receivers[a.Fingerprint()], g.MutedBy))
+			one.Alerts = append(one.Alerts, newReceivedAlert(a, statuses[a.Fingerprint()], receivers[a.Fingerprint()], g.MutedBy))
 		}
 		list = append(list, one)
 	}

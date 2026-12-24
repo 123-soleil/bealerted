@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"runtime"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/collectors"
@@ -47,6 +48,8 @@ var (
 	receivedAlerts  = desc("received_alerts_total", "Alerts received by the API, invalid ones included.", "status")
 	receivedInvalid = desc("received_alerts_invalid_total", "Invalid alerts received by the API.")
 
+	silences = desc("silences", "Silences by state, those that expired in the last 5 days included.", "state")
+
 	receiverSent     = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
 	receiverFailed   = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
 	receiverFailures = desc("receiver_failed_requests_total", "Attempts to send a notification that failed.", "receiver", "channel")
@@ -75,7 +78,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		buildInfo, reloadSuccess, reloadTime,
 		groupInterval, groupEvaluations, groupMissed, groupDuration, groupLast,
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
-		activeAlerts, alertGroups, receivedAlerts, receivedInvalid,
+		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences,
 		receiverSent, receiverFailed, receiverFailures,
 	} {
 		ch <- d
@@ -144,6 +147,9 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 		send(receivedAlerts, counter, float64(received.firing.Load()), "firing")
 		send(receivedAlerts, counter, float64(received.resolved.Load()), "resolved")
 		send(receivedInvalid, counter, float64(received.invalid.Load()))
+		for state, count := range c.service.silences.Count(time.Now()) {
+			send(silences, gauge, float64(count), string(state))
+		}
 		for _, status := range set.Status() {
 			send(receiverSent, counter, float64(status.Sent), status.Receiver, status.Channel)
 			send(receiverFailed, counter, float64(status.Failed), status.Receiver, status.Channel)

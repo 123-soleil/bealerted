@@ -14,14 +14,18 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/alertmanager/alert"
+
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/alertstore"
 	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/dispatch"
 	"github.com/bealerted/bealerted/internal/evaluation"
+	"github.com/bealerted/bealerted/internal/inhibit"
 	"github.com/bealerted/bealerted/internal/notify"
 	"github.com/bealerted/bealerted/internal/rules"
+	"github.com/bealerted/bealerted/internal/silence"
 )
 
 // Options tells what the service does.
@@ -51,7 +55,10 @@ type Service struct {
 	store *alertstore.Store
 	// dispatcher groups the alerts. It is nil without an Alertmanager configuration.
 	dispatcher *dispatch.Dispatcher
-	received   struct{ firing, resolved, invalid atomic.Uint64 }
+	// silences and inhibitor mute alerts. They are nil without dispatcher, as the store.
+	silences  *silence.Store
+	inhibitor *inhibit.Inhibitor
+	received  struct{ firing, resolved, invalid atomic.Uint64 }
 
 	// reloading is held during a reload.
 	reloading sync.Mutex
@@ -79,8 +86,13 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 		if s.channels, err = s.newChannels(files); err != nil {
 			return nil, err
 		}
-		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), log)
-		s.store = alertstore.New(s.dispatcher.Add)
+		s.silences = &silence.Store{}
+		s.inhibitor = inhibit.New(files.routing.InhibitRules)
+		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), s.mutes, log)
+		s.store = alertstore.New(func(alerts []*alert.Alert) {
+			s.inhibitor.Add(alerts) // First, as these alerts may mute each other.
+			s.dispatcher.Add(alerts)
+		})
 	}
 	if files.config != nil {
 		var local []notify.Local
@@ -112,9 +124,6 @@ func (s *Service) newChannels(files loaded) (*channels.Set, error) {
 			return nil, err
 		}
 		external = parsed
-	}
-	if n := len(files.routing.InhibitRules); n > 0 {
-		s.log.Warn("inhibition rules are not applied yet: the alerts that they mute are notified", "rules", n)
 	}
 	s.mu.Lock()
 	previous := s.channels
@@ -175,6 +184,7 @@ func (s *Service) Reload(ctx context.Context) error {
 		err = s.engine.Update(ctx, files.config, files.rules)
 	}
 	if err == nil && s.dispatcher != nil {
+		s.inhibitor.Update(files.routing.InhibitRules)
 		s.dispatcher.Update(files.routing, s.sender(set))
 	}
 	s.mu.Lock()
@@ -187,6 +197,12 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.routing, s.channels, s.reloadedAt = files.routing, set, time.Now()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
+}
+
+// mutes tells whether a silence or another alert mutes an alert.
+func (s *Service) mutes(a *alert.Alert) bool {
+	now := time.Now()
+	return len(s.inhibitor.MutedBy(a.Labels, now)) > 0 || len(s.silences.MutedBy(a.Labels, now)) > 0
 }
 
 // logNotification logs a notification instead of sending it.
@@ -248,6 +264,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 			s.log.Warn("the notifications are only logged, not sent")
 		}
 		wg.Go(func() { s.store.Run(ctx) })
+		wg.Go(func() { s.silences.Run(ctx) })
 	}
 	s.log.Info("started", "groups", len(s.status().Groups))
 	if s.engine != nil {
