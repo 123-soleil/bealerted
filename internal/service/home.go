@@ -46,6 +46,19 @@ type uiActivity struct {
 	Oldest    time.Time `json:"oldest,omitzero"`
 }
 
+type uiNotifications struct {
+	Name string `json:"name"`
+	Sent int    `json:"sent"`
+	Lost int    `json:"lost"`
+}
+
+type uiNotifiers struct {
+	// Days may be less than what is asked.
+	Days int `json:"days"`
+	// Receivers has the notifications of all their channels, the most first.
+	Receivers []uiNotifications `json:"receivers"`
+}
+
 type uiHome struct {
 	Firing int `json:"firing"`
 	// Unsilenced is null if this bealerted has no silences.
@@ -56,6 +69,8 @@ type uiHome struct {
 	Rules *uiHomeRules `json:"rules"`
 	// Sources has the alerts that fire and the rules of each data source.
 	Sources []uiHomeSource `json:"sources"`
+	// Notifiers is null if the results of the notifications are not kept.
+	Notifiers *uiNotifiers `json:"notifiers"`
 	// Activity is null without history.
 	Activity *uiActivity `json:"activity"`
 }
@@ -106,6 +121,7 @@ func (s *Service) uiHome(w http.ResponseWriter, r *http.Request) {
 			answer.Levels = append(answer.Levels, uiCount{level, counts[level]})
 		}
 	}
+	answer.Notifiers = s.homeNotifiers(days, zone)
 	if s.history != nil {
 		if answer.Activity, err = s.homeActivity(r, days, zone); err != nil {
 			if r.Context().Err() == nil {
@@ -157,6 +173,40 @@ func (s *Service) homeRules(answer *uiHome, status evaluation.Status, addLevel f
 			}
 		}
 	}
+}
+
+// homeNotifiers counts the notifications of the last days, today included.
+func (s *Service) homeNotifiers(days int, zone *time.Location) *uiNotifiers {
+	if s.dispatcher == nil || s.options.LogNotifications || s.options.NotifierRetention == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	routing, set := s.routing, s.channels
+	s.mu.Unlock()
+	const day = 24 * time.Hour
+	answer := &uiNotifiers{Days: min(days, int((s.options.NotifierRetention+day-1)/day)), Receivers: []uiNotifications{}}
+	today := time.Now().In(zone)
+	first := time.Date(today.Year(), today.Month(), today.Day()-answer.Days+1, 0, 0, 0, 0, zone)
+	byName := map[string]*uiNotifications{}
+	for _, status := range set.Status() {
+		one := byName[status.Receiver]
+		if one == nil {
+			one = &uiNotifications{Name: status.Receiver}
+			byName[status.Receiver] = one
+		}
+		sent, lost := status.Recent(first)
+		one.Sent += sent
+		one.Lost += lost
+	}
+	for _, receiver := range routing.Receivers {
+		if one := byName[receiver.Name]; one != nil { // Those without channel send nothing.
+			answer.Receivers = append(answer.Receivers, *one)
+		}
+	}
+	slices.SortStableFunc(answer.Receivers, func(a, b uiNotifications) int {
+		return cmp.Or(cmp.Compare(b.Sent, a.Sent), cmp.Compare(b.Lost, a.Lost), cmp.Compare(a.Name, b.Name))
+	})
+	return answer
 }
 
 // homeActivity counts the alerts of the last days, today included, in a time zone.

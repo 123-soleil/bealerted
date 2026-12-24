@@ -226,6 +226,14 @@ td.number, th.number { text-align: right; font-variant-numeric: tabular-nums; }
 .track b { margin-right: -3.5rem; font-weight: 600; }
 .track b:first-child { margin-left: 0.5rem; }
 .bar { flex: none; min-width: 2px; height: 1rem; border-radius: 0 4px 4px 0; background: var(--brand); }
+.notifications .track { gap: 2px; padding-right: 8rem; }
+.notifications .track b { margin: 0 -8rem 0 0.4rem; }
+.notifications small { color: var(--text-2); font-size: inherit; font-weight: 400; }
+.notifications .bar:not(:nth-last-child(2)) { border-radius: 0; }
+.bar.sent { background: var(--series-1); }
+.bar.lost { background: var(--critical); }
+rect.sent { fill: var(--series-1); }
+rect.lost { fill: var(--critical); }
 .pie-content { display: flex; flex-wrap: wrap; align-items: center; gap: 1rem 2rem; }
 .pie-values { flex: 1 1 14rem; min-width: 0; }
 .pie-values td { padding: 0.3rem 0.5rem; overflow-wrap: anywhere; }

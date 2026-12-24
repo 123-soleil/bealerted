@@ -330,7 +330,7 @@ try {
       const day = 86400000, now = Date.now()
       const home = await start('--history-retention', '400d', '--storage-path', 'home', '--alertmanager-config', file('home-routing.yml', `route:
   {receiver: team-web, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: team-db}, {matchers: [team="none"], receiver: nobody}]}
-receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${source}/2"}]}, {name: team-db, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${source}/2"}]}, {name: team-db, webhook_configs: [{url: "${source}"}, {url: "http://a/{{ index .Alerts 9 }}"}]}, {name: nobody}]
 `), '--config', file('home.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}, {name: spare, type: prometheus, url: "${source}"}, {name: unused, type: prometheus, url: "${source}"}]\nremote_write: [{name: metrics, url: "${source}/write"}]\nrestore_from: metrics\nevaluation_interval: 1s\n`),
       file('home-rules.yml', `groups:
   - {name: a, datasource: metrics, rules: [{alert: Latency, expr: latency > 0, labels: {level: high}}, {alert: Quiet, expr: nothing}, {alert: Quiet2, expr: nothing}]}
@@ -351,8 +351,11 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       assert.equal(await page.js('document.title'), 'Home - ba-ui')
       assert.deepEqual(await figures(), ['6 / 7', '2 / 4', '1', '3', '0', '0'])
       assert.deepEqual(await names('.level'), ['Critical', 'High', 'Medium', 'Low'])
-      assert.deepEqual(await page.js(`[...document.querySelectorAll('.bars li')].map(e => e.innerText.split(/\\s+/).join(' '))`), ['team-web 4', 'team-db 2', 'nobody 0'])
-      assert.deepEqual(await names('.card h2'), ['Alerts by day', 'Alerts sent by receiver', 'Firing alerts by data source', 'Rules by data source'])
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.bars:not(.notifications) li')].map(e => e.innerText.split(/\\s+/).join(' '))`), ['team-web 4', 'team-db 2', 'nobody 0'])
+      assert.deepEqual(await names('.notifications li'), ['team-web', 'team-db'])
+      assert.match(await page.js(`document.querySelectorAll('.notifications li')[1].innerText`), /\d+ \+ \d+ lost/)
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [...e.querySelectorAll('.bar')].map(b => b.className))`), [['bar sent'], ['bar sent', 'bar lost']])
+      assert.deepEqual(await names('.card h2'), ['Alerts by day', 'Alerts sent by receiver', 'Notifications by receiver', 'Firing alerts by data source', 'Rules by data source'])
       const rows = () => page.js(`[...document.querySelectorAll('.pie')].map(p => [...p.querySelectorAll('tr')].map(e => e.innerText.trim().split(/\\s+/).join(' ')))`)
       assert.deepEqual(await rows(), [['metrics 3 75%', 'spare 1 25%', 'unused 0 0%'], ['metrics 3 75%', 'spare 1 25%', 'unused 0 0%']])
       assert.deepEqual(await page.js(`[...document.querySelectorAll('.pie')].map(p => p.querySelectorAll('.slice').length)`), [2, 2])
@@ -419,7 +422,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await has('The configuration disables the checks')
       await hasNot('unknown')
       await visit(less, 'notifiers')
-      await has('Counted since')
+      await has('are counted since')
       await click('team', 'main')
       await has('webhook[0]')
       await hasNot('Send a test')
@@ -455,7 +458,7 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       await has('Last error')
       await has('Recent failures')
       await has('sent later')
-      await has('Kept for 1d.')
+      await has('Kept for 30d.')
       assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
       await shot('notifiers-error')
       for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {
@@ -464,6 +467,12 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       }
       await has('No receiver matches the filters.')
       await fill('Search', '')
+      await visit(notifiers, 'home')
+      await has('Notifications by receiver')
+      await shot('home-notifications')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [e.querySelectorAll('.bar').length, e.querySelector('.bar-name').innerText])`), [[1, 'ops'], [1, 'db'], [0, 'later']])
+      await page.js(`document.querySelector('.notifications li a').click()`)
+      await has('Receivers: 1 / 4')
     },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')

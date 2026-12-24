@@ -108,8 +108,8 @@ func TestFeaturesHTTP(t *testing.T) {
 	if status, body := r.request("POST", "/-/reload"); status != 500 || !strings.Contains(body, "a restart is needed to enable or disable the feature history") {
 		t.Errorf("reload: status %d: %s", status, body)
 	}
-	r.write("features.yml", "features: {notifier_failures: false}\n")
-	if status, body := r.request("POST", "/-/reload"); status != 500 || !strings.Contains(body, "a restart is needed to enable or disable the feature notifier_failures") {
+	r.write("features.yml", "features: {notifier_history: false}\n")
+	if status, body := r.request("POST", "/-/reload"); status != 500 || !strings.Contains(body, "a restart is needed to enable or disable the feature notifier_history") {
 		t.Errorf("reload: status %d: %s", status, body)
 	}
 	r.write("features.yml", "features: {history: false, metrics: false}\n")
@@ -121,7 +121,7 @@ func TestFeaturesHTTP(t *testing.T) {
 	if status, _ := r.request("GET", "/api/ui/v1/history"); status != 404 {
 		t.Errorf("history: status %d", status)
 	}
-	if _, body := r.uiStatus(); !strings.Contains(body, `"history":null,"failures":null,"disabled":["history","metrics"]`) || strings.Contains(body, `"name":"history"`) {
+	if _, body := r.uiStatus(); !strings.Contains(body, `"history":null,"notifierHistory":null,"disabled":["history","metrics"]`) || strings.Contains(body, `"name":"history"`) {
 		t.Errorf("status = %s", body)
 	}
 	if status, body := r.request("POST", "/-/reload"); status != 200 {

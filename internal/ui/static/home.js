@@ -28,6 +28,7 @@ export default {
   draw: (page, s) => [
     figures(s),
     s.activity && h('div', { class: 'charts' }, activity(page, s.activity), s.activity.receivers.length > 0 && receivers(page, s.activity)),
+    s.notifiers?.receivers.length > 0 && notifications(page, s.notifiers),
     s.sources.length > 1 && h('div', { class: 'charts' },
       pie(s.sources, 'alerts', 'Firing alerts by data source', 'No alert of a rule fires.', name => '#/rules' + query({ datasource: name, state: 'firing' })),
       pie(s.sources, 'rules', 'Rules by data source', 'No rule.', name => '#/rules' + query({ datasource: name }))),
@@ -122,6 +123,26 @@ function receivers(page, { receivers: list, days }) {
         alertsText(alerts), name)
     })),
     !all && list.length > bars && button(`Show all (${list.length})`, () => { page.shown.set('receivers', 1); page.draw() }, 'plain'))
+}
+
+// notifications compares what the channels sent and lost.
+function notifications(page, { receivers: list, days }) {
+  const most = Math.max(1, ...list.map(r => r.sent + r.lost)), all = page.shown.has('notifications')
+  const bar = (n, className) => {
+    if (!n) return null
+    const part = h('i', { class: 'bar ' + className })
+    part.style.width = 100 * n / most + '%'
+    return part
+  }
+  const key = className => svg('svg', { width: 12, height: 12, 'aria-hidden': 'true' }, svg('rect', { width: 12, height: 12, rx: 3, class: className }))
+  return card('Notifications by receiver', 'bars notifications',
+    h('p', { class: 'note' }, `Notifications of the last ${days} days, for all the channels of each receiver`),
+    h('ul', {}, (all ? list : list.slice(0, bars)).map(({ name, sent, lost }) => tip(h('li', { tabindex: 0, 'data-key': 'notifications ' + name },
+      h('a', { class: 'bar-name', href: '#/notifiers' + query({ search: name }) }, name),
+      h('span', { class: 'track' }, bar(sent, 'sent'), bar(lost, 'lost'), h('b', {}, number(sent), lost > 0 && h('small', {}, ` + ${number(lost)} lost`)))),
+    `${number(sent)} sent, ${number(lost)} lost`, name))),
+    !all && list.length > bars && button(`Show all (${list.length})`, () => { page.shown.set('notifications', 1); page.draw() }, 'plain'),
+    h('p', { class: 'legend' }, h('span', {}, key('sent'), 'Sent'), h('span', {}, key('lost'), 'Lost, after all the attempts')))
 }
 
 function pie(sources, what, title, empty, href) {

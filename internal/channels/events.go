@@ -27,28 +27,57 @@ type Failure struct {
 	Alerts int            `json:"alerts"`
 }
 
-// failures has the last ones of a channel, the oldest first.
-type failures struct {
-	mu   sync.Mutex
-	list []Failure
+// Hour has the results of the notifications of an hour. A busy channel sends thousands of them:
+// only their numbers are kept.
+type Hour struct {
+	// At is the start of the hour in UTC.
+	At time.Time `json:"at"`
+	// Sent includes those that needed several attempts. Lost counts the others.
+	Sent int `json:"sent"`
+	Lost int `json:"lost"`
 }
 
-func (f *failures) add(one Failure, retention time.Duration) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.list = append(recent(f.list, retention), one)
-	f.list = f.list[max(0, len(f.list)-maxFailures):]
+// events has what a channel did recently, the oldest first.
+type events struct {
+	mu       sync.Mutex
+	failures []Failure
+	hours    []Hour
 }
 
-func (f *failures) recent(retention time.Duration) []Failure {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return recent(f.list, retention)
+// add counts a notification. The failure is nil if it was sent at once.
+func (e *events) add(sent bool, failure *Failure, retention time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now().UTC().Truncate(time.Hour)
+	if len(e.hours) == 0 || e.hours[len(e.hours)-1].At.Before(now) {
+		e.hours = append(recentHours(e.hours, retention), Hour{At: now})
+	}
+	last := &e.hours[len(e.hours)-1]
+	if sent {
+		last.Sent++
+	} else {
+		last.Lost++
+	}
+	if failure != nil {
+		e.failures = append(recentFailures(e.failures, retention), *failure)
+		e.failures = e.failures[max(0, len(e.failures)-maxFailures):]
+	}
 }
 
-func recent(list []Failure, retention time.Duration) []Failure {
+func (e *events) recent(retention time.Duration) ([]Failure, []Hour) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return recentFailures(e.failures, retention), recentHours(e.hours, retention)
+}
+
+func recentFailures(list []Failure, retention time.Duration) []Failure {
 	oldest := time.Now().Add(-retention)
 	return slices.DeleteFunc(slices.Clone(list), func(f Failure) bool { return f.At.Before(oldest) })
+}
+
+func recentHours(list []Hour, retention time.Duration) []Hour {
+	oldest := time.Now().Add(-retention)
+	return slices.DeleteFunc(slices.Clone(list), func(h Hour) bool { return !h.At.Add(time.Hour).After(oldest) })
 }
 
 // last has the last results of a channel.
@@ -86,23 +115,27 @@ type Saved struct {
 	LastError   string    `json:"lastError,omitempty"`
 	LastErrorAt time.Time `json:"lastErrorAt,omitzero"`
 	Failures    []Failure `json:"failures,omitempty"`
+	Hours       []Hour    `json:"hours,omitempty"`
 }
 
 // Changes returns a number that increases with each failure, and when a channel works again.
 func (s *Set) Changes() uint64 { return s.changes.Load() }
 
-// Save returns the recent failures of the channels that have some.
+// Notifications returns a number that increases with each notification.
+func (s *Set) Notifications() uint64 { return s.notifications.Load() }
+
+// Save returns the recent results of the channels that have some.
 func (s *Set) Save() []Saved {
 	list := []Saved{}
 	for _, c := range s.Status() {
-		if c.LastError != "" || len(c.Failures) > 0 {
-			list = append(list, Saved{c.Receiver, c.Channel, c.LastSent, c.LastError, c.LastErrorAt, c.Failures})
+		if c.LastError != "" || len(c.Failures)+len(c.Hours) > 0 {
+			list = append(list, Saved{c.Receiver, c.Channel, c.LastSent, c.LastError, c.LastErrorAt, c.Failures, c.Hours})
 		}
 	}
 	return list
 }
 
-// Restore remembers the failures of a previous run that are still recent. It must be called
+// Restore remembers the results of a previous run that are still recent. It must be called
 // before Send.
 func (s *Set) Restore(list []Saved) {
 	for _, one := range list {
@@ -110,7 +143,7 @@ func (s *Set) Restore(list []Saved) {
 		if channel == nil {
 			continue // It is no longer in the configuration.
 		}
-		channel.failures.list = recent(one.Failures, s.retention)
+		channel.events.failures, channel.events.hours = recentFailures(one.Failures, s.retention), recentHours(one.Hours, s.retention)
 		if time.Since(one.LastErrorAt) < s.retention {
 			channel.last.err, channel.last.failedAt = one.LastError, one.LastErrorAt
 		}

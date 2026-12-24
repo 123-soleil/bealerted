@@ -9,6 +9,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/evaluation"
@@ -68,6 +69,10 @@ var (
 
 	receiverSent     = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
 	receiverFailed   = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
+	receiverError    = desc("receiver_in_error", "Whether the last attempt to send a notification failed.", "receiver", "channel")
+	receiverRecent   = desc("receiver_recent_notifications", "Notifications of the time of --notifier-retention, even before a restart. The result is sent or failed.", "receiver", "channel", "result")
+	receiverSuccess  = desc("receiver_last_success_timestamp_seconds", "When the last notification was sent.", "receiver", "channel")
+	receiverFailure  = desc("receiver_last_failure_timestamp_seconds", "When the last failure of a notification happened, as far as it is kept.", "receiver", "channel")
 	receiverFailures = desc("receiver_failed_requests_total", "Attempts to send a notification that failed.", "receiver", "channel")
 
 	alertDelivery  = newDeliveryDescs("notifications", "alerts", "alertmanager")
@@ -96,7 +101,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
 		sourceUp, sourceDuration, sourceQueries, sourceFailures, sourcePartial, discoveryServers, discoveryFailures,
 		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime, clusterPeer, clusterPosition,
-		receiverSent, receiverFailed, receiverFailures,
+		receiverSent, receiverFailed, receiverFailures, receiverError, receiverRecent, receiverSuccess, receiverFailure,
 	} {
 		ch <- d
 	}
@@ -217,10 +222,36 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			send(receiverSent, counter, float64(status.Sent), status.Receiver, status.Channel)
 			send(receiverFailed, counter, float64(status.Failed), status.Receiver, status.Channel)
 			send(receiverFailures, counter, float64(status.FailedRequests), status.Receiver, status.Channel)
+			c.sendResults(send, status)
 		}
 	}
 	deliveries(alertDelivery, status.Alertmanagers)
 	deliveries(sampleDelivery, status.RemoteWrite)
+}
+
+// sendResults gives the state of a channel, which is known after a restart.
+func (c collector) sendResults(send func(d *prometheus.Desc, kind prometheus.ValueType, value float64, labels ...string), status channels.Status) {
+	id := []string{status.Receiver, status.Channel}
+	failed := 0.0
+	if status.LastError != "" {
+		failed = 1
+	}
+	send(receiverError, prometheus.GaugeValue, failed, id...)
+	if !status.LastSent.IsZero() {
+		send(receiverSuccess, prometheus.GaugeValue, float64(status.LastSent.UnixMilli())/1000, id...)
+	}
+	last := status.LastErrorAt
+	if n := len(status.Failures); n > 0 && status.Failures[n-1].At.After(last) {
+		last = status.Failures[n-1].At
+	}
+	if !last.IsZero() {
+		send(receiverFailure, prometheus.GaugeValue, float64(last.UnixMilli())/1000, id...)
+	}
+	if c.service.options.NotifierRetention > 0 {
+		sent, lost := status.Recent(time.Time{})
+		send(receiverRecent, prometheus.GaugeValue, float64(sent), status.Receiver, status.Channel, "sent")
+		send(receiverRecent, prometheus.GaugeValue, float64(lost), status.Receiver, status.Channel, "failed")
+	}
 }
 
 type ruleTotal struct {

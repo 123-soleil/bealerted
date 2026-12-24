@@ -36,7 +36,7 @@ export default {
       status.discoveries.length > 0 && h('section', { class: 'block card' }, h('h2', {}, 'Discovery of the Alertmanagers'), h('div', { class: 'details' }, facts(status.discoveries.map(d =>
         [d.name, count(d.servers, 'Alertmanager'), d.error && h('div', { class: 'failure' }, d.error)])))),
       status.receivers.length + status.alertmanagers.length + status.discoveries.length === 0 && h('p', { class: 'block empty' }, 'This bealerted notifies nobody: its alerts are only logged.'),
-      h('p', { class: 'totals' }, 'Counted since bealerted started.'),
+      h('p', { class: 'totals' }, 'The other numbers are counted since bealerted started.'),
     ]
   },
 }
@@ -64,16 +64,17 @@ function channelItem(page, status, r, c) {
     content: () => h('div', { class: 'details' }, facts([
       ['Last notification sent', c.lastSent ? `${time(c.lastSent)}, ${since(c.lastSent)} ago` : 'none yet'],
       c.lastError && ['Last error', `${time(c.lastErrorAt)}, ${since(c.lastErrorAt)} ago`, h('div', { class: 'failure' }, c.lastError)],
-      ['Notifications sent', c.sent.toLocaleString('en')],
-      ['Notifications lost', c.failed.toLocaleString('en')],
-      ['Failed attempts', c.failedRequests.toLocaleString('en')],
+      status.notifierHistory && [`Last ${duration(status.notifierHistory.retention)}`, `${c.recentlySent.toLocaleString('en')} sent, ${c.recentlyLost.toLocaleString('en')} lost`],
+      ['Sent since the start', c.sent.toLocaleString('en')],
+      ['Lost since the start', c.failed.toLocaleString('en')],
+      ['Failed attempts since the start', c.failedRequests.toLocaleString('en')],
       ['Notifies resolved alerts', c.sendResolved ? 'yes' : 'no'],
-    ]), status.failures && c.failures.length > 0 && [
+    ]), status.notifierHistory && c.failures.length > 0 && [
       h('h3', {}, 'Recent failures'),
       page.limit(c.failures.toReversed(), f => h('div', { class: 'failed-notification' },
         h('div', {}, time(f.at), badge(f.lost ? 'lost' : 'sent later', f.lost ? 'firing' : 'pending'), count(f.alerts, 'alert') + (f.attempts > 1 ? `, ${f.attempts} attempts` : '')),
         h('div', { class: 'failure' }, f.error), labelChips(f.labels)), `failures ${r.name} ${c.name}`),
-      h('p', { class: 'note' }, `Kept for ${duration(status.failures.retention)}${status.failures.stored ? '' : ', a restart clears them'}. At most the last 100.`),
+      h('p', { class: 'note' }, `Kept for ${duration(status.notifierHistory.retention)}${status.notifierHistory.stored ? '' : ', a restart clears them'}. At most the last 100.`),
     ]),
   })
 }

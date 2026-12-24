@@ -935,7 +935,7 @@ func TestNotificationsCLI(t *testing.T) {
 		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
 		{"run --config " + conf + " --history-retention=1x " + rule, "history-retention"},
-		{"run --config " + conf + " --failure-retention=1x " + rule, "failure-retention"},
+		{"run --config " + conf + " --notifier-retention=1x " + rule, "notifier-retention"},
 		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},
 		{"check --alertmanager-config " + am + " --log-notifications", "Usage"},
 	} {

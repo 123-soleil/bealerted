@@ -56,9 +56,9 @@ type Options struct {
 	// HistoryRetention is how long the alerts are kept after their end. Zero means that there
 	// is no history.
 	HistoryRetention time.Duration
-	// FailureRetention is how long the failures of the notifications are kept. Zero means
+	// NotifierRetention is how long the results of the notifications are kept. Zero means
 	// that they are not.
-	FailureRetention time.Duration
+	NotifierRetention time.Duration
 	// Peers are the other instances of the cluster. There is no cluster without them.
 	Peers []*url.URL
 	// PeerToken protects what the instances share, if it is not empty. PeerTimeout is
@@ -119,8 +119,8 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 	if !files.config.Enabled(config.History) {
 		options.HistoryRetention = 0
 	}
-	if !files.config.Enabled(config.NotifierFailures) {
-		options.FailureRetention = 0
+	if !files.config.Enabled(config.NotifierHistory) {
+		options.NotifierRetention = 0
 	}
 	now := time.Now()
 	s := &Service{options: options, log: log, startedAt: now, reloadedAt: now, routing: files.routing, config: files.config}
@@ -191,7 +191,7 @@ func (s *Service) newChannels(files loaded) (*channels.Set, error) {
 	s.mu.Lock()
 	previous := s.channels
 	s.mu.Unlock()
-	return channels.New(files.routing, channels.Options{ExternalURL: external, Version: s.options.Version, Log: s.log, FailureRetention: s.options.FailureRetention}, previous)
+	return channels.New(files.routing, channels.Options{ExternalURL: external, Version: s.options.Version, Log: s.log, Retention: s.options.NotifierRetention}, previous)
 }
 
 func (s *Service) sender(set *channels.Set) dispatch.Sender {
@@ -277,7 +277,7 @@ func (s *Service) Reload(ctx context.Context) error {
 	s.reloading.Lock()
 	defer s.reloading.Unlock()
 	files, err := load(s.options)
-	for _, f := range []config.Feature{config.History, config.NotifierFailures} {
+	for _, f := range []config.Feature{config.History, config.NotifierHistory} {
 		if err == nil && files.config.Enabled(f) != s.enabled(f) {
 			err = fmt.Errorf("%s: a restart is needed to enable or disable the feature %s", s.options.Config, f)
 		}

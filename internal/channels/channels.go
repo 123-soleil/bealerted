@@ -32,8 +32,9 @@ type Options struct {
 	ExternalURL *url.URL
 	Version     string
 	Log         *slog.Logger
-	// FailureRetention is how long the failures are listed. Zero means that they are not.
-	FailureRetention time.Duration
+	// Retention is how long the results of the notifications are kept. Zero means that they are
+	// not.
+	Retention time.Duration
 }
 
 // Set has the channels of all the receivers of a configuration.
@@ -42,9 +43,10 @@ type Set struct {
 	log      *slog.Logger
 	order    []id
 	channels map[id]*entry
-	// changes counts those of the failures, even across the sets.
-	changes   *atomic.Uint64
-	retention time.Duration
+	// changes counts those of the failures, and notifications all of them, even across the
+	// sets.
+	changes, notifications *atomic.Uint64
+	retention              time.Duration
 }
 
 type id struct{ receiver, channel string }
@@ -54,7 +56,7 @@ type entry struct {
 	settings any
 	counters *counters
 	last     *last
-	failures *failures
+	events   *events
 }
 
 type counters struct{ sent, failed, failedRequests atomic.Uint64 }
@@ -72,9 +74,9 @@ type sender interface {
 func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 	template := *c.Template
 	template.ExternalURL = options.ExternalURL
-	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}, changes: &atomic.Uint64{}, retention: options.FailureRetention}
+	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}, changes: &atomic.Uint64{}, notifications: &atomic.Uint64{}, retention: options.Retention}
 	if previous != nil {
-		s.changes = previous.changes
+		s.changes, s.notifications = previous.changes, previous.notifications
 	}
 	var errs []error
 	for _, receiver := range c.Receivers {
@@ -85,10 +87,10 @@ func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 				errs = append(errs, fmt.Errorf("receiver %q: %s: %w", key.receiver, key.channel, err))
 				continue
 			}
-			e := &entry{sender, channel.Config, &counters{}, &last{changes: s.changes}, &failures{}}
+			e := &entry{sender, channel.Config, &counters{}, &last{changes: s.changes}, &events{}}
 			if previous != nil && previous.channels[key] != nil {
 				old := previous.channels[key]
-				e.counters, e.failures = old.counters, old.failures
+				e.counters, e.events = old.counters, old.events
 				if reflect.DeepEqual(e.settings, old.settings) { // Otherwise an error may be solved.
 					e.last = old.last
 				}
@@ -189,13 +191,18 @@ func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
 		channel.last.failure(err)
 		problem = err
 	default:
-		problem = nil
+		return err
 	}
-	if problem != nil && s.retention > 0 {
-		channel.failures.add(Failure{
-			At: time.Now().Round(0), Error: problem.Error(), Lost: err != nil, Attempts: attempts, Labels: n.GroupLabels, Alerts: len(n.Alerts),
-		}, s.retention)
-		s.changes.Add(1)
+	if s.retention > 0 {
+		var one *Failure
+		if problem != nil {
+			one = &Failure{At: time.Now().Round(0), Error: problem.Error(), Lost: err != nil, Attempts: attempts, Labels: n.GroupLabels, Alerts: len(n.Alerts)}
+		}
+		channel.events.add(err == nil, one, s.retention)
+		s.notifications.Add(1)
+		if one != nil {
+			s.changes.Add(1)
+		}
 	}
 	return err
 }
@@ -278,6 +285,19 @@ type Status struct {
 	LastErrorAt time.Time
 	// Failures are the recent ones, the oldest first.
 	Failures []Failure
+	// Hours has the recent numbers of notifications, the oldest first.
+	Hours []Hour
+}
+
+// Recent adds up the notifications since a time.
+func (s Status) Recent(since time.Time) (sent, lost int) {
+	for _, h := range s.Hours {
+		if h.At.Add(time.Hour).After(since) {
+			sent += h.Sent
+			lost += h.Lost
+		}
+	}
+	return sent, lost
 }
 
 // Status returns the state of the channels.
@@ -286,10 +306,10 @@ func (s *Set) Status() []Status {
 	for i, key := range s.order {
 		c, l := s.channels[key].counters, s.channels[key].last
 		l.mu.Lock()
-		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load(), l.sentAt, l.err, l.failedAt, nil}
+		list[i] = Status{key.receiver, key.channel, c.sent.Load(), c.failed.Load(), c.failedRequests.Load(), l.sentAt, l.err, l.failedAt, nil, nil}
 		l.mu.Unlock()
 		if s.retention > 0 {
-			list[i].Failures = s.channels[key].failures.recent(s.retention)
+			list[i].Failures, list[i].Hours = s.channels[key].events.recent(s.retention)
 		}
 	}
 	return list
