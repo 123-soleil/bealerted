@@ -3,13 +3,26 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.3.0 - 2026-12-24
+
+Passwords and HTTPS, and the features of vmalert that were missing to replace it.
+
+Security:
 
 - Passwords, HTTPS and client certificates for the API and ba-ui: `--web-config-file` takes
   the same file as the `--web.config.file` of Prometheus and Alertmanager. Changes of the
   passwords and certificates apply without a restart, and an invalid file changes nothing.
 - The instances of a cluster can use HTTPS with a private authority, and show a certificate:
   `--cluster-ca-file`, `--cluster-cert-file` and `--cluster-key-file`.
+- bealerted warns when it starts if anyone on the network can use its API.
+
+Rules and alerts:
+
+- Service discovery of the data sources and of the Alertmanagers, with the settings of
+  Prometheus: `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs`,
+  `static_configs` and `relabel_configs`. An Alertmanager that appears receives the current
+  alerts at once. If a data source has several servers, another one is used when the first
+  one is down.
 - Relabeling of the alerts before they are sent: `alert_relabel_configs`, for all of them or
   for an Alertmanager. It accepts the rules of Prometheus and those of vmalert (`if`,
   `replace_all`, `drop_if_equal`...). If relabeling makes several alerts identical, their end
@@ -19,14 +32,15 @@ change the configuration or the behavior: read its notes before an upgrade.
 - `bealerted replay` evaluates rules in the past, like `-replay.timeFrom` in vmalert: it
   writes the series of the recording rules and the states of the alerts that `run` would
   have written.
-- Service discovery of the data sources and of the Alertmanagers, with the settings of
-  Prometheus: `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs`,
-  `static_configs` and `relabel_configs`. An Alertmanager that appears receives the current
-  alerts at once. If a data source has several servers, another one is used when the first
-  one is down.
 - The patterns of files accept `**` for any number of directories, and `{a,b}`, as in vmalert.
-  `rules/**/*.yml` only matched one level of directories until now.
-- bealerted warns when it starts if anyone on the network can use its API.
+
+To upgrade from 0.2.0, there is nothing to change in the configuration, and the state is
+kept. The instances of a cluster can be upgraded one after the other. Only check your
+patterns with `**`: `rules/**/*.yml` matched exactly one level of directories, and now also
+matches the files of `rules` and of deeper directories.
+
+The [documentation](https://bealerted.github.io/docs/) describes these features, and
+[Migration](https://bealerted.github.io/docs/migration.html) how to replace vmalert.
 
 ## 0.2.0 - 2026-12-24
 
