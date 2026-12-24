@@ -71,7 +71,7 @@ func (s *Set) read(path string) error {
 }
 
 func newTemplate() *texttemplate.Template {
-	return texttemplate.New(textName).Option("missingkey=zero").Funcs(functions(context.Background(), Env{}))
+	return texttemplate.New(textName).Funcs(functions(context.Background(), Env{}))
 }
 
 // parse returns the template of a text with those that it calls, and only them: they are

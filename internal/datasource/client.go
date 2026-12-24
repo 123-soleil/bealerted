@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -52,6 +53,15 @@ func (c *Client) query(ctx context.Context, q Query) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	answer, err := c.post(ctx, path, form, q)
+	if err != nil {
+		return Result{}, err
+	}
+	return c.parse(answer)
+}
+
+// post sends a query and returns the body of the answer.
+func (c *Client) post(ctx context.Context, path string, form url.Values, q Query) ([]byte, error) {
 	answer, err := c.http.Post(ctx, httpclient.Request{
 		Path:        path,
 		ContentType: "application/x-www-form-urlencoded",
@@ -60,16 +70,16 @@ func (c *Client) query(ctx context.Context, q Query) (Result, error) {
 		MaxResponse: maxResponse,
 	})
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if answer.StatusCode != http.StatusOK {
 		var parsed response
 		if json.Unmarshal(answer.Body, &parsed) == nil && parsed.Error != "" {
-			return Result{}, fmt.Errorf("HTTP status %s: %s", answer.Status, parsed.Error)
+			return nil, fmt.Errorf("HTTP status %s: %s", answer.Status, parsed.Error)
 		}
-		return Result{}, answer.Error()
+		return nil, answer.Error()
 	}
-	return c.parse(answer.Body)
+	return answer.Body, nil
 }
 
 // form returns the path and the parameters of a query.
@@ -115,13 +125,21 @@ type response struct {
 	} `json:"data"`
 }
 
-func (c *Client) parse(body []byte) (Result, error) {
+func decode(body []byte) (response, error) {
 	var parsed response
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return Result{}, fmt.Errorf("invalid response: %w", err)
+		return parsed, fmt.Errorf("invalid response: %w", err)
 	}
 	if parsed.Status != "success" {
-		return Result{}, fmt.Errorf("the query failed: status %q: %s", parsed.Status, parsed.Error)
+		return parsed, fmt.Errorf("the query failed: status %q: %s", parsed.Status, parsed.Error)
+	}
+	return parsed, nil
+}
+
+func (c *Client) parse(body []byte) (Result, error) {
+	parsed, err := decode(body)
+	if err != nil {
+		return Result{}, err
 	}
 	result := Result{Partial: parsed.IsPartial, Warnings: parsed.Warnings}
 	switch parsed.Data.ResultType {
@@ -141,7 +159,7 @@ func (c *Client) parse(body []byte) (Result, error) {
 		}
 		for _, s := range series {
 			if s.Value == nil {
-				return Result{}, fmt.Errorf("the series %v has no value: native histograms are not supported, use a function such as histogram_quantile", s.Metric)
+				return Result{}, histogramError(s.Metric)
 			}
 			if s.Metric == nil {
 				s.Metric = map[string]string{}
@@ -160,8 +178,34 @@ func (c *Client) parse(body []byte) (Result, error) {
 	return result, nil
 }
 
+func histogramError(series map[string]string) error {
+	return fmt.Errorf("the series %v has no value: native histograms are not supported, use a function such as histogram_quantile", series)
+}
+
 // value is a [timestamp, "value"] pair.
 type value float64
+
+// point is a value with its timestamp.
+type point struct {
+	at    time.Time
+	value value
+}
+
+func (p *point) UnmarshalJSON(data []byte) error {
+	var pair []json.RawMessage
+	if err := json.Unmarshal(data, &pair); err != nil {
+		return err
+	}
+	if len(pair) != 2 {
+		return fmt.Errorf("a value must be a pair, got %s", data)
+	}
+	var seconds float64
+	if err := json.Unmarshal(pair[0], &seconds); err != nil {
+		return err
+	}
+	p.at = time.UnixMilli(int64(math.Round(seconds * 1000)))
+	return p.value.UnmarshalJSON(data)
+}
 
 func (v *value) UnmarshalJSON(data []byte) error {
 	var pair []any

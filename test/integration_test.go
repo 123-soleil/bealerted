@@ -68,6 +68,7 @@ func TestIntegrationVictoriaMetrics(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	checkScalarAndError(t, client)
+	checkRange(t, client)
 }
 
 func TestIntegrationPrometheus(t *testing.T) {
@@ -77,6 +78,23 @@ func TestIntegrationPrometheus(t *testing.T) {
 		t.Errorf("got %+v", got)
 	}
 	checkScalarAndError(t, client)
+	checkRange(t, client)
+}
+
+// The values must be at the times asked, or a replay would write them elsewhere.
+func checkRange(t *testing.T, client *datasource.Client) {
+	t.Helper()
+	const count = 100
+	start := time.Now().Add(-3 * time.Hour).Truncate(time.Minute)
+	results, err := client.QueryRange(context.Background(), datasource.Query{Expr: "time()", Time: start, Interval: time.Minute}, count)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, result := range results {
+		if want := float64(start.Unix() + int64(i)*60); len(result.Samples) != 1 || result.Samples[0].Value != want {
+			t.Fatalf("result %d = %+v, want %v", i, result, want)
+		}
+	}
 }
 
 func checkScalarAndError(t *testing.T, client *datasource.Client) {

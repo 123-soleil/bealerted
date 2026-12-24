@@ -21,7 +21,8 @@ files you already have.
 | Check rule files written for Prometheus or vmalert | Available |
 | Query VictoriaMetrics, VictoriaLogs and Prometheus | Available |
 | Evaluate alerting rules | Available |
-| Templates in labels and annotations | Available |
+| Templates in labels and annotations, and template files | Available |
+| [Replay](https://bealerted.github.io/docs/replay.html): evaluate new rules in the past | Available |
 | Send alerts to an existing Alertmanager | Available |
 | Recording rules, and alert state kept across restarts | Available |
 | Configuration reload, metrics and API | Available |
@@ -152,7 +153,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   the `--web.config.file` of Prometheus and Alertmanager.
 - `alert_relabel_configs` changes the labels of the alerts, or drops some, with the rules
   of Prometheus or vmalert.
-- Template files (`-rule.templates` in vmalert) are not supported yet.
+- `--templates 'templates/*.tmpl'` gives template files that the labels and annotations of
+  the rules can call, as `-rule.templates` in vmalert.
 - A few files accepted by Prometheus or vmalert are
   [refused](https://bealerted.github.io/docs/rules.html#differences), because a
   part of them would be ignored.

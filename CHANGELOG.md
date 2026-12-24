@@ -14,6 +14,13 @@ change the configuration or the behavior: read its notes before an upgrade.
   for an Alertmanager. It accepts the rules of Prometheus and those of vmalert (`if`,
   `replace_all`, `drop_if_equal`...). If relabeling makes several alerts identical, their end
   is only sent when all of them ended.
+- Template files for the rules: `--templates`, for `run` and `check`, accepts the files of
+  `-rule.templates` in vmalert. A reload reads them again.
+- `bealerted replay` evaluates rules in the past, like `-replay.timeFrom` in vmalert: it
+  writes the series of the recording rules and the states of the alerts that `run` would
+  have written.
+- The patterns of files accept `**` for any number of directories, and `{a,b}`, as in vmalert.
+  `rules/**/*.yml` only matched one level of directories until now.
 - bealerted warns when it starts if anyone on the network can use its API.
 
 ## 0.2.0 - 2026-12-24
