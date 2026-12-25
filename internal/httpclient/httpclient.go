@@ -132,6 +132,9 @@ type Request struct {
 	Headers []document.Header
 	// MaxResponse limits the memory used by the response, in bytes.
 	MaxResponse int64
+	// Once is for a request that must not be sent twice, even when the connection is cut
+	// before the answer.
+	Once bool
 }
 
 // Response is the answer of a server, whatever its status.
@@ -210,9 +213,11 @@ func (c *Client) request(ctx context.Context, r Request) (*http.Request, error) 
 	if r.ContentType != "" {
 		request.Header.Set("Content-Type", r.ContentType)
 	}
-	// Not sent, but tells net/http that the request can be sent again when the
-	// server has closed an idle connection.
-	request.Header["Idempotency-Key"] = []string{}
+	if !r.Once {
+		// Not sent, but tells net/http that the request can be sent again when the
+		// server has closed an idle connection.
+		request.Header["Idempotency-Key"] = []string{}
+	}
 	if err := c.authenticate(request); err != nil {
 		return nil, err
 	}

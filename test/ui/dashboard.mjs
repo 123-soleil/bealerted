@@ -148,6 +148,53 @@ try {
       await fill('State', 'all')
       await has('16 alerts in 9 cards')
     },
+    async 'silences: a card, on two servers, then edit and end'() {
+      await visit('')
+      await has('13 alerts in 6 cards')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('#nav a')].map(a => a.innerText)`), ['Alerts', 'Silences'])
+      await page.js(`document.querySelector('[aria-label="Silence QueueStuck"]').click()`)
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('dialog .matcher .label-name')].map(e => e.value)`), ['alertname', 'level', 'queue', 'team'])
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('dialog [type=checkbox]')].map(e => e.value + e.checked)`), ['paristrue', 'lyontrue'])
+      await fill('Created by', 'robin', 'dialog')
+      await fill('Comment', 'Working on it', 'dialog')
+      await click('Preview the alerts', 'dialog')
+      await has('1 current alert matches')
+      await shot('silence')
+      await click('Create', 'dialog')
+      await has('The silence is created.')
+      await has('12 alerts in 5 cards')
+      await click('Silences', '#nav')
+      await has('2 silences')
+      await has('robin: Working on it')
+      await shot('silences')
+      await click('Working on it')
+      await click('Edit', '.details')
+      await fill('Comment', 'Almost done', 'dialog')
+      await click('Save', 'dialog')
+      await has('robin: Almost done')
+      for (const port of [paris, lyon]) {
+        const list = await (await fetch(`http://127.0.0.1:${port}/api/v2/silences`)).json()
+        assert.equal(list.filter(s => s.comment === 'Almost done' && s.status.state === 'active').length, 1)
+      }
+      await visit('?state=muted')
+      await has('4 alerts in 4 cards')
+      await click('1,204 orders wait')
+      await click('Show the silence', '.on-server')
+      await has('Only one silence.')
+      await click('End now', '.details')
+      await click('End now', 'dialog')
+      await has('The silence is ended.')
+      await has('This silence is over.')
+      await click('Alerts', '#nav')
+      await has('13 alerts in 6 cards')
+    },
+    async 'silences: more than the card'() {
+      await visit('?filter=host%3D~"db-[12]"')
+      await has('2 alerts in 1 card')
+      await page.js(`document.querySelector('[aria-label="Silence DiskFull"]').click()`)
+      await has('These labels match 8 current alerts, not only the 2 of the card.')
+      await click('Cancel', 'dialog')
+    },
     async 'changes appear, the focus and what is opened stay'() {
       await visit('')
       await has('13 alerts in 6 cards')
@@ -190,8 +237,21 @@ try {
       await has('outdated') // Only the certificate: paris still has the queue.
       assert.equal(await page.js(`document.querySelectorAll('.badge.pending').length`), 1)
       await shot('down')
+      // One server does it, the other one does not: only the latter is asked again.
+      await page.js(`document.querySelector('[aria-label="Silence QueueStuck"]').click()`)
+      await fill('Comment', 'Half', 'dialog')
+      await click('Create', 'dialog')
+      await has('Done on paris.')
+      await has('lyon: dial tcp')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('dialog [type=checkbox]')].map(e => e.disabled)`), [true, false])
+      await shot('half')
       await start('lyon', 'bealerted', lyon, '--alertmanager-config', routing, '--listen', `127.0.0.1:${lyon}`, '--storage-path', '')
       await hasNot('does not answer')
+      await click('Create', 'dialog')
+      await has('The silence is created.')
+      const [half] = (await (await fetch(`http://127.0.0.1:${paris}/api/v2/silences`)).json()).filter(s => s.comment === 'Half')
+      assert.equal((await (await fetch(`http://127.0.0.1:${paris}/api/v2/silences`)).json()).filter(s => s.comment === 'Half').length, 1)
+      await fetch(`http://127.0.0.1:${paris}/api/v2/silence/${half.id}`, { method: 'DELETE' })
       await has('12 alerts in 5 cards')
     },
     async 'an invalid configuration changes nothing, a valid one is used'() {
@@ -201,9 +261,11 @@ try {
       await sleep(300)
       assert.match(fs.readFileSync(path.join(directory, 'log'), 'utf8'), /reload failed, the previous configuration remains/)
       await has('12 alerts in 5 cards')
-      file('ba-dashboard.yml', before.replace(/ {2}- \{name: lyon.*\n/, '') + 'group_by: [team]\n')
+      file('ba-dashboard.yml', before.replace(/ {2}- \{name: lyon.*\n/, '') + 'group_by: [team]\nread_only: true\n')
       children.board.kill('SIGHUP')
       await has('12 alerts in 3 cards')
+      assert.equal(await page.js(`document.querySelectorAll('.mute').length`), 0) // Read-only.
+      await hasNot('New silence')
       assert.equal(await page.js(`[...document.querySelectorAll('.toolbar .field')].some(e => e.innerText.startsWith('Server'))`), false)
     },
     async 'behind a proxy that adds a path'() {

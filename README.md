@@ -52,7 +52,7 @@ another program of the package.
 | Program | What it does | State |
 | ------- | ------------ | ----- |
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
-| `ba-dashboard` | The alerts of one or several bealerted on a single page | In progress: [first part](#ba-dashboard) |
+| `ba-dashboard` | The alerts of one or several bealerted on a single page | [In progress](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with your web widgets and images | Planned |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
@@ -65,8 +65,8 @@ also has `ba-tool`.
 
 ### ba-dashboard
 
-A web page with the alerts that fire now on several bealerted, each one only once. It only reads
-for now: the silences come next. It is not released yet: build it with `make build`.
+A web page with the alerts that fire now on several bealerted, each one only once, and their
+silences. It is not released yet: build it with `make build`.
 
 ```yaml
 # ba-dashboard.yml
@@ -79,6 +79,7 @@ servers:
     basic_auth: { username: dashboard, password_file: password.txt }
 refresh_interval: 15s
 group_by: [alertname] # the labels that make a card
+read_only: false # true refuses to change the silences
 web:
   listen: localhost:8881
 ```
@@ -91,6 +92,9 @@ ba-dashboard run --config ba-dashboard.yml # then open http://localhost:8881
 - An Alertmanager works too, and a bealerted that only evaluates rules.
 - If a server no longer answers, the page says it and keeps its last alerts: an outage never looks
   like a quiet day.
+- A silence is created, changed or ended on one or several servers at once. The page tells which one
+  refused, and only asks this one again. If the page has passwords, the author is the person who is
+  logged in.
 - The filters are in the address of the page, so that each team has its own link.
 - The level of a card comes from the label `level`, or else `severity`: `critical` or `page`,
   `high` or `error`, `medium` or `warning`, `low` or `info`.

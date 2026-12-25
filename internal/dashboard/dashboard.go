@@ -1,5 +1,5 @@
 // Package dashboard is ba-dashboard: a web page with the alerts that fire on one or several
-// bealerted. It only uses their API, and never changes anything.
+// bealerted. It only uses their API, and only changes their silences.
 package dashboard
 
 import (
@@ -192,17 +192,22 @@ func (d *dashboard) handler() http.Handler {
 	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
 	mux.Handle("GET "+Path, web.Interface(Path, embedded))
 	mux.HandleFunc("GET /api/ba-dashboard/v1/alerts", d.alerts)
+	mux.HandleFunc("GET /api/ba-dashboard/v1/session", d.session)
+	mux.HandleFunc("POST /api/ba-dashboard/v1/silences", d.change(d.setSilence))
+	mux.HandleFunc("POST /api/ba-dashboard/v1/silences/end", d.change(d.endSilence))
 	mux.Handle("GET /metrics", d.metrics())
 	for _, path := range healthPaths {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
 	open := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
+	// Web pages of other sites must not change the silences.
+	protected := http.NewCrossOriginProtection().Handler(mux)
 	return d.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !open(r) && !web.KnownHost(r.Host, d.config().Web.AllowedHosts) {
 			web.RefuseHost(w)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		protected.ServeHTTP(w, r)
 	}), open)
 }
 

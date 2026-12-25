@@ -76,6 +76,8 @@ type ServerStatus struct {
 	// State is up, down, or unknown before the first answer.
 	State string `json:"state"`
 	Error string `json:"error"`
+	// CanSilence is false if the server has no silences, as it only evaluates rules.
+	CanSilence bool `json:"canSilence"`
 	// ReadAt is when the alerts were read, if the server no longer answers. FailedAt is when
 	// it stopped to.
 	ReadAt   time.Time `json:"readAt,omitzero"`
@@ -85,11 +87,15 @@ type ServerStatus struct {
 
 // Page is what the page shows.
 type Page struct {
-	Version string         `json:"version"`
-	GroupBy []string       `json:"groupBy"`
-	Servers []ServerStatus `json:"servers"`
+	Version string   `json:"version"`
+	GroupBy []string `json:"groupBy"`
+	// ReadOnly tells that the silences cannot be changed.
+	ReadOnly bool           `json:"readOnly"`
+	Servers  []ServerStatus `json:"servers"`
 	// Alerts are sorted: the most serious and the most recent ones first.
 	Alerts []*Alert `json:"alerts"`
+	// Silences are those that are not over, the first to end first.
+	Silences []*PageSilence `json:"silences"`
 }
 
 // watcher reads the alerts of the servers again and again.
@@ -127,7 +133,8 @@ func (w *watcher) update(ctx context.Context, c *Config) error {
 	for _, s := range sources {
 		for _, old := range w.sources {
 			if reflect.DeepEqual(old.server, s.server) {
-				s.result, s.used = old.result, old.used
+				s.result = old.result
+				s.used.Store(old.used.Load())
 			}
 		}
 	}
@@ -144,14 +151,20 @@ func (w *watcher) update(ctx context.Context, c *Config) error {
 func (w *watcher) watch(ctx context.Context, s *source, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var done chan struct{}
 	for {
-		version, alerts, err := s.read(ctx)
+		a, err := s.read(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		w.store(s, version, alerts, err)
+		w.store(s, a, err)
+		if done != nil {
+			close(done)
+		}
+		done = nil
 		select {
 		case <-ticker.C:
+		case done = <-s.wake:
 		case <-ctx.Done():
 			return
 		}
@@ -160,7 +173,7 @@ func (w *watcher) watch(ctx context.Context, s *source, interval time.Duration) 
 
 // store keeps the last alerts of a server that no longer answers: nothing tells that they are
 // over.
-func (w *watcher) store(s *source, version string, alerts []sourceAlert, err error) {
+func (w *watcher) store(s *source, a answer, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := &s.result
@@ -177,7 +190,7 @@ func (w *watcher) store(s *source, version string, alerts []sourceAlert, err err
 		if r.err != "" {
 			w.log.Info("the server answers again", "server", s.server.Name)
 		}
-		r.version, r.alerts, r.readAt, r.err, r.failedAt = version, alerts, now, "", time.Time{}
+		r.answer, r.readAt, r.err, r.failedAt = a, now, "", time.Time{}
 	}
 	w.render()
 }
@@ -194,10 +207,10 @@ func (r *result) state() string {
 
 // render writes the page once for everyone. The lock must be held.
 func (w *watcher) render() {
-	page := Page{Version: w.version, GroupBy: w.config.GroupBy, Servers: []ServerStatus{}, Alerts: merge(w.sources)}
+	page := Page{Version: w.version, GroupBy: w.config.GroupBy, ReadOnly: w.config.ReadOnly, Servers: []ServerStatus{}, Alerts: merge(w.sources), Silences: mergeSilences(w.sources)}
 	for _, s := range w.sources {
 		r := &s.result
-		one := ServerStatus{Name: s.server.Name, ExternalURL: s.server.External, Version: r.version, State: r.state(), Error: r.err, FailedAt: r.failedAt, Alerts: len(r.alerts)}
+		one := ServerStatus{Name: s.server.Name, ExternalURL: s.server.External, Version: r.version, State: r.state(), Error: r.err, FailedAt: r.failedAt, CanSilence: r.canSilence, Alerts: len(r.alerts)}
 		if r.err != "" {
 			one.ReadAt = r.readAt
 		}
