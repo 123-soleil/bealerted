@@ -57,6 +57,12 @@ type Service[C Config] interface {
 	Metrics(prefix string) prometheus.Collector
 }
 
+// Closed is a service that asks for a login for some of the addresses of its page, whose files are
+// open to everyone when the program has accounts.
+type Closed interface {
+	Private(r *http.Request) bool
+}
+
 // Host is what a service can ask to its program.
 type Host struct {
 	Version string
@@ -262,21 +268,26 @@ func (r *running[C]) handler(version string) http.Handler {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
 	health := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
+	open := func(request *http.Request) bool { return health(request) || r.service.Public(request) }
 	// Web pages of other sites must not change anything.
-	protected := http.NewCrossOriginProtection().Handler(r.identified(mux, health))
+	protected := http.NewCrossOriginProtection().Handler(r.identified(mux, open))
 	return r.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if !health(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
 			web.RefuseHost(w)
 			return
 		}
 		protected.ServeHTTP(w, request)
-	}), func(request *http.Request) bool { return health(request) || r.service.Public(request) })
+	}), open)
 }
 
 // identified adds to each request who sends it: see accounts.From.
 func (r *running[C]) identified(next http.Handler, open func(*http.Request) bool) http.Handler {
 	if r.accounts != nil {
-		return r.accounts.Handler(next, open)
+		closed := func(*http.Request) bool { return false }
+		if service, ok := r.service.(Closed); ok {
+			closed = service.Private
+		}
+		return r.accounts.Handler(next, open, closed)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		who := accounts.Identity{Editor: true}

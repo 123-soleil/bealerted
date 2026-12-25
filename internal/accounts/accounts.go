@@ -99,8 +99,9 @@ func (a *Accounts) valid(s session) bool {
 }
 
 // Handler asks for a login, except for the files of the page, which are the same for everyone, and
-// for what is open. It also answers to the logins.
-func (a *Accounts) Handler(next http.Handler, open func(*http.Request) bool) http.Handler {
+// for what is open. What is closed asks for one even among these files. It also answers to the
+// logins.
+func (a *Accounts) Handler(next http.Handler, open, closed func(*http.Request) bool) http.Handler {
 	api, page := "/api/"+a.program+"/v1/", "/"+a.program
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
@@ -111,7 +112,7 @@ func (a *Accounts) Handler(next http.Handler, open func(*http.Request) bool) htt
 		case path == api+"logout" && r.Method == http.MethodPost:
 			a.logout(w, r)
 			return
-		case path == "/" || path == page || strings.HasPrefix(path, page+"/") || open(r):
+		case open(r) || !closed(r) && (path == "/" || path == page || strings.HasPrefix(path, page+"/")):
 			next.ServeHTTP(w, r)
 			return
 		}

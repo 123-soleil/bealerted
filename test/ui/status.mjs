@@ -23,6 +23,8 @@ async function start(name, program, port, ...args) {
 
 const [server, port] = [await freePort(), await freePort()]
 const attack = '<img src=x onerror="document.title=1">'
+// The one of "secret".
+const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau'
 const started = new Date(Date.now() - 90 * 60000)
 const alert = (labels, over) => ({ labels, startsAt: started.toISOString(), endsAt: new Date(Date.now() + (over ? -1000 : 3600000)).toISOString() })
 const post = (...alerts) => fetch(`http://127.0.0.1:${server}/api/v2/alerts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(alerts) }).then(r => assert(r.ok))
@@ -45,7 +47,7 @@ web: {listen: "127.0.0.1:${port}"}
 const config = file('ba-status.yml', configuration('  title: Example status'))
 const servers = ['server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '']
 
-let page, has, hasNot
+let page, click, fill, has, hasNot
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'status-' + name + '.png'))
 const states = () => page.js(`[...document.querySelectorAll('.state p:first-child')].map(e => e.innerText)`)
 // A page in the background, then in front again, does not wait for the next interval.
@@ -61,7 +63,7 @@ async function becomes(text) {
 
 try {
   page = await open({ width: 1000, height: 760 })
-  ;({ has, hasNot } = tools(page))
+  ;({ click, fill, has, hasNot } = tools(page))
   await start(...servers)
   await start('status', 'ba-status', port, '--config', config)
 
@@ -126,6 +128,59 @@ try {
       await has('depuis le ' + time)
     },
   }
+  Object.assign(steps, {
+    async 'the team corrects the page'() {
+      children.status.kill()
+      await sleep(300)
+      file('ba-status.yml', configuration('  title: Example status') + `accounts:
+  users:
+    - {name: alice, password_hash: "${hash}", role: editor}
+    - {name: bob, password_hash: "${hash}"}
+`)
+      await start('status', 'ba-status', port, '--config', config)
+      const logIn = async name => {
+        await has('Password')
+        await fill('Name', name, 'dialog')
+        await fill('Password', 'secret', 'dialog')
+        await click('Log in', 'dialog')
+        await has('Log out')
+      }
+      await page.go(`http://127.0.0.1:${port}/ba-status/team`)
+      await logIn('bob')
+      await has('Because of: alert ShopSlow')
+      assert.equal(await page.js(`document.querySelectorAll('.product button').length`), 0)
+      await click('Log out', '#controls')
+      await logIn('alice')
+      const correct = `document.querySelector('[data-key="correct shop"]')`
+      await page.until(correct)
+      await page.js(`${correct}.click()`)
+      assert.equal(await page.js(`document.querySelector('dialog option[value=""]').disabled`), true)
+      await fill('Comment, only for the team', attack, 'dialog')
+      await shot('correct')
+      await click('Correct the page', 'dialog')
+      await has('Corrected by alice')
+      await has('Without the correction: degraded (alert ShopSlow)')
+      await has(attack)
+      for (const width of [320, 375]) {
+        await page.size(width, 760)
+        assert(await page.js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), `too wide at ${width}`)
+      }
+      await page.size(1000, 760)
+      await shot('team')
+      // The one of someone else, for ever, then removed.
+      await page.js(`${correct}.click()`)
+      await fill('The customers see', 'unavailable', 'dialog')
+      await fill('For', '', 'dialog')
+      await click('Correct the page', 'dialog')
+      await has('until someone removes it')
+      const seen = () => fetch(`http://127.0.0.1:${port}/ba-status/`).then(r => r.text())
+      const customers = await seen()
+      assert(customers.includes('Some products are unavailable') && !/alice|ShopSlow|onerror="document.title=1"/.test(customers.replace(/&#34;/g, '')), customers)
+      await click('Remove the correction')
+      await has('Because of: alert ShopSlow')
+      assert((await seen()).includes('Some products are degraded'))
+    },
+  })
   for (const [name, step] of Object.entries(steps)) {
     try {
       await step()

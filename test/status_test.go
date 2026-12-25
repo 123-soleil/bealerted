@@ -51,10 +51,15 @@ func (b *board) waitStates(want string) {
 func (b *board) reload() {
 	b.t.Helper()
 	before := strings.Count(b.logs.String(), "configuration reloaded")
+	b.signal()
+	waitFor(b.t, "the reload", func() bool { return strings.Count(b.logs.String(), "configuration reloaded") > before })
+}
+
+func (b *board) signal() {
+	b.t.Helper()
 	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
 		b.t.Fatal(err)
 	}
-	waitFor(b.t, "the reload", func() bool { return strings.Count(b.logs.String(), "configuration reloaded") > before })
 }
 
 func (f *fakeServer) fire(alerts ...string) {
@@ -235,7 +240,7 @@ page:
 
 	addresses := map[string]int{
 		"/": 200, "/ba-status": 200, "/ba-status/": 200, "/ba-status/status.css": 200, "/ba-status/status.js": 200, "/ba-status/logo.svg": 200, "/ba-status/gone": 404,
-		"/api/ba-status/v1/status": 200, "/api/ba-status/v1/gone": 404, "/-/healthy": 200, "/metrics": 401, "/other": 401,
+		"/api/ba-status/v1/status": 200, "/api/ba-status/v1/gone": 401, "/ba-status/team": 401, "/api/ba-status/v1/team": 401, "/-/healthy": 200, "/metrics": 401, "/other": 401,
 	}
 	check := func() {
 		t.Helper()
@@ -276,6 +281,8 @@ func TestStatusCheck(t *testing.T) {
 	}
 	for content, want := range map[string]string{
 		products: "",
+		products + "accounts: {users: [{name: a, password_hash: x}]}":                                                                   "password",
+		products + "storage_path: [a]":                                                                                                  "storage_path",
 		products + "page: {title: T, language: en-GB, texts: {unknown: '?'}, public: false}":                                            "",
 		products + "page: {language: fr, texts: {unknown: '?'}}":                                                                        "texts still in English: 9",
 		product("title: B, description: c, delay: 0, servers: [a], unavailable: [{matchers: ['{e=\"f\"}', g=~h]}, {matchers: [i!=j]}]"): "",
