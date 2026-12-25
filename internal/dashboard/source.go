@@ -130,7 +130,7 @@ func oneLine(text string) string {
 			return ' '
 		}
 		return r
-	}, text)
+	}, strings.ReplaceAll(text, "\n", " ")) // Not needed, but CodeQL does not understand the function above.
 }
 
 // errNotFound tells that a server does not have an address of the API.
