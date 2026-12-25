@@ -148,6 +148,17 @@ web:
   listen: localhost:8882
 ```
 
+The package has a service, which reads `/etc/ba-display/ba-display.yml`. As for ba-dashboard, this
+file must be readable by the user of the service:
+
+```sh
+sudo install -m 0640 -g ba-display ba-display.yml /etc/ba-display/
+sudo systemctl enable --now ba-display
+sudo usermod -aG bealerted ba-display # only to use the Unix socket of bealerted, then restart
+```
+
+To use a widget and an image in another page:
+
 ```html
 <iframe src="https://display.example.com/ba-display/widgets/shop" width="420" height="300"></iframe>
 <img src="https://display.example.com/ba-display/images/shop.svg" alt="State of the shop">

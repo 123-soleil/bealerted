@@ -64,3 +64,11 @@ dashboard_configuration() { # <name of the server> <address>
 }
 page() { curl -fsS --max-time 5 "$DASHBOARD/api/ba-dashboard/v1/alerts"; }
 shows() { grep -qF "$1" <<<"$(page)"; }
+# ba-display
+DISPLAY_URL=http://127.0.0.1:18883
+display_configuration() { # <name of the server> <address>
+	printf 'servers: [{name: %s, url: "%s"}]\nrefresh_interval: 1s\nscreens: [{name: main}]\nimages: [{name: all, label: state}]\nweb: {listen: "127.0.0.1:18883"%s}\n' "$1" "$2" "${DISPLAY_SOCKET:+, socket: $DISPLAY_SOCKET}"
+}
+screen() { curl -fsS --max-time 5 "$DISPLAY_URL/api/ba-display/v1/screens/main"; }
+screen_shows() { grep -qF "$1" <<<"$(screen)"; }
+image_shows() { grep -qF "<title>$1</title>" <<<"$(curl -fsS --max-time 5 "$DISPLAY_URL/ba-display/images/all.svg")"; }

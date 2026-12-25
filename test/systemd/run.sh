@@ -9,9 +9,9 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted -u ba-dashboard --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard -u ba-display --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
@@ -19,8 +19,10 @@ fi
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
-id ba-dashboard
-if systemctl is-active --quiet ba-dashboard; then fail "ba-dashboard starts without a configuration"; fi
+for service in ba-dashboard ba-display; do
+	id "$service"
+	if systemctl is-active --quiet "$service"; then fail "$service starts without a configuration"; fi
+done
 apt-get install -y "$PACKAGE"
 id bealerted
 if systemctl is-active --quiet bealerted; then fail "it starts without a configuration"; fi
@@ -68,6 +70,24 @@ systemctl reload ba-dashboard
 wait_for "new configuration of ba-dashboard" shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-dashboard)" = "$dashboard" ] || fail "ba-dashboard restarted"
 
+step "ba-display"
+DISPLAY_SOCKET=/run/ba-display/ba-display.sock
+display_configuration here "unix://$SOCKET" >"$WORK/ba-display.yml"
+install -m 0640 -g ba-display "$WORK/ba-display.yml" /etc/ba-display/ba-display.yml
+usermod -aG bealerted ba-display # For the socket of bealerted.
+systemctl enable --now ba-display
+wait_for "the muted alert is counted" screen_shows '"muted":1'
+image_shows "state: 1 alert" || fail "wrong image" # The other one is not muted.
+display=$(systemctl show -p MainPID --value ba-display)
+[ "$(ps -o user= -p "$display")" = ba-display ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$display/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$DISPLAY_SOCKET" http://localhost/-/healthy
+systemd-analyze security ba-display --no-pager | tail -1
+sed -i 's/name: here/name: renamed/' /etc/ba-display/ba-display.yml
+systemctl reload ba-display
+wait_for "new configuration of ba-display" screen_shows '"renamed"'
+[ "$(systemctl show -p MainPID --value ba-display)" = "$display" ] || fail "ba-display restarted"
+
 step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
@@ -76,14 +96,18 @@ grep -q '^# Changed$' /etc/default/bealerted || fail "the settings are lost"
 wait_for "the silence remains" silenced
 wait_for "ba-dashboard still answers" shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-dashboard)" != "$dashboard" ] || fail "the old version of ba-dashboard still runs"
+wait_for "ba-display still answers" screen_shows '"renamed"'
+[ "$(systemctl show -p MainPID --value ba-display)" != "$display" ] || fail "the old version of ba-display still runs"
 sleep 3
 notifications 1
 
 step "Remove"
 apt-get remove -y ba-utils
-if systemctl is-active --quiet ba-dashboard; then fail "ba-dashboard still runs"; fi
-if systemctl is-enabled --quiet ba-dashboard 2>/dev/null; then fail "ba-dashboard is still enabled"; fi
-[ -e /etc/ba-dashboard/ba-dashboard.yml ] || fail "the configuration of ba-dashboard is lost"
+for service in ba-dashboard ba-display; do
+	if systemctl is-active --quiet "$service"; then fail "$service still runs"; fi
+	if systemctl is-enabled --quiet "$service" 2>/dev/null; then fail "$service is still enabled"; fi
+	[ -e "/etc/$service/$service.yml" ] || fail "the configuration of $service is lost"
+done
 healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
