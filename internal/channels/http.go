@@ -29,6 +29,10 @@ const maxReply = 1 << 20
 
 const maxRedirects = 10
 
+// secretHeaders are those that the client of Go would send to any other server, unlike
+// Authorization.
+var secretHeaders = []string{"X-Gotify-Key", "X-Auth-Token"}
+
 var errAddress = errors.New("invalid address of the server") // The address may hold a secret.
 
 // poster sends requests with the HTTP settings of a channel.
@@ -57,7 +61,12 @@ func checkRedirect(followed ...int) func(r *http.Request, via []*http.Request) e
 		if len(via) >= maxRedirects {
 			return errors.New("too many redirects")
 		}
-		if status := r.Response.StatusCode; r.Method != via[0].Method && !slices.Contains(followed, status) {
+		first := via[0]
+		if (r.URL.Hostname() != first.URL.Hostname() || first.URL.Scheme == "https" && r.URL.Scheme != "https") &&
+			slices.ContainsFunc(secretHeaders, func(name string) bool { return first.Header.Get(name) != "" }) {
+			return permanent(errors.New("the server redirects to another one, which must not receive the token: use the final address"))
+		}
+		if status := r.Response.StatusCode; r.Method != first.Method && !slices.Contains(followed, status) {
 			return permanent(fmt.Errorf("the server redirects to another address (status %d), which would not receive the message: use the final address, for example with https", status))
 		}
 		return nil

@@ -195,6 +195,8 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 	return s
 }
 
+var errLoggingCluster = errors.New("a cluster cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
+
 // check reports the settings that cannot be used together, wherever they come from.
 func (o *runOptions) check(s config.Settings, notifies bool) error {
 	const routes = "route and receivers in the configuration, or --alertmanager-config"
@@ -215,7 +217,7 @@ func (o *runOptions) check(s config.Settings, notifies bool) error {
 	case !notifies:
 		return errors.New("a cluster needs " + routes + ": instances that only evaluate rules have nothing to share")
 	case s.LogNotifications:
-		return errors.New("a cluster cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
+		return errLoggingCluster
 	case *s.Listen == "" && s.Socket == "":
 		return errors.New("a cluster needs --listen, or listen in the section web, for the other instances")
 	case c.PeerTimeout < time.Second:

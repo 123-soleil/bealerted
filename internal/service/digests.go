@@ -129,6 +129,10 @@ func (s *Service) digestError(w http.ResponseWriter, name string, err error) {
 		write(w, http.StatusNotFound, err.Error())
 		return
 	}
+	if errors.Is(err, digest.ErrUnknownChannel) {
+		write(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	s.log.Error("the digest cannot be written", "digest", logText(name), "error", logText(err.Error()))
 	write(w, http.StatusInternalServerError, err.Error())
 }
@@ -150,18 +154,30 @@ func (s *Service) uiDigestPreview(w http.ResponseWriter, r *http.Request) {
 
 // sendDigest sends a digest at once, and answers when it knows the result.
 func (s *Service) sendDigest(w http.ResponseWriter, r *http.Request) {
+	s.digestNow(w, r, func(name, _ string) (map[string]digest.Result, error) { return s.digests.SendNow(r.Context(), name) })
+}
+
+// testDigest is the same for a digest marked as a test, to one channel or all of them.
+func (s *Service) testDigest(w http.ResponseWriter, r *http.Request) {
+	s.digestNow(w, r, func(name, channel string) (map[string]digest.Result, error) {
+		return s.digests.Test(r.Context(), name, channel)
+	})
+}
+
+func (s *Service) digestNow(w http.ResponseWriter, r *http.Request, send func(name, channel string) (map[string]digest.Result, error)) {
 	if s.digests == nil || s.options.LogNotifications {
 		write(w, http.StatusConflict, "this bealerted does not send notifications")
 		return
 	}
 	var posted struct {
-		Name string `json:"name"`
+		Name    string `json:"name"`
+		Channel string `json:"channel"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTestBody)).Decode(&posted); err != nil {
 		write(w, http.StatusBadRequest, "invalid request: "+err.Error())
 		return
 	}
-	results, err := s.digests.SendNow(r.Context(), posted.Name)
+	results, err := send(posted.Name, posted.Channel)
 	if err != nil {
 		s.digestError(w, posted.Name, err)
 		return

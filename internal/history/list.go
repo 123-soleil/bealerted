@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/alertmanager/pkg/labels"
@@ -33,6 +34,9 @@ type Query struct {
 	// Cursor is the Next of the previous page, or empty.
 	Cursor string
 	Limit  int
+	// AllFiring gives all the alerts that fire in the first page, even above the limit. None is
+	// then given twice if it ends before the next page.
+	AllFiring bool
 }
 
 // Page is a part of the history.
@@ -108,16 +112,21 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 		if from, err = parseCursor(q.Cursor); err != nil {
 			return Page{}, err
 		}
-	} else {
+	}
+	now := time.Now()
+	unlock := sync.OnceFunc(s.flushing.Unlock)
+	s.flushing.Lock()
+	defer unlock()
+	if q.Cursor == "" {
 		// Otherwise an alert that just ended is nowhere. Flush is called again soon, and its error is reported there.
-		_ = s.Flush()
+		_ = s.flush(now)
 	}
 	page := Page{Oldest: s.log.oldest(), Alerts: []Alert{}}
 	next := cursor{before: s.log.end()}
 	if from.firing {
 		if q.Firing {
 			var more bool
-			if page.Alerts, more = s.listFiring(&q, from); more {
+			if page.Alerts, more = s.listFiring(&q, from, now); more {
 				last := page.Alerts[len(page.Alerts)-1]
 				page.Next = cursor{firing: true, start: last.StartsAt.UnixNano(), id: last.Labels.Fingerprint()}.String()
 				return page, nil
@@ -126,6 +135,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	} else {
 		next = from
 	}
+	unlock()
 	if !q.Resolved {
 		return page, nil
 	}
@@ -138,7 +148,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 		if !q.matches(&a) {
 			return true
 		}
-		if len(page.Alerts) == q.Limit {
+		if len(page.Alerts) >= q.Limit {
 			page.Next = cursor{before: after}.String()
 			return false
 		}
@@ -149,7 +159,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 }
 
 // listFiring returns the alerts that fire after a position, and whether there are others.
-func (s *Store) listFiring(q *Query, from cursor) ([]Alert, bool) {
+func (s *Store) listFiring(q *Query, from cursor, now time.Time) ([]Alert, bool) {
 	type item struct {
 		Alert
 		id model.Fingerprint
@@ -157,7 +167,6 @@ func (s *Store) listFiring(q *Query, from cursor) ([]Alert, bool) {
 	order := func(a, b item) int {
 		return cmp.Or(b.StartsAt.Compare(a.StartsAt), cmp.Compare(a.id, b.id))
 	}
-	now := time.Now()
 	list := []item{}
 	s.mu.Lock()
 	for id, a := range s.firing {
@@ -169,9 +178,12 @@ func (s *Store) listFiring(q *Query, from cursor) ([]Alert, bool) {
 	}
 	s.mu.Unlock()
 	slices.SortFunc(list, order)
-	more := len(list) > q.Limit
+	more := len(list) > q.Limit && !q.AllFiring
+	if more {
+		list = list[:q.Limit]
+	}
 	alerts := []Alert{}
-	for _, one := range list[:min(len(list), q.Limit)] {
+	for _, one := range list {
 		alerts = append(alerts, one.Alert)
 	}
 	return alerts, more

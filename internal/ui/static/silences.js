@@ -55,17 +55,31 @@ function details(page, s) {
             page.refresh()
           }), 'danger')]),
     facts([['Starts', time(s.startsAt)], ['Ends', time(s.endsAt)], ['Created by', s.createdBy], ['Comment', s.comment], ['Updated', time(s.updatedAt)], ['Identifier', s.id]]),
-    s.status.state !== 'expired' && affected(values.matchers))
+    s.status.state !== 'expired' && affected(values.matchers, kept(page, s)))
+}
+
+// kept returns the same box each time that the page is drawn, so that it does not blink.
+const boxes = new WeakMap()
+function kept(page, s) {
+  if (!boxes.has(page)) boxes.set(page, new Map())
+  const all = boxes.get(page), key = `${s.id} ${s.updatedAt}`
+  if (!all.has(key)) all.set(key, h('div', { 'aria-live': 'polite' }))
+  return all.get(key)
 }
 
 // affected shows the current alerts that match, as the server understands the matchers.
-function affected(matchers) {
-  const box = h('div', { 'aria-live': 'polite' })
+function affected(matchers, box = h('div', { 'aria-live': 'polite' })) {
   api('api/v2/alerts?' + new URLSearchParams(matchers.map(m => ['filter', matcherText(m)]))).then(alerts => {
+    const text = JSON.stringify(alerts.map(a => a.labels))
+    if (box.shown === text) return // Nothing to announce again.
+    box.shown = text
     box.replaceChildren(h('h3', {}, `${count(alerts.length, 'current alert')} ${alerts.length === 1 ? 'matches' : 'match'}`),
       ...alerts.slice(0, 20).map(a => h('div', { class: 'item firing' }, h('div', { class: 'details' }, labelChips(a.labels)))),
       alerts.length > 20 ? h('p', {}, `And ${alerts.length - 20} more.`) : '')
-  }, e => box.replaceChildren(h('p', { class: 'failure' }, e.message)))
+  }, e => {
+    box.shown = undefined
+    box.replaceChildren(h('p', { class: 'failure' }, e.message))
+  })
   return box
 }
 

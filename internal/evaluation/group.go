@@ -84,6 +84,8 @@ type entry struct {
 	config    rules.Rule
 	alerting  *AlertingRule
 	recording *RecordingRule
+	// evaluated is the time of the last complete evaluation.
+	evaluated time.Time
 
 	mu     sync.Mutex
 	status counters
@@ -228,6 +230,9 @@ func (g *Group) Eval(ctx context.Context, at time.Time) {
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, max(g.config.Concurrency, 1))
 	for _, rule := range g.entries {
+		if rule.evaluated.Equal(at) {
+			continue // Before a reload that interrupted the group: a series has one value at a time.
+		}
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
@@ -304,13 +309,14 @@ func (g *Group) evalRule(ctx context.Context, rule *entry, at time.Time) {
 			err = g.alert(ctx, rule.alerting, at, result, query, log)
 		}
 	}
+	if err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return
+	}
 	if rule.alerting != nil && g.writer != nil {
 		// Even after a failure, as the alerts are still active.
 		g.writer.Write(rule.alerting.Series(queryTime)...)
 	}
-	if err != nil && ctx.Err() != nil && errors.Is(err, context.Canceled) {
-		return
-	}
+	rule.evaluated = at
 	rule.done(start, len(result.Samples), err)
 	if err != nil {
 		log.Error("evaluation failed, nothing is changed", "error", err)

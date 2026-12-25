@@ -5,12 +5,17 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 ## Unreleased
 
-Fixes found by a review of all the code, mostly about restarts.
+Fixes found by a review of all the code, mostly about restarts, and a test of the digests.
 
 **Before an upgrade:** `gotify_token` in `global` is now only for the server of `gotify_url`. A
 receiver with another `url` needs its own token: without one, the configuration is refused. Run
 `bealerted check` first. A channel whose address redirects with the status 301, 302 or 303 now
 fails with a clear error: replace it by the final address.
+
+New:
+
+- The page Digests of ba-ui has **Send a test**: it sends a digest to one channel or all of them,
+  with a title that starts with `[TEST]`.
 
 Fixed:
 
@@ -35,6 +40,26 @@ Fixed:
 - Many groups at once are notified much faster: 30,000 took 10 seconds, and now take less than
   one.
 - A reload during the start of the program could block it.
+- A reload in the middle of the evaluation of a group no longer gives two values to a series at
+  the same time, which Prometheus refuses.
+- If a reload removes a rule and changes another one with the same name, each alert keeps the
+  state of its own rule.
+- The token of Gotify or Rocket.Chat does not follow a redirect to another server.
+- Slack: `api_url_file` of a receiver is used even if `global` has a token. With
+  `update_message`, a new message replaces the first one if someone deleted it, instead of a
+  failure for each notification.
+- ntfy: a token replaces the authentication of the global `http_config`, as for the other
+  channels.
+- The address of `http_sd_configs` and `remote_write` keeps its last slash.
+- `bealerted check` also reads the certificates of the receivers, and the token and certificates
+  of the cluster.
+- A digest does not count twice an alert that ends while it is written. A digest that a reload
+  adds is also sent later if it was missed because of a crash.
+- With a full disk, the old files of the history are still removed.
+- In a cluster, an incomplete silence sent by another instance is ignored: it stopped the
+  program. An address written twice in `peers` no longer breaks `/metrics`.
+- The data sources are still checked every 30 seconds if the clock of the system goes back.
+- ba-ui keeps the focus of the keyboard on the same button after a refresh.
 
 ## 0.6.0 - 2026-12-25
 

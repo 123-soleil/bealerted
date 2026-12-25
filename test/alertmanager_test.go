@@ -808,3 +808,27 @@ func TestAlertmanagerTokenServers(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertmanagerOwnSettings(t *testing.T) {
+	r := parseAlertmanager(t, `
+global: {slack_app_token: secret, ntfy_token: secret, http_config: {basic_auth: {username: u, password: p}}}
+route: {receiver: a}
+receivers:
+  - name: a
+    slack_configs: [{api_url_file: /run/hook, channel: '#a', http_config: {}}]
+    ntfy_configs: [{topic: a, token: own}, {topic: a}, {topic: a, http_config: {basic_auth: {username: v, password: p}}}, {topic: a, url: 'https://other'}]
+`).Receivers[0]
+	if s := r.Slack[0]; s.APIURL != nil || s.APIURLFile != "/run/hook" || s.AppToken != "" || s.HTTP.Authorization != nil {
+		t.Errorf("Slack = %+v, want its own webhook", s)
+	}
+	for i, want := range []string{"own", "secret"} { // A token replaces the global authentication.
+		if c := r.Ntfy[i].HTTP; c.BasicAuth != nil || c.Authorization == nil || string(c.Authorization.Credentials) != want {
+			t.Errorf("ntfy %d = %+v, want the token %s", i, c, want)
+		}
+	}
+	for i, want := range map[int]string{2: "v", 3: "u"} {
+		if c := r.Ntfy[i].HTTP; c.Authorization != nil || c.BasicAuth == nil || c.BasicAuth.Username != want {
+			t.Errorf("ntfy %d = %+v, want the user %s", i, c, want)
+		}
+	}
+}

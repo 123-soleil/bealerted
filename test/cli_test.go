@@ -3,8 +3,10 @@ package test
 import (
 	"bytes"
 	"context"
+	"encoding/pem"
 	"errors"
 	"io"
+	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -160,4 +162,27 @@ func TestCLICheck(t *testing.T) {
 			t.Errorf("exit code = %d, want 1", code)
 		}
 	})
+}
+
+// What run would refuse must not be valid.
+func TestCLICheckFiles(t *testing.T) {
+	dir := t.TempDir()
+	const receiver = "route: {receiver: a}\nreceivers: [{name: a, webhook_configs: [{url: 'http://a', http_config: {tls_config: {ca_file: CA}}}]}]\n"
+	certificate := httptest.NewTLSServer(nil)
+	defer certificate.Close()
+	writeRules(t, dir, "ca.pem", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certificate.Certificate().Raw})))
+	writeRules(t, dir, "token", "secret")
+	for name, tt := range map[string]struct{ text, want string }{
+		"valid":         {strings.Replace(receiver, "CA", "ca.pem", 1) + "cluster: {peers: ['http://b'], token_file: token, tls: {ca_file: ca.pem}}\n", ""},
+		"channel":       {strings.Replace(receiver, "CA", "absent.pem", 1), "absent.pem"},
+		"token":         {"cluster: {peers: ['http://b'], token_file: absent}\n", "absent"},
+		"certificate":   {"cluster: {peers: ['http://b'], tls: {ca_file: absent.pem}}\n", "absent.pem"},
+		"notifications": {"cluster: {peers: ['http://b']}\nlog_notifications: true\n", "a cluster cannot be used with --log-notifications"},
+	} {
+		var stderr bytes.Buffer
+		code := cli.Run(context.Background(), []string{"check", "--config", writeRules(t, dir, "c.yml", tt.text)}, "", io.Discard, &stderr)
+		if (code == 0) != (tt.want == "") || !strings.Contains(stderr.String(), tt.want) {
+			t.Errorf("%s: exit code = %d, stderr = %s", name, code, &stderr)
+		}
+	}
 }

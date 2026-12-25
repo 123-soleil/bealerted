@@ -30,6 +30,7 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	handle("GET /api/ui/v1/digests", http.HandlerFunc(s.uiDigests), config.Digests)
 	handle("GET /api/ui/v1/digests/preview", http.HandlerFunc(s.uiDigestPreview), config.Digests)
 	handle("POST /api/ui/v1/digests/send", http.HandlerFunc(s.sendDigest), config.Digests)
+	handle("POST /api/ui/v1/digests/test", s.feature(config.ReceiverTests, http.StatusNotFound, http.HandlerFunc(s.testDigest)), config.Digests)
 	handle("POST /api/ui/v1/receivers/test", http.HandlerFunc(s.testReceiver), config.ReceiverTests)
 }
 

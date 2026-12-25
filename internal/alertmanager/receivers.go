@@ -747,7 +747,7 @@ func (p *parser) slack(n *yaml.Node) Slack {
 func (p *parser) slackAddress(n *yaml.Node, c *Slack) {
 	g := &p.global
 	c.AppURL = cmp.Or(c.AppURL, g.SlackAppURL)
-	if c.HTTP.Authorization == nil && c.APIURL == nil {
+	if c.HTTP.Authorization == nil && c.APIURL == nil && c.APIURLFile == "" {
 		inherit(&c.AppToken, &c.AppTokenFile, g.SlackAppToken, g.SlackAppTokenFile)
 	}
 	if c.APIURL == nil && c.APIURLFile == "" {
@@ -878,22 +878,18 @@ func (p *parser) ntfy(n *yaml.Node) Ntfy {
 	c := Ntfy{SendResolved: true, Title: use("ntfy.default.title"), Message: use("ntfy.default.message"), Priority: "default", Tags: use("ntfy.default.tags")}
 	found := p.channel(n, "ntfy", &c, &c.HTTP, nil, "topic", "title", "message", "priority", "tags", "click_url", "icon_url")
 	g := &p.global
-	custom := !p.server(n, &c.URL, g.NtfyURL, "ntfy_url")
+	same := p.server(n, &c.URL, g.NtfyURL, "ntfy_url")
 	if c.Topic == "" {
 		p.Errorf(n, "topic is required")
 	}
 	p.orFile(found, "token")
-	own := c.Token != "" || c.TokenFile != ""
-	if !own && !custom && c.HTTP.BasicAuth == nil && c.HTTP.Authorization == nil && c.HTTP.OAuth2 == nil {
+	if http := found["http_config"]; same && (document.IsNull(document.Resolve(http)) || !ownAuthentication(c.HTTP)) {
 		// The global token is not for another server, nor needed with another
 		// authentication.
-		c.Token, c.TokenFile = g.NtfyToken, g.NtfyTokenFile
-	}
-	if own && (c.HTTP.BasicAuth != nil || c.HTTP.Authorization != nil || c.HTTP.OAuth2 != nil) {
-		p.Errorf(n, "token cannot be used with another authentication in http_config")
+		inherit(&c.Token, &c.TokenFile, g.NtfyToken, g.NtfyTokenFile)
 	}
 	if c.Token != "" || c.TokenFile != "" {
-		c.HTTP.Authorization = &commoncfg.Authorization{Type: "Bearer", Credentials: c.Token, CredentialsFile: c.TokenFile}
+		p.bearer(n, found["http_config"], "token", c.HTTP, c.Token, c.TokenFile)
 	}
 	if !strings.Contains(c.Priority, "{{") && !slices.Contains(ntfyPriorities, c.Priority) {
 		p.Errorf(cmp.Or(found["priority"], n), "priority must be one of: %s", strings.Join(ntfyPriorities, ", "))

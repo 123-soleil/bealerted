@@ -511,3 +511,35 @@ func TestCLIRun(t *testing.T) {
 		}
 	}
 }
+
+// A reload stops a group in the middle: the rules that are done do not run twice for the same
+// time, as their series would have two values.
+func TestGroupInterrupted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	querier := &fakeQuerier{answer: func(ctx context.Context, q datasource.Query) (datasource.Result, error) {
+		if q.Expr == "second" && ctx.Done() != nil {
+			cancel()
+			return datasource.Result{}, ctx.Err()
+		}
+		return up, nil
+	}}
+	storage := &memory{}
+	group := rules.Group{Name: "g", Rules: []rules.Rule{{Record: "r", Expr: "first"}, {Alert: "A", Expr: "second"}}}
+	g, err := evaluation.NewGroup("f", group, evaluation.Options{Interval: time.Minute, Writer: storage}, querier, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.Eval(ctx, evalTime)
+	if got := storage.texts(); len(got) != 1 {
+		t.Errorf("series = %q, want only the first rule", got)
+	}
+	g.Eval(context.Background(), evalTime)
+	if got := storage.texts(); len(got) != 3 || len(querier.queries) != 3 {
+		t.Errorf("series = %q after %d queries, want each rule once", got, len(querier.queries))
+	}
+	g.Eval(context.Background(), evalTime.Add(time.Minute))
+	if len(querier.queries) != 5 {
+		t.Errorf("%d queries, want 5", len(querier.queries))
+	}
+}

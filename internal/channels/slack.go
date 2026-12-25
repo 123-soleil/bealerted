@@ -1,6 +1,7 @@
 package channels
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,14 +75,19 @@ func (c slack) prepare(m *message) (attempt, error) {
 	if !c.UpdateMessage && !c.PostUpdatesToThread {
 		return c.post(to, content, nil)
 	}
+	remember := func(channel, timestamp string) {
+		m.Memory[slackChannel], m.Memory[slackTimestamp] = channel, timestamp
+	}
 	timestamp := m.Memory[slackTimestamp]
 	if timestamp == "" {
-		return c.post(to, content, func(channel, timestamp string) {
-			m.Memory[slackChannel], m.Memory[slackTimestamp] = channel, timestamp
-		})
+		return c.post(to, content, remember)
 	}
 
 	// The group already has a message: change it, answer to it, or both.
+	replacement, err := c.post(to, content, remember)
+	if err != nil {
+		return nil, err
+	}
 	content.Channel = m.Memory[slackChannel]
 	update, answer := content, content
 	update.Timestamp, answer.Thread = timestamp, timestamp
@@ -100,8 +106,23 @@ func (c slack) prepare(m *message) (attempt, error) {
 		}
 		steps = append(steps, step)
 	}
-	return inOrder(steps...), nil
+	change, gone := inOrder(steps...), false
+	return func(ctx context.Context) error {
+		if !gone {
+			err := change(ctx)
+			if gone = errors.Is(err, errSlackGone); !gone {
+				return err
+			}
+			m.log.Warn("the first message of the group cannot be changed anymore, sending a new one", "error", err)
+		}
+		return replacement(ctx)
+	}, nil
 }
+
+// errSlackGone means that someone deleted the message, or that it cannot change anymore.
+var errSlackGone = errors.New("message not available")
+
+var slackGone = map[string]bool{"message_not_found": true, "thread_not_found": true, "edit_window_closed": true, "cant_update_message": true}
 
 func (c slack) message(m *message) slackMessage {
 	content := slackAttachment{
@@ -153,8 +174,12 @@ func (c slack) post(to string, content slackMessage, sent func(channel, timestam
 			return errors.New("the answer is not the one of Slack")
 		}
 		if !answer.OK {
+			err := fmt.Errorf("refused by Slack for the channel %q: %s", content.Channel, answer.Error)
+			if slackGone[answer.Error] {
+				err = fmt.Errorf("%w (%w)", err, errSlackGone)
+			}
 			return &failure{
-				error:     fmt.Errorf("refused by Slack for the channel %q: %s", content.Channel, answer.Error),
+				error:     err,
 				permanent: !slackTemporary[answer.Error],
 			}
 		}

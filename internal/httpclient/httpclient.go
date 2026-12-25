@@ -183,7 +183,11 @@ func (c *Client) explain(ctx context.Context, err error) error {
 }
 
 func (c *Client) request(ctx context.Context, r Request) (*http.Request, error) {
-	address := c.config.URL.JoinPath(r.Path)
+	address := new(url.URL)
+	*address = *c.config.URL
+	if r.Path != "" { // Otherwise the address remains as it was written: its last slash may matter.
+		address = address.JoinPath(r.Path)
+	}
 	if len(r.Query) > 0 {
 		query := address.Query()
 		maps.Copy(query, r.Query)

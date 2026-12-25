@@ -359,6 +359,39 @@ func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, e
 	if err != nil {
 		return nil, err
 	}
+	results := sendAll(ctx, target, one, target.channels(one), m)
+	r.options.Log.Info("digest sent by hand", "digest", one.Name, "receiver", one.Receiver)
+	return results, nil
+}
+
+// ErrUnknownChannel means that the receiver of a digest has no such channel.
+var ErrUnknownChannel = errors.New("unknown channel")
+
+// Test sends a digest at once, with a title that tells that it is a test. An empty channel means
+// all those of the receiver.
+func (r *Runner) Test(ctx context.Context, name, channel string) (map[string]Result, error) {
+	target, one, err := r.find(name)
+	if err != nil {
+		return nil, err
+	}
+	list := target.channels(one)
+	if channel != "" {
+		if list = slices.DeleteFunc(list, func(c alertmanager.Channel) bool { return c.String() != channel }); len(list) == 0 {
+			return nil, fmt.Errorf("%w: the receiver %q has no channel %q for a digest", ErrUnknownChannel, one.Receiver, channel)
+		}
+	}
+	m, err := r.write(ctx, target, one, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	m.Title = "[TEST] " + m.Title
+	results := sendAll(ctx, target, one, list, m)
+	r.options.Log.Info("test of a digest sent", "digest", one.Name, "receiver", one.Receiver)
+	return results, nil
+}
+
+// sendAll waits for the result of each channel.
+func sendAll(ctx context.Context, target Target, one Digest, channels []alertmanager.Channel, m Message) map[string]Result {
 	ctx, cancel := context.WithTimeout(ctx, tryTimeout)
 	defer cancel()
 	var (
@@ -366,11 +399,13 @@ func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, e
 		mu      sync.Mutex
 		results = map[string]Result{}
 	)
-	for _, channel := range target.channels(one) {
+	for _, channel := range channels {
 		wg.Go(func() {
-			result := Result{SentAt: time.Now().Round(0)}
+			var result Result
 			if err := target.Send(ctx, one.Receiver, channel, m); err != nil {
-				result = Result{Error: err.Error()}
+				result.Error = err.Error()
+			} else {
+				result.SentAt = time.Now().Round(0)
 			}
 			mu.Lock()
 			results[channel.String()] = result
@@ -378,8 +413,7 @@ func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, e
 		})
 	}
 	wg.Wait()
-	r.options.Log.Info("digest sent by hand", "digest", one.Name, "receiver", one.Receiver)
-	return results, nil
+	return results
 }
 
 // Status is the state of a digest.
