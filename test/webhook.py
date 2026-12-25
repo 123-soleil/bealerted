@@ -1,5 +1,5 @@
 """Receives notifications for the tests of the image and of the packages, and writes one
-line for each to the standard output: the alert and its status."""
+line for each to the standard output: the alert and its status. It also answers a version."""
 
 import http.server
 import json
@@ -13,6 +13,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             print(alert["labels"]["alertname"], alert["status"], flush=True)
         self.send_response(200)
         self.end_headers()
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"99.0.0")
 
     def log_message(self, *args):
         pass
