@@ -107,6 +107,14 @@ func (r rule) key(set model.LabelSet) model.Fingerprint {
 // MutedBy returns the identifier of a firing alert that mutes the one with these labels,
 // if any.
 func (i *Inhibitor) MutedBy(set model.LabelSet, now time.Time) []string {
+	if a := i.Source(set, now); a != nil {
+		return []string{a.Fingerprint().String()}
+	}
+	return nil
+}
+
+// Source returns a firing alert that mutes the one with these labels, or nil.
+func (i *Inhibitor) Source(set model.LabelSet, now time.Time) *alert.Alert {
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	for _, r := range i.rules {
@@ -115,9 +123,9 @@ func (i *Inhibitor) MutedBy(set model.LabelSet, now time.Time) []string {
 		}
 		// Alerts that match both sides do not mute each other, nor themselves.
 		both := r.Source.Matches(set)
-		for fingerprint, a := range r.sources[r.key(set)] {
+		for _, a := range r.sources[r.key(set)] {
 			if !a.ResolvedAt(now) && (!both || !r.Target.Matches(a.Labels)) {
-				return []string{fingerprint.String()}
+				return a
 			}
 		}
 	}

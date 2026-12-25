@@ -33,7 +33,7 @@ files you already have.
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
 | [Notifications](https://bealerted.github.io/docs/channels.html): all the channels of Alertmanager, such as email, Slack, Microsoft Teams, PagerDuty or Jira, and twelve more, such as Matrix, SMS, Signal, Google Chat or ntfy | Available |
 | [Test of a receiver](https://bealerted.github.io/docs/channels.html#test), with a command or in ba-ui | Available |
-| Silences, with `amtool` or the API, and inhibition | Available |
+| Silences, with `ba-tool`, `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
@@ -43,10 +43,30 @@ files you already have.
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
 
+## ba-utils
+
+bealerted works alone. The package `ba-utils` has the programs around it, like `vmutils` for
+VictoriaMetrics: same repository, same version, and each one only needs bealerted, never
+another program of the package.
+
+| Program | What it does | State |
+| ------- | ------------ | ----- |
+| `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
+| `ba-dashboard` | The alerts of one or several bealerted on a single page | Planned |
+| `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with your web widgets and images | Planned |
+| `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
+| `ba-status` | Public status page of your products, driven by the alerts | Planned |
+| `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
+| `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
+
+[Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
+Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
+also has `ba-tool`.
+
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no
-feature is held back for one.
+feature or program is held back for one.
 
 ## Quick start
 
@@ -60,6 +80,9 @@ For example, on Debian or Ubuntu:
 sudo apt install ./bealerted_*_amd64.deb ./ba-utils_*_amd64.deb
 bealerted --version
 ```
+
+[`ba-utils`](#ba-utils) is optional: it has `ba-tool`, which the next commands use. Up to 0.6.1,
+there is no such package, and `check` is a command of `bealerted`.
 
 To build from source instead, you need Go 1.26.12 or later, `make` and `git`:
 
@@ -136,6 +159,16 @@ curl http://localhost:8880/api/v2/alerts/groups
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 
+`ba-tool` also manages the alerts and the silences while it runs, and tells who would be
+notified of an alert, without sending it:
+
+```sh
+ba-tool alerts
+ba-tool add-silence team=db --for 2h --comment "Maintenance"
+ba-tool route HighLatency severity=page
+ba-tool status
+```
+
 While it runs, open <http://localhost:8880> to see ba-ui, its web interface.
 <http://localhost:8880/metrics> has the metrics of bealerted. After a change of the
 files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload`.
@@ -204,6 +237,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
   each channel, templates of the messages, test, failures
 - [High availability](https://bealerted.github.io/docs/high-availability.html): several
   instances that work together
+- [Other programs](https://bealerted.github.io/docs/programs.html): what `ba-utils` has and
+  will have
 - [Web interface](https://bealerted.github.io/docs/web-interface.html): the pages of
   ba-ui, and how to open it to other machines
 - [HTTP API and metrics](https://bealerted.github.io/docs/api.html): rules, alerts,

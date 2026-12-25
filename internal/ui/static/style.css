@@ -162,6 +162,7 @@ main { flex: 1; width: 100%; padding: 0.75rem; outline: none; }
 .source .items .item { margin-top: 0.6rem; border-radius: 3px 0 0 3px; }
 .source .items .item > .fold { min-height: 2.25rem; border-radius: 0; }
 .details { padding: 0.5rem 1.25rem 1.25rem; }
+.details h2 .badge { font-size: 0.8rem; vertical-align: middle; }
 .details h3 { margin: 1rem 0 0.5rem; font-size: inherit; text-align: center; }
 .facts { display: grid; grid-template-columns: minmax(8rem, 16.5rem) minmax(0, 1fr); gap: 0.75rem 0; margin: 0; }
 .facts dt { padding: 0.1rem 0.5rem; }
@@ -275,14 +276,15 @@ legend { margin-bottom: 0.9rem; padding: 0; font-weight: 700; }
 .toast { position: fixed; right: 1rem; bottom: 1rem; z-index: 9; max-width: min(30rem, calc(100vw - 2rem)); padding: 0.7rem 1rem; border-radius: 6px; background: #323232; color: #fff; box-shadow: var(--popper); overflow-wrap: anywhere; }
 .toast:empty { display: none; }
 
-@media (max-width: 74rem) {
+@media (max-width: 90rem) { .control .wide { display: none; } }
+@media (max-width: 79.5rem) {
   .header { flex-wrap: wrap; gap: 0.5rem; padding: 0.6rem 0.75rem; }
   .logo { margin: 0; }
   .controls { gap: 0.35rem; }
   .menu-button { display: flex !important; }
   .header nav { display: none; order: 9; flex-direction: column; width: 100%; }
   .header nav.open { display: flex; }
-  .control .wide, .logo small { display: none; }
+  .logo small { display: none; }
   main { padding: 0.5rem; }
   .field { flex: 1 1 9rem; min-width: 0; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 0.25rem; }

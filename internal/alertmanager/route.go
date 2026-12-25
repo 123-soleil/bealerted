@@ -11,6 +11,7 @@ import (
 
 	"github.com/prometheus/alertmanager/matcher/parse"
 	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/alertmanager/timeinterval"
 	"github.com/prometheus/common/model"
 	"go.yaml.in/yaml/v3"
 
@@ -223,4 +224,31 @@ func (r *Route) Match(set model.LabelSet) []*Route {
 		return []*Route{r}
 	}
 	return all
+}
+
+// GroupLabels returns the labels that identify the group of an alert.
+func (r *Route) GroupLabels(all model.LabelSet) model.LabelSet {
+	if r.GroupByAll {
+		return maps.Clone(all)
+	}
+	set := model.LabelSet{}
+	for _, name := range r.GroupBy {
+		if value, exists := all[model.LabelName(name)]; exists {
+			set[model.LabelName(name)] = value
+		}
+	}
+	return set
+}
+
+// MutedBy returns the names of the time intervals that mute the route.
+func (r *Route) MutedBy(intervals *timeinterval.Intervener, now time.Time) []string {
+	// The names are checked when the configuration is read.
+	var names []string
+	if len(r.ActiveTimeIntervals) > 0 {
+		if active, _ := intervals.ContainsTime(r.ActiveTimeIntervals, now); !active {
+			names = slices.Clone(r.ActiveTimeIntervals)
+		}
+	}
+	_, muted, _ := intervals.Mutes(r.MuteTimeIntervals, now)
+	return append(names, muted...)
 }
