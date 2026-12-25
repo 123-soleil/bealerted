@@ -255,6 +255,8 @@ rect.lost { fill: var(--critical); }
 
 dialog { width: min(46rem, calc(100vw - 1.5rem)); max-height: calc(100vh - 3rem); padding: 0; border: 0; border-radius: 8px; background: var(--block); color: var(--text); box-shadow: var(--popper); }
 dialog::backdrop { background: #0000008c; }
+.logged-out main { visibility: hidden; }
+.user { align-self: center; max-width: 12rem; overflow: hidden; color: var(--text-2); font-size: 0.85rem; text-overflow: ellipsis; white-space: nowrap; }
 dialog.small { width: min(24rem, calc(100vw - 1.5rem)); }
 .dialog-title { display: flex; align-items: center; justify-content: space-between; padding: 0.6rem 0.75rem 0.6rem 1rem; border-bottom: 1px solid var(--border); }
 .dialog-title h2 { margin: 0; font-size: 1rem; }

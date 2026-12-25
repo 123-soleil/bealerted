@@ -24,6 +24,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/bealerted/bealerted/internal/accounts"
 	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/web"
 	"github.com/bealerted/bealerted/internal/webconfig"
@@ -33,6 +34,8 @@ import (
 type Config interface {
 	// Section returns the settings of the HTTP server.
 	Section() webconfig.Section
+	// Accounts returns the users that can log in, or nil if the program has no accounts.
+	Accounts() *accounts.Config
 	// Check finds what cannot work, without connecting to anything.
 	Check() error
 	// Summary describes a valid configuration in a few words.
@@ -114,7 +117,17 @@ func (p Program[C]) prepare(path string, log *slog.Logger) (C, *webconfig.Web, e
 	}
 	section := c.Section()
 	protection, err := webconfig.LoadFor(path, section.WebFile, section.WebInline, log)
+	if err == nil && c.Accounts() != nil && protection.Users() > 0 {
+		err = fmt.Errorf("%s: accounts cannot be used with basic_auth_users: move these users to accounts", path)
+	}
 	return c, protection, errors.Join(err, c.Check())
+}
+
+func users(c Config) int {
+	if a := c.Accounts(); a != nil {
+		return len(a.Users)
+	}
+	return 0
 }
 
 func (p Program[C]) check(path string, stdout io.Writer) error {
@@ -122,7 +135,7 @@ func (p Program[C]) check(path string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(stdout, "%s: valid, %s, HTTPS: %t, users: %d\n", path, c.Summary(), protection.TLS(), protection.Users())
+	_, err = fmt.Fprintf(stdout, "%s: valid, %s, HTTPS: %t, users: %d\n", path, c.Summary(), protection.TLS(), protection.Users()+users(c))
 	return err
 }
 
@@ -133,6 +146,8 @@ type running[C Config] struct {
 	web     *webconfig.Web
 	log     *slog.Logger
 	service Service[C]
+	// accounts is nil if the program has none.
+	accounts *accounts.Accounts
 	// section has the current settings of the HTTP server.
 	section atomic.Pointer[webconfig.Section]
 	// reloadFailed tells whether the last reload failed.
@@ -155,12 +170,15 @@ func (p Program[C]) run(ctx context.Context, path, version string, log *slog.Log
 	}
 	r := &running[C]{Program: p, path: path, web: protection, log: log, service: p.New(Host{version, log, protection})}
 	r.section.Store(&section)
+	if a := c.Accounts(); a != nil {
+		r.accounts = accounts.New(p.Name, a, log)
+	}
 	if err := r.service.Update(ctx, c); err != nil {
 		web.CloseAll(listeners)
 		return err
 	}
 	var wg sync.WaitGroup
-	web.Serve(ctx, &wg, r.handler(version), protection, log, listeners...)
+	web.Serve(ctx, &wg, r.handler(version), protection, users(c), log, listeners...)
 	log.Info("started", "configuration", c.Summary())
 	for {
 		select {
@@ -194,6 +212,9 @@ func (r *running[C]) reload(ctx context.Context) (err error) {
 			changed = append(changed, name)
 		}
 	}
+	if (c.Accounts() == nil) != (r.accounts == nil) {
+		changed = append(changed, "accounts") // An error in the file must not open the access.
+	}
 	if len(changed) > 0 {
 		slices.Sort(changed)
 		return fmt.Errorf("%s: a restart is needed to change %s", r.path, strings.Join(changed, ", "))
@@ -203,6 +224,9 @@ func (r *running[C]) reload(ctx context.Context) (err error) {
 	}
 	if err := r.service.Update(ctx, c); err != nil {
 		return err
+	}
+	if r.accounts != nil {
+		r.accounts.Update(c.Accounts())
 	}
 	r.section.Store(&section)
 	return nil
@@ -220,7 +244,7 @@ func (r *running[C]) handler(version string) http.Handler {
 	}
 	health := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
 	// Web pages of other sites must not change anything.
-	protected := http.NewCrossOriginProtection().Handler(mux)
+	protected := http.NewCrossOriginProtection().Handler(r.identified(mux, health))
 	return r.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if !health(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
 			web.RefuseHost(w)
@@ -228,6 +252,20 @@ func (r *running[C]) handler(version string) http.Handler {
 		}
 		protected.ServeHTTP(w, request)
 	}), func(request *http.Request) bool { return health(request) || r.service.Public(request) })
+}
+
+// identified adds to each request who sends it: see accounts.From.
+func (r *running[C]) identified(next http.Handler, open func(*http.Request) bool) http.Handler {
+	if r.accounts != nil {
+		return r.accounts.Handler(next, open)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		who := accounts.Identity{Editor: true}
+		if r.web.Users() > 0 { // Otherwise anyone can send a name.
+			who.Name, _, _ = request.BasicAuth()
+		}
+		next.ServeHTTP(w, accounts.With(request, who))
+	})
 }
 
 func (r *running[C]) metrics(version string) http.Handler {

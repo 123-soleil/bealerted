@@ -5,7 +5,6 @@ package webconfig
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -23,7 +22,6 @@ import (
 	"time"
 
 	"go.yaml.in/yaml/v3"
-	"golang.org/x/crypto/bcrypt"
 	"golang.org/x/time/rate"
 
 	"github.com/bealerted/bealerted/internal/document"
@@ -40,8 +38,6 @@ type Web struct {
 	section string
 	log     *slog.Logger
 	current atomic.Pointer[settings]
-	// hashing limits the passwords checked at the same time, as this is slow on purpose.
-	hashing chan struct{}
 
 	// mu protects what follows.
 	mu      sync.Mutex
@@ -54,16 +50,15 @@ type Web struct {
 // while it is written never opens the access.
 type protection struct{ tls, clients, passwords bool }
 
-// settings is the content of the files. It does not change, except the known passwords.
+// settings is the content of the files. It does not change.
 type settings struct {
 	protection
 	tls     *tls.Config
 	headers map[string]string
 	limiter *rate.Limiter
 	// users has the hash of the password of each user.
-	users map[string]string
-	// known has the last valid password of each user, not to compute its hash each time.
-	known sync.Map
+	users     map[string]string
+	passwords *Passwords
 }
 
 // Load reads the file, and the certificates that it names.
@@ -83,7 +78,7 @@ func LoadFor(configFile, webFile string, inline bool, log *slog.Logger) (*Web, e
 
 // LoadSection is like Load for a file where the settings are in a section, next to others.
 func LoadSection(path, section string, log *slog.Logger) (*Web, error) {
-	w := &Web{path: path, section: section, log: log, hashing: make(chan struct{}, 1), checked: time.Now()}
+	w := &Web{path: path, section: section, log: log, checked: time.Now()}
 	s, seen, err := load(path, section)
 	if err != nil {
 		return nil, err
@@ -179,7 +174,7 @@ func (w *Web) Handler(next http.Handler, open func(*http.Request) bool) http.Han
 		case s.limiter != nil && !s.limiter.Allow():
 			http.Error(rw, "too many requests", http.StatusTooManyRequests)
 			return
-		case len(s.users) > 0 && !w.allowed(s, r):
+		case len(s.users) > 0 && !s.allowed(r):
 			rw.Header().Set("WWW-Authenticate", `Basic realm="bealerted", charset="UTF-8"`)
 			http.Error(rw, "a valid user name and password are required", http.StatusUnauthorized)
 			return
@@ -188,29 +183,9 @@ func (w *Web) Handler(next http.Handler, open func(*http.Request) bool) http.Han
 	})
 }
 
-func (w *Web) allowed(s *settings, r *http.Request) bool {
+func (s *settings) allowed(r *http.Request) bool {
 	user, password, ok := r.BasicAuth()
-	if !ok {
-		return false
-	}
-	hashed, exists := s.users[user]
-	if !exists {
-		// It takes the same time as for a user that exists, not to tell which ones do.
-		hashed = s.users[slices.Min(slices.Collect(maps.Keys(s.users)))]
-	} else if known, ok := s.known.Load(user); ok && subtle.ConstantTimeCompare([]byte(known.(string)), []byte(password)) == 1 {
-		return true
-	}
-	select {
-	case w.hashing <- struct{}{}:
-		defer func() { <-w.hashing }()
-	case <-r.Context().Done():
-		return false
-	}
-	if bcrypt.CompareHashAndPassword([]byte(hashed), []byte(password)) != nil || !exists {
-		return false
-	}
-	s.known.Store(user, password)
-	return true
+	return ok && s.passwords.Valid(r.Context(), user, password)
 }
 
 func requiredByHTTP2(cipher uint16) bool {
@@ -323,14 +298,12 @@ func (p *parser) settings(root *yaml.Node, s *settings, section bool) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.users)) {
-		if name == "" || strings.Contains(name, ":") {
-			p.Errorf(found["basic_auth_users"], "invalid user name %q: it must not be empty nor contain a colon", name)
-		}
-		if _, err := bcrypt.Cost([]byte(s.users[name])); err != nil {
-			p.Errorf(found["basic_auth_users"], "the password of the user %q must be a bcrypt hash", name)
+		if err := CheckUser(name, s.users[name]); err != nil {
+			p.Errorf(found["basic_auth_users"], "%w", err)
 		}
 	}
-	s.passwords = len(s.users) > 0
+	s.protection.passwords = len(s.users) > 0
+	s.passwords = NewPasswords(s.users)
 }
 
 // allowedHeaders are the headers of the format, with their possible values if limited.

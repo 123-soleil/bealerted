@@ -82,6 +82,12 @@ servers:
 refresh_interval: 15s
 group_by: [alertname] # the labels that make a card
 read_only: false # true refuses to change the silences
+accounts: # optional: who can log in
+  session_duration: 7d
+  users:
+    - name: alice
+      password_hash: HASH_OF_ALICE # htpasswd -nBC 10 alice
+      role: editor # changes the silences; a viewer, the default, only reads
 web:
   listen: localhost:8881
 ```
@@ -107,8 +113,13 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
 - If a server no longer answers, the page says it and keeps its last alerts: an outage never looks
   like a quiet day.
 - A silence is created, changed or ended on one or several servers at once. The page tells which one
-  refused, and only asks this one again. If the page has passwords, the author is the person who is
+  refused, and only asks this one again. If the page has accounts or passwords, the author is the person who is
   logged in.
+- With `accounts`, the page has a form to log in, and a button to log out. The sessions are only in
+  memory: a restart asks to log in again. Programs, such as the Prometheus that reads `/metrics`,
+  send the name and the password of an account with HTTP basic authentication. Use HTTPS, here or on
+  a proxy. The `basic_auth_users` of `web` remain possible instead: everyone can then change the
+  silences, and the browser asks for the password.
 - The filters are in the address of the page, so that each team has its own link.
 - The level of a card comes from the label `level`, or else `severity`: `critical` or `page`,
   `high` or `error`, `medium` or `warning`, `low` or `info`.
