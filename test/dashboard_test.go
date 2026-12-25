@@ -19,7 +19,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/dashboard"
+	"github.com/bealerted/bealerted/internal/watch"
 )
 
 func baDashboard(ctx context.Context, stderr io.Writer, args ...string) (code int, stdout string) {
@@ -28,7 +30,7 @@ func baDashboard(ctx context.Context, stderr io.Writer, args ...string) (code in
 	return code, out.String()
 }
 
-// board is a ba-dashboard that runs.
+// board is a ba-dashboard that runs, or another program with the same kind of configuration.
 type board struct {
 	t            *testing.T
 	config, url  string
@@ -39,6 +41,11 @@ type board struct {
 
 func startBoard(t *testing.T, servers string, more ...string) *board {
 	t.Helper()
+	return startProgram(t, dashboard.Run, servers, more...)
+}
+
+func startProgram(t *testing.T, run command.Runner, servers string, more ...string) *board {
+	t.Helper()
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +55,7 @@ func startBoard(t *testing.T, servers string, more ...string) *board {
 	b := &board{t: t, config: filepath.Join(t.TempDir(), "board.yml"), url: "http://" + address, logs: &safeBuffer{}, client: &http.Client{Timeout: 5 * time.Second}}
 	b.configure(servers, more...)
 	stop := runInBackground(func(ctx context.Context) {
-		if code, _ := baDashboard(ctx, b.logs, "run", "--config", b.config); code != 0 {
+		if code := run(ctx, []string{"run", "--config", b.config}, "1.2.3", io.Discard, b.logs); code != 0 {
 			t.Errorf("code %d: %s", code, b.logs)
 		}
 	})
@@ -579,10 +586,10 @@ func (b *board) post(path, body string, headers ...string) (int, string) {
 }
 
 // silence sends a silence of the alerts named A to servers, and returns the results.
-func (b *board) silence(comment string, targets ...dashboard.Target) []dashboard.ChangeResult {
+func (b *board) silence(comment string, targets ...watch.Target) []dashboard.ChangeResult {
 	b.t.Helper()
 	body, err := json.Marshal(dashboard.Change{
-		Targets: targets, Matchers: []dashboard.Matcher{{Name: "alertname", Value: "A"}}, StartsAt: time.Now(), EndsAt: time.Now().Add(time.Hour), CreatedBy: "alex", Comment: comment,
+		Targets: targets, Matchers: []watch.Matcher{{Name: "alertname", Value: "A"}}, StartsAt: time.Now(), EndsAt: time.Now().Add(time.Hour), CreatedBy: "alex", Comment: comment,
 	})
 	if err != nil {
 		b.t.Fatal(err)
@@ -599,7 +606,7 @@ func (b *board) results(status int, answer string) (results []dashboard.ChangeRe
 	return results
 }
 
-func (b *board) end(targets ...dashboard.Target) []dashboard.ChangeResult {
+func (b *board) end(targets ...watch.Target) []dashboard.ChangeResult {
 	b.t.Helper()
 	body, err := json.Marshal(dashboard.Change{Targets: targets, CreatedBy: "sam"})
 	if err != nil {
@@ -624,7 +631,7 @@ func TestDashboardSilences(t *testing.T) {
 	}
 
 	// Each server gives its result. The page has it at once, without a wait.
-	results := b.silence("one", dashboard.Target{Server: "paris"}, dashboard.Target{Server: "lyon"}, dashboard.Target{Server: "rules"}, dashboard.Target{Server: "gone"})
+	results := b.silence("one", watch.Target{Server: "paris"}, watch.Target{Server: "lyon"}, watch.Target{Server: "rules"}, watch.Target{Server: "gone"})
 	if results[0].Error != "" || results[1].Error != "" || results[0].ID == "" || !strings.Contains(results[2].Error, "only evaluates rules") || !strings.Contains(results[3].Error, "refused") {
 		t.Fatalf("results = %+v", results)
 	}
@@ -632,7 +639,7 @@ func TestDashboardSilences(t *testing.T) {
 	if got := summary(page); got != "B firing: rules=firing\nA silenced: paris=silenced lyon=silenced" {
 		t.Errorf("alerts = %s", got)
 	}
-	targets := []dashboard.Target{results[0].Target, results[1].Target}
+	targets := []watch.Target{results[0].Target, results[1].Target}
 	if len(page.Silences) != 1 || !slices.Equal(page.Silences[0].Targets, targets) || page.Silences[0].CreatedBy != "alex" || page.Silences[0].State != "active" {
 		t.Fatalf("silences = %+v", page.Silences)
 	}
@@ -651,7 +658,7 @@ func TestDashboardSilences(t *testing.T) {
 	if page := b.page(); len(page.Silences) != 1 || !slices.Equal(page.Silences[0].Targets, targets[:1]) || page.Alerts[1].State != "firing" {
 		t.Errorf("page = %+v", page)
 	}
-	unknown := dashboard.Target{Server: "paris", ID: "00000000-0000-0000-0000-000000000000"}
+	unknown := watch.Target{Server: "paris", ID: "00000000-0000-0000-0000-000000000000"}
 	if results := b.end(unknown); results[0].Error != "this silence no longer exists" {
 		t.Errorf("results = %+v", results)
 	}
@@ -709,7 +716,7 @@ func TestDashboardAuthor(t *testing.T) {
 	b := startBoard(t, servers, `, basic_auth_users: {robin: "`+hashed(t, "hello")+`"}`)
 	b.user, b.passwd = "robin", "hello"
 	waitFor(t, "the first answer", func() bool { return b.states() == "a=up" })
-	if results := b.silence("x", dashboard.Target{Server: "a"}); results[0].Error != "" {
+	if results := b.silence("x", watch.Target{Server: "a"}); results[0].Error != "" {
 		t.Fatalf("results = %+v", results)
 	}
 	if s := b.page().Silences; len(s) != 1 || s[0].CreatedBy != "robin" {
@@ -754,14 +761,14 @@ func TestDashboardSilenceCluster(t *testing.T) {
 	t.Cleanup(proxy.Close)
 	b := startBoard(t, `servers: [{name: a, urls: ["`+proxy.URL+`", "`+r.url+`"]}]`)
 	waitFor(t, "the first answer", func() bool { return b.states() == "a=up" })
-	if results := b.silence("x", dashboard.Target{Server: "a"}); !strings.Contains(results[0].Error, "502") || sent.Load() != 1 || len(b.page().Silences) != 0 {
+	if results := b.silence("x", watch.Target{Server: "a"}); !strings.Contains(results[0].Error, "502") || sent.Load() != 1 || len(b.page().Silences) != 0 {
 		t.Errorf("results = %+v, sent %d times", results, sent.Load())
 	}
-	if results := b.silence("x", dashboard.Target{Server: "a"}); !strings.Contains(results[0].Error, "reset") || sent.Load() != 2 || len(b.page().Silences) != 0 {
+	if results := b.silence("x", watch.Target{Server: "a"}); !strings.Contains(results[0].Error, "reset") || sent.Load() != 2 || len(b.page().Silences) != 0 {
 		t.Errorf("results = %+v, sent %d times", results, sent.Load())
 	}
 	proxy.Close()
-	if results := b.silence("x", dashboard.Target{Server: "a"}); results[0].Error != "" {
+	if results := b.silence("x", watch.Target{Server: "a"}); results[0].Error != "" {
 		t.Errorf("results = %+v", results)
 	}
 	if s := b.page().Silences; len(s) != 1 || s[0].Targets[0].Server != "a" {

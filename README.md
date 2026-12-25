@@ -53,7 +53,7 @@ another program of the package.
 | ------- | ------------ | ----- |
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
-| `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with your web widgets and images | Planned |
+| `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [In progress](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
@@ -113,6 +113,34 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
   `high` or `error`, `medium` or `warning`, `low` or `info`.
 - `web` has the same settings as in bealerted: passwords, HTTPS, a Unix socket, `allowed_hosts`.
   `SIGHUP` reloads the file, and `/metrics` tells whether each server answers.
+
+### ba-display
+
+The same alerts for the screens where nobody can click or scroll. The widgets and the images for
+other web pages come next. It is not released yet: build it with `make build`.
+
+```yaml
+# ba-display.yml
+servers: # as for ba-dashboard
+  - { name: paris, url: "http://localhost:8880" }
+screens: # without them, a single one with all the alerts
+  - name: office # http://localhost:8882/ba-display/office
+    title: Office
+  - name: web
+    title: Web team
+    matchers: ['team="web"']
+    min_level: medium # hides the low ones, and those without a level
+    group_by: [alertname, service] # the labels that make a card
+    turn_pages: 20s # shows all the cards, one page after the other
+    theme: light # or dark, the default
+web:
+  listen: localhost:8882
+```
+
+- The cards are as large as they can be while all of them fit. If there are too many, the most
+  serious ones stay and a number tells how many others there are, unless `turn_pages` is set.
+- The screen says when a server, or ba-display itself, no longer answers. It never shows an address.
+- A screen stays open for months: after an upgrade, it loads its new files by itself.
 
 ## Fully open source
 

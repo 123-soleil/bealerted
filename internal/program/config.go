@@ -1,0 +1,45 @@
+package program
+
+import (
+	"os"
+	"path/filepath"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/webconfig"
+)
+
+// ReadFile reads a configuration file, which has a single YAML document. Relative paths start
+// from the directory of the file. It returns all the problems at once, without the secrets.
+func ReadFile(path string, read func(p *document.Parser, directory string, root *yaml.Node)) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	p := document.NewParser(path)
+	documents := 0
+	p.Read(data, func(root *yaml.Node) {
+		if documents++; documents > 1 {
+			p.Errorf(root, "the configuration must be a single YAML document")
+			return
+		}
+		read(p, filepath.Dir(path), root)
+	})
+	if documents == 0 && p.Count() == 0 {
+		p.Errorf(nil, "servers must have at least one server")
+	}
+	return p.Err()
+}
+
+// WebSection reads the section web of a program whose only purpose is to be opened. Listen is
+// its default address.
+func WebSection(p *document.Parser, directory string, n *yaml.Node, listen string) webconfig.Section {
+	s := webconfig.ParseSection(p, directory, n)
+	if s.Listen == nil {
+		s.Listen = &listen
+	} else if *s.Listen == "" && s.Socket == "" {
+		p.Errorf(n, "web needs listen or socket: without them, nobody can open the page")
+	}
+	return s
+}

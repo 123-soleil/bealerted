@@ -1,4 +1,6 @@
-package dashboard
+// Package watch reads the alerts and the silences of several servers again and again, and gathers
+// them. A server is a bealerted, or an Alertmanager.
+package watch
 
 import (
 	"cmp"
@@ -15,10 +17,10 @@ import (
 	"time"
 )
 
-// levels are those of the label level of bealerted, from the most serious one. The other words
+// Levels are those of the label level of bealerted, from the most serious one. The other words
 // are common in the rules of Prometheus.
 var (
-	levels    = []string{"critical", "high", "medium", "low"}
+	Levels    = []string{"critical", "high", "medium", "low"}
 	sameLevel = map[string]string{"page": "critical", "error": "high", "warning": "medium", "info": "low"}
 )
 
@@ -26,7 +28,7 @@ var (
 func levelOf(labels map[string]string) string {
 	for _, name := range []string{"level", "severity"} {
 		value := strings.ToLower(labels[name])
-		if value = cmp.Or(sameLevel[value], value); slices.Contains(levels, value) {
+		if value = cmp.Or(sameLevel[value], value); slices.Contains(Levels, value) {
 			return value
 		}
 	}
@@ -85,40 +87,52 @@ type ServerStatus struct {
 	Alerts   int       `json:"alerts"`
 }
 
-// Page is what the page shows.
-type Page struct {
-	Version string   `json:"version"`
-	GroupBy []string `json:"groupBy"`
-	// ReadOnly tells that the silences cannot be changed.
-	ReadOnly bool           `json:"readOnly"`
-	Servers  []ServerStatus `json:"servers"`
+// State is what is known of all the servers.
+type State struct {
+	Servers []ServerStatus
 	// Alerts are sorted: the most serious and the most recent ones first.
-	Alerts []*Alert `json:"alerts"`
+	Alerts []*Alert
 	// Silences are those that are not over, the first to end first.
-	Silences []*PageSilence `json:"silences"`
+	Silences []*MergedSilence
 }
 
-// watcher reads the alerts of the servers again and again.
-type watcher struct {
-	version string
-	log     *slog.Logger
+// Watcher reads the alerts of the servers.
+type Watcher struct {
+	log *slog.Logger
+	// changed gets each new state. It must be quick, and not use the watcher.
+	changed func(State)
 
 	// loops has the goroutines of the current servers, which stop ends.
 	loops sync.WaitGroup
 	stop  context.CancelFunc
 
 	mu      sync.Mutex
-	config  *Config
-	sources []*source
-	// content is the page in JSON, and etag its hash.
-	content []byte
-	etag    string
+	sources []*Source
 }
 
-// update watches the servers of a configuration, instead of the previous ones. What is known
-// of a server that does not change remains.
-func (w *watcher) update(ctx context.Context, c *Config) error {
-	sources := make([]*source, len(c.Servers))
+// New returns a watcher without any server.
+func New(log *slog.Logger, changed func(State)) *Watcher {
+	return &Watcher{log: log, changed: changed}
+}
+
+// Wait returns once the reads have stopped, after the end of the context of Update.
+func (w *Watcher) Wait() { w.loops.Wait() }
+
+// Source returns a server by its name, or nil.
+func (w *Watcher) Source(name string) *Source {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if i := slices.IndexFunc(w.sources, func(s *Source) bool { return s.server.Name == name }); i >= 0 {
+		return w.sources[i]
+	}
+	return nil
+}
+
+// Update watches the servers of a configuration, instead of the previous ones. What is known
+// of a server that does not change remains. Once nothing can fail, before is called, then the
+// function of New.
+func (w *Watcher) Update(ctx context.Context, c Config, before func()) error {
+	sources := make([]*Source, len(c.Servers))
 	for i, server := range c.Servers {
 		var err error
 		if sources[i], err = newSource(server); err != nil {
@@ -138,7 +152,8 @@ func (w *watcher) update(ctx context.Context, c *Config) error {
 			}
 		}
 	}
-	w.config, w.sources = c, sources
+	w.sources = sources
+	before()
 	w.render()
 	w.mu.Unlock()
 	ctx, w.stop = context.WithCancel(ctx)
@@ -148,7 +163,7 @@ func (w *watcher) update(ctx context.Context, c *Config) error {
 	return nil
 }
 
-func (w *watcher) watch(ctx context.Context, s *source, interval time.Duration) {
+func (w *Watcher) watch(ctx context.Context, s *Source, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	var done chan struct{}
@@ -173,7 +188,7 @@ func (w *watcher) watch(ctx context.Context, s *source, interval time.Duration) 
 
 // store keeps the last alerts of a server that no longer answers: nothing tells that they are
 // over.
-func (w *watcher) store(s *source, a answer, err error) {
+func (w *Watcher) store(s *Source, a answer, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	r := &s.result
@@ -205,35 +220,23 @@ func (r *result) state() string {
 	return "up"
 }
 
-// render writes the page once for everyone. The lock must be held.
-func (w *watcher) render() {
-	page := Page{Version: w.version, GroupBy: w.config.GroupBy, ReadOnly: w.config.ReadOnly, Servers: []ServerStatus{}, Alerts: merge(w.sources), Silences: mergeSilences(w.sources)}
+// render tells the new state. The lock must be held.
+func (w *Watcher) render() {
+	state := State{Servers: []ServerStatus{}, Alerts: merge(w.sources), Silences: mergeSilences(w.sources)}
 	for _, s := range w.sources {
 		r := &s.result
 		one := ServerStatus{Name: s.server.Name, ExternalURL: s.server.External, Version: r.version, State: r.state(), Error: r.err, FailedAt: r.failedAt, CanSilence: r.canSilence, Alerts: len(r.alerts)}
 		if r.err != "" {
 			one.ReadAt = r.readAt
 		}
-		page.Servers = append(page.Servers, one)
+		state.Servers = append(state.Servers, one)
 	}
-	content, err := json.Marshal(page)
-	if err != nil {
-		w.log.Error("the page cannot be written", "error", err)
-		return
-	}
-	sum := sha256.Sum256(content)
-	w.content, w.etag = content, `"`+hex.EncodeToString(sum[:8])+`"`
-}
-
-func (w *watcher) page() (content []byte, etag string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.content, w.etag
+	w.changed(state)
 }
 
 // merge gathers the alerts of the servers: those with the same labels are the same one. What
 // the servers that answer tell wins over what the others told.
-func merge(sources []*source) []*Alert {
+func merge(sources []*Source) []*Alert {
 	type entry struct {
 		*Alert
 		key string
@@ -277,7 +280,7 @@ func merge(sources []*source) []*Alert {
 		}
 	}
 	entries := slices.SortedFunc(maps.Values(found), func(a, b entry) int {
-		return cmp.Or(cmp.Compare(rank(levels, a.Level), rank(levels, b.Level)), b.StartsAt.Compare(a.StartsAt), strings.Compare(a.key, b.key))
+		return cmp.Or(cmp.Compare(rank(Levels, a.Level), rank(Levels, b.Level)), b.StartsAt.Compare(a.StartsAt), strings.Compare(a.key, b.key))
 	})
 	alerts := make([]*Alert, len(entries))
 	for i, e := range entries {

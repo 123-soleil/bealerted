@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+New:
+
+- `ba-display`, first part: screens that show the alerts of one or several bealerted, or
+  Alertmanager, where nobody can click or scroll.
+
 ## 0.8.0 - 2026-12-25
 
 `ba-dashboard`, the second of the
