@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/dashboard"
 	"github.com/bealerted/bealerted/internal/watch"
 )
@@ -29,7 +30,7 @@ func baDashboard(ctx context.Context, stderr io.Writer, args ...string) (code in
 	return code, out.String()
 }
 
-// board is a ba-dashboard that runs.
+// board is a ba-dashboard that runs, or another program with the same kind of configuration.
 type board struct {
 	t            *testing.T
 	config, url  string
@@ -40,6 +41,11 @@ type board struct {
 
 func startBoard(t *testing.T, servers string, more ...string) *board {
 	t.Helper()
+	return startProgram(t, dashboard.Run, servers, more...)
+}
+
+func startProgram(t *testing.T, run command.Runner, servers string, more ...string) *board {
+	t.Helper()
 	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +55,7 @@ func startBoard(t *testing.T, servers string, more ...string) *board {
 	b := &board{t: t, config: filepath.Join(t.TempDir(), "board.yml"), url: "http://" + address, logs: &safeBuffer{}, client: &http.Client{Timeout: 5 * time.Second}}
 	b.configure(servers, more...)
 	stop := runInBackground(func(ctx context.Context) {
-		if code, _ := baDashboard(ctx, b.logs, "run", "--config", b.config); code != 0 {
+		if code := run(ctx, []string{"run", "--config", b.config}, "1.2.3", io.Discard, b.logs); code != 0 {
 			t.Errorf("code %d: %s", code, b.logs)
 		}
 	})

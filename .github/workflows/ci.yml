@@ -207,7 +207,7 @@ jobs:
         run: make build licenses package
 
       - name: Install the RPM package
-        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && id ba-dashboard && bealerted version && ba-tool version && ba-dashboard version'
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && id ba-dashboard && bealerted version && ba-tool version && ba-dashboard version && ba-display version'
 
       # The runner has a real systemd.
       - name: Install, upgrade and remove the Debian package

@@ -1,0 +1,219 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/display"
+)
+
+func baDisplay(ctx context.Context, stderr io.Writer, args ...string) (code int, stdout string) {
+	var out bytes.Buffer
+	code = display.Run(ctx, args, "1.2.3", &out, stderr)
+	return code, out.String()
+}
+
+func (b *board) view(name string) display.View {
+	b.t.Helper()
+	response, body := b.ask("GET", "/api/ba-display/v1/screens/"+name)
+	var v display.View
+	if err := json.Unmarshal([]byte(body), &v); err != nil || response.StatusCode != 200 {
+		b.t.Fatalf("status %d, %v: %s", response.StatusCode, err, body)
+	}
+	return v
+}
+
+// cards writes the cards of a screen, such as "Disk critical 2 (host: a) [paris]".
+func cards(v display.View) []string {
+	lines := []string{}
+	for _, c := range v.Cards {
+		line := fmt.Sprintf("%s %s %d", c.Name, c.Level, c.Alerts)
+		for _, l := range c.Labels {
+			line += " " + l.Name + "=" + l.Value
+		}
+		line += " " + strings.Join(c.Servers, ",")
+		if c.Outdated {
+			line += " outdated"
+		}
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func TestDisplayScreens(t *testing.T) {
+	const at = "2026-01-01T10:00:00Z"
+	paris := newFakeServer(t, "["+fakeGroup("ops",
+		fakeAlert(`{"alertname":"Disk","host":"a","team":"infra","severity":"page"}`, at, free),
+		fakeAlert(`{"alertname":"Disk","host":"b","team":"infra","severity":"warning"}`, "2026-01-01T09:00:00Z", free),
+		fakeAlert(`{"alertname":"Slow","team":"web","level":"low"}`, at, free),
+		fakeAlert(`{"alertname":"Odd","team":"web"}`, at, free),
+		fakeAlert(`{"alertname":"Quiet","team":"web","level":"high"}`, at, oneSilence),
+	)+"]")
+	// The same alert, muted there: only paris makes it fire.
+	lyon := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Slow","team":"web","level":"low"}`, at, oneSilence))+"]")
+	b := startProgram(t, display.Run, `servers: [{name: paris, url: "`+paris.URL+`/prefix"}, {name: lyon, url: "`+lyon.URL+`/prefix"}]
+screens:
+  - name: all
+  - {name: infra, title: Infrastructure, matchers: ['team="infra"', 'host=~"a|b"'], group_by: [team, alertname], turn_pages: 10s, theme: light}
+  - {name: serious, min_level: medium, group_by: []}
+  - {name: hosts, group_by: [host]}
+`)
+	waitFor(t, "both answers", func() bool {
+		return !slices.ContainsFunc(b.view("all").Servers, func(s display.Server) bool { return s.State != "up" })
+	})
+	for name, want := range map[string][]string{
+		"all":     {"Disk critical 2 team=infra paris", "Slow low 1 team=web paris", "Odd  1 team=web paris"},
+		"infra":   {"team: infra, Disk critical 2 paris"},
+		"serious": {"All the alerts critical 2 alertname=Disk team=infra paris"},
+		"hosts":   {"host: a critical 1 alertname=Disk team=infra paris", "host: b medium 1 alertname=Disk team=infra paris", "Other alerts low 2 team=web paris"},
+	} {
+		if got := cards(b.view(name)); !slices.Equal(got, want) {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	v := b.view("all")
+	if v.Alerts != 4 || v.Muted != 1 || v.Total != 3 || fmt.Sprint(v.Levels) != "map[critical:1 low:1 medium:1 none:1]" || v.Title != "Alerts" || v.Theme != "dark" || v.TurnPages != 0 || v.Version != "1.2.3" {
+		t.Errorf("all = %+v", v)
+	}
+	if start := v.Cards[0].StartsAt; !start.Equal(time.Date(2026, 1, 1, 9, 0, 0, 0, time.UTC)) {
+		t.Errorf("start = %s, want the one of the first alert", start)
+	}
+	if v := b.view("infra"); v.Title != "Infrastructure" || v.Theme != "light" || v.TurnPages != 10 {
+		t.Errorf("infra = %+v", v)
+	}
+	// Without a name, the first one.
+	if v := b.view(""); v.Name != "all" {
+		t.Errorf("first screen = %q", v.Name)
+	}
+
+	// An outage never looks quiet, and does not tell the address to those who pass by.
+	paris.status.Store(500)
+	waitFor(t, "the outage", func() bool { return b.view("all").Servers[0].State == "down" })
+	v = b.view("all")
+	if got := cards(v); got[0] != "Disk critical 2 team=infra paris outdated" || v.Servers[0].Since.IsZero() {
+		t.Errorf("outage: %q, %+v", got, v.Servers)
+	}
+	if _, body := b.ask("GET", "/api/ba-display/v1/screens/all"); strings.Contains(body, "127.0.0.1") || strings.Contains(body, "500") {
+		t.Errorf("the screen shows the error: %s", body)
+	}
+}
+
+func TestDisplayManyCards(t *testing.T) {
+	alerts := make([]string, 600)
+	for i := range alerts {
+		alerts[i] = fakeAlert(fmt.Sprintf(`{"alertname":"A%d","level":"low"}`, i), "2026-01-01T10:00:00Z", free)
+	}
+	server := newFakeServer(t, "["+fakeGroup("ops", alerts...)+"]")
+	b := startProgram(t, display.Run, `servers: [{name: a, url: "`+server.URL+`/prefix"}]`)
+	waitFor(t, "the alerts", func() bool { return b.view("main").Alerts == 600 })
+	if v := b.view("main"); len(v.Cards) != 500 || v.Total != 600 || v.Levels["low"] != 600 {
+		t.Errorf("%d cards of %d, levels %v", len(v.Cards), v.Total, v.Levels)
+	}
+}
+
+func TestDisplayWeb(t *testing.T) {
+	server := newFakeServer(t, "[]")
+	one := `servers: [{name: a, url: "` + server.URL + `/prefix"}]` + "\n"
+	protection := `, basic_auth_users: {alex: "` + hashed(t, "hello") + `"}`
+	b := startProgram(t, display.Run, one+"screens: [{name: office}]", protection)
+	for path, want := range map[string]int{"/-/healthy": 200, "/": 401, "/ba-display/office": 401, "/api/ba-display/v1/screens/office": 401, "/metrics": 401} {
+		if response, _ := b.ask("GET", path); response.StatusCode != want {
+			t.Errorf("%s without a password: status %d", path, response.StatusCode)
+		}
+	}
+	b.user, b.passwd = "alex", "hello"
+	for path, want := range map[string]int{
+		"/": 200, "/ba-display": 200, "/ba-display/": 200, "/ba-display/office": 200, "/ba-display/screen.js": 200, "/ba-display/lib.js": 200,
+		"/ba-display/style.css": 200, "/ba-display/display.css": 200, "/ba-display/logo.svg": 200, "/ba-display/gone": 404, "/ba-display/office/x": 404,
+		"/api/ba-display/v1/screens/office": 200, "/api/ba-display/v1/screens/gone": 404,
+	} {
+		if response, _ := b.ask("GET", path); response.StatusCode != want {
+			t.Errorf("%s: status %d, want %d", path, response.StatusCode, want)
+		}
+	}
+	response, body := b.ask("GET", "/ba-display/office")
+	if !strings.Contains(body, "<title>ba-display</title>") || !strings.Contains(response.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+		t.Errorf("page: %v\n%s", response.Header, body)
+	}
+	const api = "/api/ba-display/v1/screens/office"
+	waitFor(t, "the first answer", func() bool { return b.view("office").Servers[0].State == "up" })
+	response, _ = b.ask("GET", api)
+	if again, body := b.ask("GET", api, "If-None-Match", response.Header.Get("ETag")); again.StatusCode != 304 || body != "" {
+		t.Errorf("same content: status %d", again.StatusCode)
+	}
+	if response, _ := b.ask("POST", api); response.StatusCode != 405 {
+		t.Errorf("it only reads: status %d", response.StatusCode)
+	}
+	if _, body := b.ask("GET", "/metrics"); !strings.Contains(body, "\nba_display_server_up{server=\"a\"} 1\n") || !strings.Contains(body, `ba_display_build_info{`) {
+		t.Errorf("metrics: %s", body)
+	}
+
+	// A reload changes the screens.
+	b.configure(one+"screens: [{name: lab, title: Lab}]", protection)
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the reload", func() bool { return strings.Contains(b.logs.String(), "configuration reloaded") })
+	if response, _ := b.ask("GET", api); response.StatusCode != 404 {
+		t.Errorf("removed screen: status %d", response.StatusCode)
+	}
+	if v := b.view("lab"); v.Title != "Lab" || v.Servers[0].State != "up" {
+		t.Errorf("lab = %+v", v)
+	}
+}
+
+func TestDisplayCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "display.yml")
+	one := "servers: [{name: a, url: 'http://a'}]\n"
+	for content, want := range map[string]string{
+		one: "",
+		one + "screens: [{name: a}, {name: b-2_c, min_level: low, turn_pages: 0, theme: light, group_by: [], matchers: ['a=\"b\", c!~\"d.*\"', '{e=\"f\"}']}]": "",
+		"screens: [{name: a}]":                               "servers must have at least one server",
+		one + "screens: []":                                  "screens must have at least one screen, or be left out",
+		one + "screens: a":                                   "screens must be a list",
+		one + "screens: [a]":                                 "screen must be a mapping",
+		one + "screens: [{title: a}]":                        "2:11: name is required",
+		one + "screens: [{name: a}, {name: a}]":              `screen "a" is defined twice`,
+		one + "screens: [{name: style.css}]":                 "invalid name, want lowercase letters",
+		one + "screens: [{name: a/b}]":                       "invalid name",
+		one + "screens: [{name: a, min_level: page}]":        `screen "a": invalid min_level, want critical, high, medium, low`,
+		one + "screens: [{name: a, matchers: ['a']}]":        "invalid matchers",
+		one + "screens: [{name: a, matchers: ['a=~\"(\"']}]": "invalid matchers",
+		one + "screens: [{name: a, group_by: [b, b]}]":       "group_by must have different names",
+		one + "screens: [{name: a, turn_pages: 1s}]":         "turn_pages must be at least 5s",
+		one + "screens: [{name: a, turn_pages: -10s}]":       "turn_pages",
+		one + "screens: [{name: a, theme: blue}]":            "invalid theme, want dark or light",
+		one + "screens: [{name: a, color: red}]":             `unknown field "color" in screen`,
+		one + "web: {listen: ''}":                            "web needs listen or socket",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logs := &safeBuffer{}
+		code, stdout := baDisplay(t.Context(), logs, "check", "--config", path)
+		if want == "" {
+			if code != 0 || !strings.HasPrefix(stdout, path+": valid, servers: 1, screens: ") {
+				t.Errorf("%s: code %d, %s%s", content, code, stdout, logs)
+			}
+		} else if code != 1 || stdout != "" || !strings.Contains(logs.String(), want) {
+			t.Errorf("%s: code %d, %s%s", content, code, stdout, logs)
+		}
+	}
+	if code, stdout := baDisplay(t.Context(), io.Discard, "version"); code != 0 || stdout != "ba-display 1.2.3\n" {
+		t.Errorf("version: code %d: %s", code, stdout)
+	}
+	logs := &safeBuffer{}
+	if code, _ := baDisplay(t.Context(), logs); code != 2 || !strings.Contains(logs.String(), "Usage: ba-display <command>") {
+		t.Errorf("no command: code %d: %s", code, logs)
+	}
+}
