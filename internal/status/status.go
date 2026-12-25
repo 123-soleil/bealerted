@@ -43,6 +43,8 @@ const (
 	teamPath = Path + "team"
 	apiPath  = "/api/ba-status/v1/"
 	viewPath = apiPath + "status"
+	// subscribePath is with the page, so that what protects one protects the other.
+	subscribePath = Path + "subscriptions"
 )
 
 var (
@@ -62,13 +64,14 @@ type status struct {
 	watcher *watch.Watcher
 	files   web.Files
 
-	// changing is held during a change of the corrections, which is written to the disk.
+	// changing is held during a change of the corrections or of the subscriptions, which is written
+	// to the disk.
 	changing sync.Mutex
-	// storage is nil if nobody can correct the page.
+	// storage is nil if there is nothing to keep.
 	storage     *storage.Directory
 	storagePath string
 
-	// loop reads ba-incident, until stop.
+	// loop reads ba-incident and tells the subscribers, until stop.
 	loop sync.WaitGroup
 	stop context.CancelFunc
 
@@ -84,13 +87,18 @@ type status struct {
 	corrections map[string]Correction
 	// states are the last ones, by the name of the product.
 	states map[string]string
+	// worksSince tells since when nothing points to a problem, for the products without any.
+	worksSince map[string]time.Time
+	// subscriptions are never nil. told and failed count the messages to the subscribers.
+	subscriptions subscriptions
+	told, failed  uint64
 	// page and view are the answers, for people and for programs.
 	page, view web.File
 	team       TeamView
 }
 
 func newStatus(host program.Host) program.Service[*Config] {
-	s := &status{Host: host, files: web.NewFiles(embedded), states: map[string]string{}}
+	s := &status{Host: host, files: web.NewFiles(embedded), states: map[string]string{}, subscriptions: subscriptions{Waiting: map[string]subscriber{}}}
 	s.watcher = watch.New(host.Log, s.render)
 	return s
 }
@@ -102,6 +110,9 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 		return err
 	}
 	if err := s.open(c); err != nil {
+		return err
+	}
+	if err := s.prepareKey(c); err != nil {
 		return err
 	}
 	if err := s.watcher.Update(ctx, c.Config, func() {
@@ -118,28 +129,41 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 	}); err != nil {
 		return err
 	}
+	s.forget(c)
+	ctx, s.stop = context.WithCancel(ctx)
 	if client != nil {
-		ctx, s.stop = context.WithCancel(ctx)
 		s.loop.Go(func() { s.follow(ctx, c.Incidents, client, c.Refresh) })
+	}
+	if c.Subscriptions != nil {
+		s.loop.Go(func() { s.tell(ctx, c) })
 	}
 	return nil
 }
 
-// open reads the corrections at the start, if someone can log in to change them.
+// open reads the corrections and the subscriptions, if the configuration needs them.
 func (s *status) open(c *Config) error {
 	switch {
 	case s.storagePath != "" && s.storagePath != c.StoragePath:
 		return errors.New("a restart is needed to change storage_path")
-	case s.storagePath != "" || c.Users == nil && s.Web.Users() == 0:
+	case s.storagePath != "" || c.Users == nil && s.Web.Users() == 0 && c.Subscriptions == nil && !subscriptionsLeft(c.StoragePath):
 		return nil
 	}
 	directory, err := storage.Open(c.StoragePath)
 	if err != nil {
 		return err
 	}
-	if _, err := directory.Read(correctionsFile, &s.corrections); err != nil {
+	kept := subscriptions{Waiting: map[string]subscriber{}}
+	var corrections map[string]Correction
+	_, err = directory.Read(correctionsFile, &corrections)
+	if err == nil {
+		_, err = directory.Read(subscriptionsFile, &kept)
+	}
+	if err != nil {
 		return errors.Join(err, directory.Close())
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.corrections, s.subscriptions = corrections, kept
 	s.storage, s.storagePath = directory, c.StoragePath
 	return nil
 }
@@ -157,7 +181,7 @@ func (s *status) Wait() {
 
 // Metrics implements program.Service.
 func (s *status) Metrics(prefix string) prometheus.Collector {
-	return metrics{s.watcher.Metrics(prefix), s, prometheus.NewDesc(prefix+"incidents_up", "Whether ba-incident answered to the last request.", nil, nil)}
+	return metrics{s.watcher.Metrics(prefix), s, newDescriptions(prefix)}
 }
 
 // View is what the customers can know.
@@ -199,18 +223,24 @@ func (s *status) write() {
 	now := time.Now()
 	view := View{Title: c.Page.Title, State: Operational, Products: []ProductView{}}
 	team := TeamView{Version: s.Version, Title: c.Page.Title, Products: []TeamProduct{}}
-	states := map[string]string{}
+	states, works := map[string]string{}, map[string]time.Time{}
 	for i := range c.Products {
 		p := &c.Products[i]
 		r := p.evaluate(s.known, now)
+		calm := p.calm(s.known)
 		member := TeamProduct{Computed: r.state, Cause: r.cause}
 		if correction, exists := s.corrections[p.Name]; exists && !correction.over(now) {
-			r, member.Correction = correction.apply(r), &correction
+			r, member.Correction, calm = correction.apply(r), &correction, true
 		}
 		if before := s.states[p.Name]; before != "" && before != r.state {
 			s.Log.Info("the state of a product changes", "product", p.Name, "before", watch.OneLine(before), "after", watch.OneLine(r.state), "cause", watch.OneLine(r.cause))
 		}
 		states[p.Name] = r.state
+		if calm && r.state == Operational {
+			if works[p.Name] = s.worksSince[p.Name]; works[p.Name].IsZero() {
+				works[p.Name] = now
+			}
+		}
 		member.ProductView = ProductView{p.Name, p.Title, p.Description, r.state, r.since.UTC().Truncate(time.Second)}
 		view.Products = append(view.Products, member.ProductView)
 		team.Products = append(team.Products, member)
@@ -218,7 +248,7 @@ func (s *status) write() {
 			view.State = r.state
 		}
 	}
-	s.states, s.team = states, team
+	s.states, s.team, s.worksSince = states, team, works
 	s.addIncidents(&view, now)
 	data, err := json.Marshal(view)
 	var page bytes.Buffer
@@ -228,7 +258,8 @@ func (s *status) write() {
 			Page
 			Summary string
 			Names   map[string]string
-		}{&view, c.Page, c.Page.Texts.summary(view.State), c.Page.Texts.names()})
+			Offer   *offer
+		}{&view, c.Page, c.Page.Texts.summary(view.State), c.Page.Texts.names(), s.offer()})
 	}
 	if err != nil {
 		s.Log.Error("the page cannot be written", "error", err)
@@ -273,8 +304,10 @@ func (s *status) Public(r *http.Request) bool {
 }
 
 // Private implements program.Closed: with accounts, the files of the page are open, but this one
-// has the state of the products.
-func (s *status) Private(r *http.Request) bool { return r.URL.Path == Path && !s.Public(r) }
+// has the state of the products, and only those who see it can subscribe.
+func (s *status) Private(r *http.Request) bool {
+	return (r.URL.Path == Path || r.URL.Path == subscribePath) && !s.Public(r)
+}
 
 // Handle implements program.Service.
 func (s *status) Handle(mux *http.ServeMux) {
@@ -285,6 +318,7 @@ func (s *status) Handle(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+Path+"{name}", func(w http.ResponseWriter, r *http.Request) {
 		s.files.Serve(w, r, r.PathValue("name"), "'none'")
 	})
+	mux.HandleFunc("POST "+subscribePath, s.subscribe)
 	mux.HandleFunc("GET "+teamPath, func(w http.ResponseWriter, r *http.Request) { s.files.Serve(w, r, "team.html", "'none'") })
 	mux.HandleFunc("GET "+apiPath+"session", s.session)
 	mux.HandleFunc("GET "+apiPath+"team", s.showTeam)

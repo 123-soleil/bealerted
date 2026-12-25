@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { freePort, open, sleep, tools } from './browser.mjs'
@@ -46,6 +47,26 @@ web: {listen: "127.0.0.1:${port}"}
 `
 const config = file('ba-status.yml', configuration('  title: Example status'))
 const servers = ['server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '']
+
+// A small SMTP server, which keeps the messages.
+const mails = []
+const smtp = net.createServer(socket => {
+  let [text, inside] = ['', false]
+  socket.on('error', () => {})
+  socket.write('220 ready\r\n')
+  socket.on('data', data => {
+    text += data
+    for (let end; (end = text.indexOf(inside ? '\r\n.\r\n' : '\r\n')) >= 0;) {
+      const part = text.slice(0, end)
+      text = text.slice(end + (inside ? 5 : 2))
+      if (inside) mails.push(part)
+      const start = !inside && part === 'DATA'
+      socket.write(start ? '354 go\r\n' : '250 OK\r\n')
+      inside = start
+      if (part === 'QUIT') socket.end()
+    }
+  })
+})
 
 let page, click, fill, has, hasNot
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'status-' + name + '.png'))
@@ -171,6 +192,53 @@ web: {listen: "127.0.0.1:${incidents}"}
       assert.deepEqual(await page.js(`[...document.querySelectorAll('details')].map(e => e.open)`), [false, true])
       await shot('history')
     },
+    async 'a customer asks to be told'() {
+      await new Promise(resolve => smtp.listen(0, '127.0.0.1', resolve))
+      children.status.kill()
+      await sleep(300)
+      file('ba-status.yml', configuration('  title: Example status') + `subscriptions:
+  url: http://localhost:${port}/ba-status/
+  browser: true
+  email: {smarthost: "127.0.0.1:${smtp.address().port}", from: status@example.com, require_tls: false}
+`)
+      await start('status', 'ba-status', port, '--config', config)
+      // Browsers only trust localhost without https.
+      await page.go(`http://localhost:${port}/ba-status/`)
+      await post(alert({ alertname: 'ShopSlow' }, true), alert({ alertname: 'ApiErrors' }))
+      await becomes('Tell me when it works again')
+      await page.until(`(document.dispatchEvent(new Event('visibilitychange')), [...document.querySelectorAll('.subscribe')].map(e => e.dataset.product).join() === 'api')`)
+      await shot('subscribe-button')
+      await click('Tell me when it works again', '#products')
+      await has('Notify me in this browser')
+      assert.equal(await page.js(`document.getElementById('subscribe-product').textContent`), 'API')
+      await shot('subscribe')
+      await click('Send me an email', 'dialog')
+      assert.equal(await page.js(`document.getElementById('subscribe-ways').hidden`), false, 'an empty address is sent')
+      await page.js(`void (document.getElementById('subscribe-email').value = 'alice@example.com')`)
+      await page.size(320, 760)
+      assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), 'cut')
+      await shot('subscribe-phone')
+      await page.size(1000, 760)
+      await click('Send me an email', 'dialog')
+      await has('You will know when API works again.')
+      await shot('subscribed')
+      assert.equal(await page.js(`document.activeElement.id`), 'subscribe-close')
+      await click('Close', 'dialog')
+      // The browser accepts the script that shows the notifications.
+      assert.equal(await page.js(`navigator.serviceWorker.register('push.js').then(() => navigator.serviceWorker.ready).then(r => new URL(r.scope).pathname)`), '/ba-status/')
+      // It works again while the window is open.
+      await click('Tell me when it works again', '#products')
+      await post(alert({ alertname: 'ApiErrors' }, true))
+      await becomes('All products are operational')
+      await page.js(`void (document.getElementById('subscribe-email').value = 'bob@example.com')`)
+      await click('Send me an email', 'dialog')
+      await has('API works again')
+      assert.equal(await page.js(`document.querySelectorAll('.subscribe').length`), 0)
+      for (let i = 0; i < 100 && !mails.length; i++) await sleep(100)
+      assert.equal(mails.length, 1)
+      assert(mails[0].includes('To: <alice@example.com>') && mails[0].includes('API works again'), mails[0])
+      await post(alert({ alertname: 'ShopSlow' }))
+    },
     async 'the team corrects the page'() {
       children.status.kill()
       await sleep(300)
@@ -235,6 +303,7 @@ web: {listen: "127.0.0.1:${incidents}"}
   // What the browser says of the server that is stopped on purpose.
   assert.deepEqual(page.problems.filter(p => !/NetworkError|Cross-Origin|can.t establish/.test(p)), [])
 } finally {
+  smtp.close()
   await page?.close()
   await Promise.all(Object.values(children).map(child => child.exitCode ?? child.signalCode ?? new Promise(resolve => { child.on('exit', resolve); child.kill() })))
   fs.rmSync(directory, { recursive: true, force: true })

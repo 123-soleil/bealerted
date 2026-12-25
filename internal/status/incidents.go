@@ -11,7 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/document"
@@ -216,33 +215,4 @@ func (v *View) Planned() []MaintenanceView { return v.maintenances(false) }
 
 func (v *View) maintenances(active bool) []MaintenanceView {
 	return slices.DeleteFunc(slices.Clone(v.Maintenances), func(m MaintenanceView) bool { return m.Active != active })
-}
-
-// metrics adds whether ba-incident answers to the metrics of the servers.
-type metrics struct {
-	prometheus.Collector
-	status *status
-	up     *prometheus.Desc
-}
-
-// Describe implements prometheus.Collector.
-func (m metrics) Describe(descs chan<- *prometheus.Desc) {
-	m.Collector.Describe(descs)
-	descs <- m.up
-}
-
-// Collect implements prometheus.Collector.
-func (m metrics) Collect(values chan<- prometheus.Metric) {
-	m.Collector.Collect(values)
-	s := m.status
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.current.Incidents == nil {
-		return
-	}
-	up := 0.0
-	if s.published != nil && s.silentSince.IsZero() {
-		up = 1
-	}
-	values <- prometheus.MustNewConstMetric(m.up, prometheus.GaugeValue, up)
 }
