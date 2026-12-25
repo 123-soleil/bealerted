@@ -89,6 +89,15 @@ ba-dashboard check --config ba-dashboard.yml
 ba-dashboard run --config ba-dashboard.yml # then open http://localhost:8881
 ```
 
+The package has a service, which reads `/etc/ba-dashboard/ba-dashboard.yml`. This file must be
+readable by the user `ba-dashboard`, and only by it if it has passwords:
+
+```sh
+sudo install -m 0640 -g ba-dashboard ba-dashboard.yml /etc/ba-dashboard/
+sudo systemctl enable --now ba-dashboard
+sudo usermod -aG bealerted ba-dashboard # only to use the Unix socket of bealerted, then restart
+```
+
 - An Alertmanager works too, and a bealerted that only evaluates rules.
 - If a server no longer answers, the page says it and keeps its last alerts: an outage never looks
   like a quiet day.

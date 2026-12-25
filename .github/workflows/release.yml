@@ -86,12 +86,15 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: make build licenses VERSION="${TAG#v}"
 
-      - name: Package tar.gz (bealerted with deploy/, and ba-utils)
+      - name: Package tar.gz (bealerted and ba-utils, each with its deploy/)
         env:
           TARGET: ${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.suffix }}
         run: |
-          mkdir -p package utils dist
+          mkdir -p package utils/deploy/systemd utils/deploy/sysusers dist
           cp -R bin/bealerted bin/THIRD_PARTY_LICENSES README.md CHANGELOG.md LICENSE deploy package/
+          for directory in systemd sysusers; do
+            mv package/deploy/$directory/ba-* utils/deploy/$directory/
+          done
           tar -czf "dist/bealerted_$TARGET.tar.gz" -C package .
           cp bin/ba-* README.md CHANGELOG.md LICENSE utils/
           cp bin/THIRD_PARTY_LICENSES.ba-utils utils/THIRD_PARTY_LICENSES
