@@ -207,7 +207,7 @@ func TestToolAlerts(t *testing.T) {
 		t.Errorf("alerts = %q", got)
 	}
 	r.tool("send-alert", "Full", "team=db", "host=a", "--end", "now")
-	waitFor(t, "end", func() bool { return states() == "Down Quiet Slow" })
+	waitFor(t, "end", func() bool { return states() == "Down Old Quiet Slow" })
 }
 
 func TestToolSilences(t *testing.T) {
