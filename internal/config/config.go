@@ -7,11 +7,14 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
@@ -30,8 +33,7 @@ type Config struct {
 	EvaluationInterval time.Duration
 	// External describes this instance to the templates.
 	External template.External
-	// Datasources has at least one element, except in a file that only has features. Names are
-	// unique.
+	// Datasources has at least one element if something is about the rules. Names are unique.
 	Datasources []datasource.Config
 	// Alertmanagers receive the alerts. There may be none. Names are unique.
 	Alertmanagers []notify.Config
@@ -46,6 +48,14 @@ type Config struct {
 	// RestoreFrom is the name of the data source that holds the state of the alerts.
 	// It is empty if there is none.
 	RestoreFrom string
+	// RuleFiles and RuleTemplates are the patterns of the rule files, and of the template files
+	// that they can call. Those of the command line replace them.
+	RuleFiles, RuleTemplates []string
+	// Sections has the routes, the receivers and what else notifies the alerts. It is nil if
+	// there is none.
+	Sections *alertmanager.Sections
+	// Settings are what the command line can also set.
+	Settings Settings
 
 	disabled map[Feature]bool
 }
@@ -63,9 +73,10 @@ func Load(path string) (*Config, error) {
 // %{NAME} with the value of the environment variable NAME, if it exists.
 //
 // It reports every problem at once, as *document.Error values joined in a
-// single error. Errors never show secrets.
+// single error. Errors never show secrets. With an error, the result is nil, or only
+// has the Sections, to report their problems too.
 func Parse(name string, data []byte) (*Config, error) {
-	p := &parser{Parser: document.NewParser(name)}
+	p := &parser{Parser: document.NewParser(name), name: name, directory: filepath.Dir(name)}
 	documents := 0
 	p.Read(data, func(root *yaml.Node) {
 		documents++
@@ -79,7 +90,10 @@ func Parse(name string, data []byte) (*Config, error) {
 		p.Errorf(nil, "%w", errNoDatasource)
 	}
 	if err := p.Err(); err != nil {
-		return nil, err
+		if p.result.Sections == nil {
+			return nil, err
+		}
+		return &Config{Sections: p.result.Sections}, err
 	}
 	return &p.result, nil
 }
@@ -133,18 +147,26 @@ func (c *Config) Resolve(name, groupType string) (string, query.Language, error)
 
 type parser struct {
 	*document.Parser
-	result Config
+	name, directory string
+	result          Config
+}
+
+// ruleFields are about the rules, which need a data source.
+var ruleFields = []string{
+	"evaluation_interval", "external_labels", "datasources", "alertmanagers", "alert_relabel_configs", "resend_delay",
+	"remote_write", "restore_from", "rule_files", "rule_templates",
 }
 
 func (p *parser) config(root *yaml.Node) {
 	var (
 		sources, alertmanagers, remoteWrite, externalLabels, relabeling, features *yaml.Node
+		ruleFiles, ruleTemplates, web, storage, cluster                           *yaml.Node
 		externalURL                                                               string
 	)
 	interval := document.Duration(defaultInterval)
 	resend := document.Duration(defaultResendDelay)
 	before := p.Count()
-	found := p.Fields(root, "configuration", map[string]any{
+	targets := map[string]any{
 		"evaluation_interval":   &interval,
 		"external_url":          &externalURL,
 		"external_labels":       &externalLabels,
@@ -155,7 +177,22 @@ func (p *parser) config(root *yaml.Node) {
 		"remote_write":          &remoteWrite,
 		"restore_from":          &p.result.RestoreFrom,
 		"features":              &features,
-	})
+		"rule_files":            &ruleFiles,
+		"rule_templates":        &ruleTemplates,
+		"web":                   &web,
+		"storage":               &storage,
+		"cluster":               &cluster,
+		"log_notifications":     &p.result.Settings.LogNotifications,
+	}
+	for _, name := range alertmanager.SectionNames {
+		targets[name] = new(*yaml.Node)
+	}
+	found := p.Fields(root, "configuration", targets)
+	p.result.Sections = alertmanager.NewSections(p.name, root, found)
+	p.result.RuleFiles, p.result.RuleTemplates = p.paths(ruleFiles, "rule_files"), p.paths(ruleTemplates, "rule_templates")
+	p.web(web)
+	p.storage(storage)
+	p.cluster(cluster)
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
 	}
@@ -167,8 +204,8 @@ func (p *parser) config(root *yaml.Node) {
 	p.result.AlertRelabel = relabel.Parse(p.Parser, relabeling, "alert_relabel_configs")
 	p.result.External = template.External{Labels: p.Names(externalLabels, "label", nil)}
 	if externalURL != "" {
-		u, err := url.Parse(strings.TrimRight(externalURL, "/"))
-		if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		u, err := BaseAddress(externalURL)
+		if err != nil {
 			p.Errorf(found["external_url"], "invalid external_url, want an address such as https://alerts.example.com/path")
 		} else {
 			p.result.External.URL, p.result.External.Path = u.String(), u.Path
@@ -177,8 +214,8 @@ func (p *parser) config(root *yaml.Node) {
 	p.features(features)
 	items := p.Items(sources, "datasources")
 	// An instance that only receives alerts has no data source.
-	onlyFeatures := features != nil && len(found) == 1
-	if len(items) == 0 && !onlyFeatures && p.Count() == before {
+	needed := len(found) == 0 || slices.ContainsFunc(ruleFields, func(name string) bool { return found[name] != nil })
+	if len(items) == 0 && needed && p.Count() == before {
 		p.Errorf(root, "%w", errNoDatasource)
 	}
 	names := map[string]bool{}

@@ -3,6 +3,7 @@ package alertmanager
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"net"
 	"net/textproto"
 	"slices"
@@ -389,7 +390,6 @@ func (p *parser) readGlobal(n *yaml.Node) {
 		SMTPHello:      "localhost", SMTPRequireTLS: true,
 	}
 	defer func() {
-		p.result.ResolveTimeout = time.Duration(g.ResolveTimeout)
 		for address, value := range addresses {
 			*address = cmp.Or(*address, value)
 		}
@@ -454,8 +454,11 @@ var channelTypes = []string{
 }
 
 func (p *parser) readReceivers(n *yaml.Node) {
-	p.receivers = map[string]bool{}
-	defer func() { p.Context = "" }()
+	own := map[string]bool{}
+	defer func() {
+		maps.Copy(p.receivers, own)
+		p.Context = ""
+	}()
 	for i, item := range p.Items(n, "receivers") {
 		var (
 			r          Receiver
@@ -468,6 +471,12 @@ func (p *parser) readReceivers(n *yaml.Node) {
 			receiverID = fmt.Sprintf("receiver %q", name)
 		}
 		p.Context = receiverID
+		if name := p.Peek(item, "name"); p.receivers[name] && !own[name] {
+			// The file with priority has it.
+			own[name] = true
+			p.result.Replaced = append(p.result.Replaced, receiverID)
+			continue
+		}
 		for _, kind := range channelTypes {
 			nodes[kind] = new(*yaml.Node)
 			targets[kind+"_configs"] = nodes[kind]
@@ -476,10 +485,10 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		switch {
 		case r.Name == "":
 			p.Errorf(item, "name is required")
-		case p.receivers[r.Name]:
+		case own[r.Name]:
 			p.Errorf(item, "the name is used twice")
 		}
-		p.receivers[r.Name] = true
+		own[r.Name] = true
 		r.Labels = p.Names(labels, "label", nil)
 		if name, ok := r.Labels["name"]; ok && name != r.Name {
 			p.Errorf(labels, "the label \"name\" must be the name of the receiver")
@@ -633,7 +642,7 @@ func (p *parser) email(n *yaml.Node) Email {
 		headers[canonical] = value
 	}
 	c.Headers = headers
-	for name, n := range p.Children(found["headers"]) {
+	for name, n := range document.Children(found["headers"]) {
 		p.templates.check(p, n, "header "+name)
 	}
 	if !document.IsNull(document.Resolve(threading)) {

@@ -68,7 +68,7 @@ func (p *parser) route(n *yaml.Node, path string, parent *Route, root bool) *Rou
 		}
 	}
 	own := p.Names(routeLabels, "label", nil)
-	for name, n := range p.Children(routeLabels) {
+	for name, n := range document.Children(routeLabels) {
 		p.templates.check(p, n, "label "+name)
 	}
 	if len(own) > 0 {
@@ -134,7 +134,7 @@ func (p *parser) allMatchers(match, matchRE, matchers *yaml.Node, prefix string)
 		kind labels.MatchType
 	}{{match, "match", labels.MatchEqual}, {matchRE, "match_re", labels.MatchRegexp}} {
 		values := p.Names(old.n, "label", nil)
-		children := p.Children(old.n)
+		children := document.Children(old.n)
 		for name, value := range values {
 			if old.kind == labels.MatchRegexp && document.IsNull(document.Resolve(children[name])) {
 				p.Errorf(children[name], "%s%s: the expression of %q is missing", prefix, old.name, name)

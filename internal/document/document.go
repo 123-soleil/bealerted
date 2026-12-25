@@ -184,7 +184,7 @@ func (p *Parser) Fields(n *yaml.Node, what string, targets map[string]any) map[s
 		p.Errorf(n, "%s must be a mapping", what)
 		return found
 	}
-	p.collect(n, found)
+	collect(n, found)
 	for i := 0; i < len(n.Content); i += 2 {
 		if key := n.Content[i]; !isMerge(key) && targets[key.Value] == nil {
 			p.Errorf(key, "unknown field %q in %s", key.Value, what)
@@ -218,7 +218,7 @@ func (p *Parser) FieldError(n *yaml.Node, name string, err error) {
 
 // collect gathers the fields of a mapping, merge keys (<<) included. The fields
 // of the mapping itself have priority, then those of the first merged one.
-func (p *Parser) collect(n *yaml.Node, found map[string]*yaml.Node) {
+func collect(n *yaml.Node, found map[string]*yaml.Node) {
 	var merged []*yaml.Node
 	for i := 0; i < len(n.Content); i += 2 {
 		key, value := n.Content[i], n.Content[i+1]
@@ -236,7 +236,7 @@ func (p *Parser) collect(n *yaml.Node, found map[string]*yaml.Node) {
 		}
 	}
 	for _, m := range merged {
-		p.collect(Resolve(m), found)
+		collect(Resolve(m), found)
 	}
 }
 
@@ -294,7 +294,7 @@ func (p *Parser) Peek(n *yaml.Node, name string) string {
 		return ""
 	}
 	found := map[string]*yaml.Node{}
-	p.collect(n, found)
+	collect(n, found)
 	if value := Resolve(found[name]); !IsNull(value) && value.Kind == yaml.ScalarNode {
 		return value.Value
 	}
@@ -342,7 +342,7 @@ func (p *Parser) Names(n *yaml.Node, what string, check func(text string) error)
 		return nil
 	}
 	found := map[string]*yaml.Node{}
-	p.collect(Resolve(n), found)
+	collect(Resolve(n), found)
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if name == "" || !utf8.ValidString(name) || what == "label" && name == "__name__" {
 			p.Errorf(n, "invalid %s name %q", what, name)
@@ -409,7 +409,7 @@ func (p *Parser) Known(n *yaml.Node, what string, t reflect.Type) {
 			p.Errorf(key, "unknown field %q in %s", key.Value, what)
 		}
 	}
-	for name, value := range p.Children(n) {
+	for name, value := range Children(n) {
 		if known := cmp.Or(types[name], others); known != nil {
 			p.Known(value, name, known)
 		}
@@ -436,10 +436,10 @@ func structFields(t reflect.Type, types map[string]reflect.Type) reflect.Type {
 }
 
 // Children returns the values of a mapping, or nothing if it is something else.
-func (p *Parser) Children(n *yaml.Node) map[string]*yaml.Node {
+func Children(n *yaml.Node) map[string]*yaml.Node {
 	found := map[string]*yaml.Node{}
 	if n = Resolve(n); n != nil && n.Kind == yaml.MappingNode {
-		p.collect(n, found)
+		collect(n, found)
 	}
 	return found
 }

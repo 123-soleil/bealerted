@@ -75,13 +75,23 @@ datasources:
   - name: metrics
     type: victoriametrics # or prometheus, victorialogs
     url: http://localhost:8428
-alertmanagers: # optional
-  - name: main
-    url: http://localhost:9093
-remote_write: # for recording rules, and to keep the state of the alerts
+rule_files: [rules.yml]
+remote_write: # optional: for recording rules, and to keep the state of the alerts
   - name: metrics
     url: http://localhost:8428/api/v1/write
+route:
+  receiver: team
+  group_by: [alertname]
+receivers:
+  - name: team
+    slack_configs:
+      - api_url: https://hooks.slack.com/services/...
+        channel: "#alerts"
 ```
+
+This file has all the settings: rules, routes, receivers, inhibition rules, storage,
+passwords, cluster. To keep your Alertmanager, replace `route` and `receivers` with
+`alertmanagers: [{name: main, url: "http://localhost:9093"}]`.
 
 Use your existing rule files, or write `rules.yml`:
 
@@ -102,23 +112,21 @@ groups:
 Check both files, then evaluate the rules:
 
 ```sh
-bealerted check --config bealerted.yml rules.yml
-bealerted run --config bealerted.yml rules.yml
+bealerted check --config bealerted.yml
+bealerted run --config bealerted.yml
 ```
 
-If you use Alertmanager, check that bealerted supports its configuration file:
+With a route, bealerted also receives the alerts of Prometheus and vmalert, groups them,
+applies your inhibition rules and silences, and notifies the receivers, like Alertmanager. It
+keeps its state in the directory `data`, or the one of `path` in `storage`.
+
+`route`, `receivers`, `inhibit_rules`, `time_intervals`, `templates` and `global` have the
+format of Alertmanager: copy them from your file. Or give this file as it is, alone or next to
+the configuration, whose content has priority. Try it first next to your Alertmanager:
+`--log-notifications` logs the notifications instead of sending them.
 
 ```sh
 bealerted check --alertmanager-config alertmanager.yml
-```
-
-With this file, bealerted receives the alerts of Prometheus and vmalert, groups them with
-your routes, applies your inhibition rules and silences, and notifies the receivers, like
-Alertmanager. It keeps its state in the directory `data`, or the one of `--storage-path`.
-Try it first next to your Alertmanager: `--log-notifications` logs the notifications
-instead of sending them.
-
-```sh
 bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
@@ -140,26 +148,26 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - An Alertmanager that is down receives the last state of each alert when it is
   back.
 - With `remote_write`, alerts keep their state after a restart: those that were
-  firing fire again at the first evaluation. With `--alertmanager-config`, this is also
+  firing fire again at the first evaluation. With a `route`, this is also
   true without `remote_write`, but pending alerts start again.
 - A notification that fails is tried again, and is due again at the next
   `group_interval` if it still fails.
 - A reload keeps the state of the alerts. If a file is invalid, bealerted continues
   with the previous configuration and rules.
-- With `--alertmanager-config`, a restart repeats no notification, and loses neither a
+- With a `route`, a restart repeats no notification, and loses neither a
   silence nor the end of an alert. After a crash, the notifications of the last 5 seconds
   may be repeated.
 - An alert that expired while bealerted was stopped is only considered resolved if there
   is no news of it for 5 minutes: its source could not say that it continues.
 - bealerted only listens on `localhost` by default. Before you open it to others, protect
-  the API and ba-ui with passwords and HTTPS: `--web-config-file` takes the same file as
+  the API and ba-ui with passwords and HTTPS: `web` in the configuration has the settings of
   the `--web.config.file` of Prometheus and Alertmanager.
 - `alert_relabel_configs` changes the labels of the alerts, or drops some, with the rules
   of Prometheus or vmalert.
 - `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs` or
   `static_configs` can replace the `url` of a data source or of an Alertmanager. If the
   discovery fails, the servers already found are kept.
-- `--templates 'templates/*.tmpl'` gives template files that the labels and annotations of
+- `rule_templates` gives template files that the labels and annotations of
   the rules can call, as `-rule.templates` in vmalert.
 - `features` in the configuration disables what you do not use, such as ba-ui or the history:
   all is enabled by default, see the

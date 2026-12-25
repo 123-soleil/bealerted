@@ -1,4 +1,6 @@
-// Package alertmanager reads the configuration files of Prometheus Alertmanager.
+// Package alertmanager reads what notifies the alerts: routes, receivers, inhibition rules and
+// time intervals. They are in the configuration of bealerted, in the file of a Prometheus
+// Alertmanager, or in both.
 package alertmanager
 
 import (
@@ -8,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,7 +24,7 @@ import (
 	"github.com/bealerted/bealerted/internal/document"
 )
 
-// Config is the content of a file. The receivers have the global settings that they
+// Config is the content of one or two files. The receivers have the global settings that they
 // use, and the routes those that they inherit.
 type Config struct {
 	// ResolveTimeout is when an alert without an end is resolved, if it is not
@@ -36,6 +39,9 @@ type Config struct {
 	Templates []string
 	// Template has the default templates and those of the files.
 	Template *amtemplate.Template
+	// Replaced names what the configuration of bealerted replaces in the file of an
+	// Alertmanager.
+	Replaced []string
 }
 
 // Receiver returns the receiver of a route.
@@ -105,102 +111,208 @@ func (u *URL) UnmarshalYAML(n *yaml.Node) error {
 	return nil
 }
 
-// Load reads a configuration file.
-func Load(path string) (*Config, error) {
+// Sections has the parts of a file that notify the alerts, before they are checked.
+type Sections struct {
+	file  string
+	root  *yaml.Node
+	nodes map[string]*yaml.Node
+}
+
+// SectionNames are the names of the parts, which are the same in both files.
+var SectionNames = []string{"global", "route", "receivers", "inhibit_rules", "time_intervals", "mute_time_intervals", "templates"}
+
+// NewSections returns the parts of the configuration of bealerted, or nil if it has none.
+func NewSections(file string, root *yaml.Node, nodes map[string]*yaml.Node) *Sections {
+	s := &Sections{file: file, root: root, nodes: map[string]*yaml.Node{}}
+	for _, name := range SectionNames {
+		if n := nodes[name]; !document.IsNull(document.Resolve(n)) {
+			s.nodes[name] = n
+		}
+	}
+	if len(s.nodes) == 0 {
+		return nil
+	}
+	return s
+}
+
+// Load reads the file of an Alertmanager.
+func Load(path string) (*Config, error) { return Merge(nil, path) }
+
+// Parse reads the file of an Alertmanager. The name is used in errors, and its directory for
+// the relative paths.
+func Parse(name string, data []byte) (*Config, error) { return read(nil, name, data) }
+
+// Merge reads the parts of the configuration of bealerted, which may be nil, and the file of an
+// Alertmanager, whose path may be empty. The first ones have priority:
+//
+//   - its route and its inhibition rules replace those of the file;
+//   - its receivers, time intervals and templates replace those with the same name, and the
+//     others are added.
+//
+// The global settings of each one are only for its own receivers, so that a secret of one is
+// never sent to a server of the other.
+//
+// Relative paths of the templates and of the HTTP settings start from the directory of the
+// file, others from the current directory, like in Alertmanager. Every problem is reported at
+// once, as *document.Error values joined in a single error. Errors never show secrets.
+func Merge(own *Sections, path string) (*Config, error) {
+	if path == "" {
+		return read(own, "", nil)
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	return Parse(path, data)
+	return read(own, path, data)
 }
 
-// Parse reads a configuration and the template files. Relative paths of the
-// templates and of the HTTP settings start from the directory of the file, others
-// from the current directory, like in Alertmanager.
-//
-// It reports every problem at once, as *document.Error values joined in a
-// single error. Errors never show secrets.
-func Parse(name string, data []byte) (*Config, error) {
-	p := &parser{Parser: document.NewParser(name), directory: filepath.Dir(name)}
-	documents := 0
-	p.Read(data, func(root *yaml.Node) {
-		documents++
-		if documents > 1 {
-			p.Errorf(root, "the configuration must be a single YAML document")
-			return
-		}
-		p.config(root)
-	})
-	if documents == 0 && p.Count() == 0 {
-		p.Errorf(nil, "route is required")
+func read(own *Sections, name string, data []byte) (*Config, error) {
+	result := &Config{}
+	receivers, texts := map[string]bool{}, &templates{}
+	var parsers []*parser // The first one has priority.
+	add := func(s *Sections, p *document.Parser) *parser {
+		one := &parser{Parser: p, sections: s, directory: filepath.Dir(s.file), result: result, templates: texts, receivers: receivers}
+		parsers = append(parsers, one)
+		return one
 	}
-	if err := p.Err(); err != nil {
+	if own != nil {
+		add(own, document.NewParser(own.file))
+	}
+	if name != "" {
+		file := &Sections{file: name}
+		p := add(file, document.NewParser(name))
+		documents := 0
+		p.Read(data, func(root *yaml.Node) {
+			documents++
+			if documents > 1 {
+				p.Errorf(root, "the configuration must be a single YAML document")
+				return
+			}
+			p.file(root)
+		})
+	}
+	if len(parsers) == 0 {
+		return nil, errors.New("route is required")
+	}
+	// Problems of the YAML itself would cause others that make no sense.
+	last := parsers[len(parsers)-1]
+	if last.sections.nodes != nil || last.Count() == 0 {
+		merge(parsers, result)
+	}
+	var errs []error
+	for _, p := range parsers {
+		errs = append(errs, p.Err())
+	}
+	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
-	return &p.result, nil
+	return result, nil
 }
 
 type parser struct {
 	*document.Parser
+	sections  *Sections
 	directory string
-	result    Config
 	global    global
-	templates templates
+
+	// The next fields are common to both files.
+
+	result    *Config
+	templates *templates
 	receivers map[string]bool
 }
 
-func (p *parser) config(root *yaml.Node) {
-	var global, route, inhibitRules, receivers, muteTimeIntervals, timeIntervals, tracing, recorder *yaml.Node
-	found := p.Fields(root, "configuration", map[string]any{
-		"global":              &global,
-		"route":               &route,
-		"inhibit_rules":       &inhibitRules,
-		"receivers":           &receivers,
-		"templates":           &p.result.Templates,
-		"mute_time_intervals": &muteTimeIntervals,
-		"time_intervals":      &timeIntervals,
-		"tracing":             &tracing,
-		"event_recorder":      &recorder,
-	})
-	if m := document.Resolve(root); m.Kind != yaml.MappingNode {
+// file finds the parts in the file of an Alertmanager.
+func (p *parser) file(root *yaml.Node) {
+	targets := map[string]any{}
+	names := append([]string{"tracing", "event_recorder"}, SectionNames...)
+	for _, name := range names {
+		targets[name] = new(*yaml.Node)
+	}
+	found := p.Fields(root, "configuration", targets)
+	if document.Resolve(root).Kind != yaml.MappingNode {
 		return
 	}
-	for name, n := range map[string]*yaml.Node{"tracing": tracing, "event_recorder": recorder} {
-		if !document.IsNull(document.Resolve(n)) {
+	for _, name := range []string{"tracing", "event_recorder"} {
+		if n := found[name]; !document.IsNull(document.Resolve(n)) {
 			p.Errorf(n, "%s is not supported", name)
 		}
+		delete(found, name)
 	}
-	for i, pattern := range p.result.Templates {
-		p.result.Templates[i] = commoncfg.JoinDir(p.directory, pattern)
+	p.sections.root, p.sections.nodes = root, found
+}
+
+// has tells whether the file has a part, even empty.
+func (p *parser) has(name string) bool {
+	return !document.IsNull(document.Resolve(p.sections.nodes[name]))
+}
+
+// merge reads the parts of the files. The first one has priority.
+func merge(parsers []*parser, result *Config) {
+	loadTemplates(parsers)
+	for _, p := range parsers {
+		p.readGlobal(p.sections.nodes["global"])
+		p.readReceivers(p.sections.nodes["receivers"])
 	}
-	p.templates.load(p, found["templates"])
-	p.readGlobal(global)
-	p.readReceivers(receivers)
-	p.readTimeIntervals(muteTimeIntervals, "mute_time_intervals")
-	p.readTimeIntervals(timeIntervals, "time_intervals")
-	for i, n := range p.Items(inhibitRules, "inhibit_rules") {
+	for _, p := range slices.Backward(parsers) {
+		if result.ResolveTimeout == 0 || document.Children(p.sections.nodes["global"])["resolve_timeout"] != nil {
+			result.ResolveTimeout = time.Duration(p.global.ResolveTimeout)
+		}
+	}
+	taken := map[string]bool{}
+	for _, p := range parsers {
+		own := map[string]bool{}
+		p.readTimeIntervals("mute_time_intervals", taken, own)
+		p.readTimeIntervals("time_intervals", taken, own)
+		for name := range own {
+			taken[name] = true
+		}
+	}
+	if p := parsers[chooses(parsers, "inhibit_rules")]; p.has("inhibit_rules") {
+		p.readInhibitRules(p.sections.nodes["inhibit_rules"])
+	}
+	p := parsers[chooses(parsers, "route")]
+	if !p.has("route") {
+		p.Errorf(p.sections.root, "route is required")
+		return
+	}
+	// Same values as Alertmanager.
+	result.Route = p.route(p.sections.nodes["route"], "route", &Route{
+		GroupWait: 30 * time.Second, GroupInterval: 5 * time.Minute, RepeatInterval: 4 * time.Hour,
+	}, true)
+	p.Context = ""
+}
+
+// chooses returns the index of the file whose part is used: the first one that has it.
+func chooses(parsers []*parser, name string) int {
+	for i, p := range parsers {
+		if !p.has(name) {
+			continue
+		}
+		if i == 0 && len(parsers) > 1 && parsers[1].has(name) {
+			p.result.Replaced = append(p.result.Replaced, name)
+		}
+		return i
+	}
+	return len(parsers) - 1
+}
+
+func (p *parser) readInhibitRules(n *yaml.Node) {
+	defer func() { p.Context = "" }()
+	for i, n := range p.Items(n, "inhibit_rules") {
 		p.Context = fmt.Sprintf("inhibit_rules[%d]", i)
 		if name := p.Peek(n, "name"); name != "" {
 			p.Context = fmt.Sprintf("inhibition rule %q", name)
 		}
 		p.result.InhibitRules = append(p.result.InhibitRules, p.inhibitRule(n))
 	}
-	p.Context = ""
-
-	if document.IsNull(document.Resolve(route)) {
-		p.Errorf(root, "route is required")
-		return
-	}
-	// Same values as Alertmanager.
-	p.result.Route = p.route(route, "route", &Route{
-		GroupWait: 30 * time.Second, GroupInterval: 5 * time.Minute, RepeatInterval: 4 * time.Hour,
-	}, true)
-	p.Context = ""
 }
 
-func (p *parser) readTimeIntervals(n *yaml.Node, what string) {
+// readTimeIntervals leaves out the names that are taken by the file with priority, and adds the
+// others to own.
+func (p *parser) readTimeIntervals(what string, taken, own map[string]bool) {
 	defer func() { p.Context = "" }()
-	for i, item := range p.Items(n, what) {
+	for i, item := range p.Items(p.sections.nodes[what], what) {
 		var (
 			name      string
 			intervals *yaml.Node
@@ -214,8 +326,13 @@ func (p *parser) readTimeIntervals(n *yaml.Node, what string) {
 			p.Errorf(item, "name is required")
 			continue
 		}
-		if _, exists := p.result.TimeIntervals[name]; exists {
+		if own[name] {
 			p.Errorf(found["name"], "the name is used twice")
+			continue
+		}
+		own[name] = true
+		if taken[name] {
+			p.result.Replaced = append(p.result.Replaced, fmt.Sprintf("time interval %q", name))
 			continue
 		}
 		list := []timeinterval.TimeInterval{}

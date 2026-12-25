@@ -10,7 +10,7 @@ import (
 func (s *Service) joinCluster() error {
 	switch {
 	case s.dispatcher == nil:
-		return errors.New("a cluster requires an Alertmanager configuration")
+		return errors.New("a cluster requires route and receivers in the configuration")
 	case s.options.LogNotifications:
 		return errors.New("an instance that only logs its notifications cannot be in a cluster: the others would believe that they are sent")
 	}

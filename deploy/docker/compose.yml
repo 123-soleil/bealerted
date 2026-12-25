@@ -1,4 +1,4 @@
-# bealerted with Docker Compose, in place of Alertmanager. Put alertmanager.yml in the
+# bealerted with Docker Compose. Put bealerted.yml, and the files that it names, in the
 # directory config, readable by the user 65532 of the image, then:
 #
 #   docker compose up -d
@@ -10,15 +10,11 @@ services:
     restart: unless-stopped
     command:
       - run
-      - --alertmanager-config=/etc/bealerted/alertmanager.yml
+      - --config=/etc/bealerted/bealerted.yml
+      # Without passwords in the configuration, do not open the API to everybody.
       - --listen=:8880
-      # The address of bealerted for the people who receive the notifications.
-      # - --external-url=https://alerts.example.com
-      # To evaluate rules too:
-      # - --config=/etc/bealerted/bealerted.yml
-      # - /etc/bealerted/rules/*.yml
-      # To ask for passwords and use HTTPS. Without it, do not open the API to everybody.
-      # - --web-config-file=/etc/bealerted/web.yml
+      # To use the file of an Alertmanager as it is, alone or with the configuration:
+      # - --alertmanager-config=/etc/bealerted/alertmanager.yml
     ports: ["127.0.0.1:8880:8880"]
     volumes:
       # The directory and not the file: a reload would not see a file that is replaced.

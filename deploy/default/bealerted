@@ -3,21 +3,12 @@
 
 # Options of "bealerted run", see https://bealerted.github.io/docs/command-line.html.
 #
-# To replace Alertmanager:
-ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml"
+# The configuration has all the settings: https://bealerted.github.io/docs/configuration.html
+ARGS="--config /etc/bealerted/bealerted.yml"
 #
-# To evaluate rules, like vmalert:
-#ARGS="--config /etc/bealerted/bealerted.yml /etc/bealerted/rules/*.yml"
-#
-# For both:
-#ARGS="--config /etc/bealerted/bealerted.yml --alertmanager-config /etc/bealerted/alertmanager.yml /etc/bealerted/rules/*.yml"
-
-# For a cluster, add the address of every instance, and accept their connections:
-#   --listen :8880 --cluster-peer http://alerts-1:8880 --cluster-peer http://alerts-2:8880
-
-# To ask for passwords and use HTTPS, with the file that Prometheus and Alertmanager call
-# --web.config.file:
-#   --web-config-file /etc/bealerted/web.yml
+# To use the file of an Alertmanager as it is, alone or with the configuration:
+#ARGS="--alertmanager-config /etc/bealerted/alertmanager.yml"
+#ARGS="--config /etc/bealerted/bealerted.yml --alertmanager-config /etc/bealerted/alertmanager.yml"
 
 # The files can use environment variables: %{METRICS_TOKEN} is replaced with this value.
 #METRICS_TOKEN=

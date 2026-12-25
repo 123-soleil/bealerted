@@ -181,7 +181,7 @@ func TestFeaturesCommand(t *testing.T) {
 	}{
 		{[]string{"check", "--config", only}, 0, ""},
 		{[]string{"check", "--config", only, rules}, 1, "no data source of the configuration matches this group"},
-		{[]string{"run", "--config", only}, 2, "Usage"},
+		{[]string{"run", "--config", only}, 1, "has nothing to do: set rule_files"},
 		{[]string{"run", "--alertmanager-config", am, rules}, 2, "Usage"},
 		{[]string{"run", "--alertmanager-config", am, "--config", full, "--listen", "127.0.0.1:0", "--storage-path", ""}, 1, "has data sources, but no rule file is given"},
 		{[]string{"run", "--alertmanager-config", am, "--config", only, "--listen", ""}, 1, "--listen must have an address"},

@@ -932,8 +932,8 @@ func TestNotificationsCLI(t *testing.T) {
 	conf := writeRules(t, dir, "bealerted.conf", source(metrics.URL)+"external_url: https://from-file\n")
 	rule := writeRules(t, dir, "r.yml", ruleGroup("g", "alert: A, expr: up"))
 	for _, tt := range []struct{ args, want string }{
-		{"run --config " + conf + " --log-notifications " + rule, "need --alertmanager-config"},
-		{"run --config " + conf + " --external-url http://a " + rule, "need --alertmanager-config"},
+		{"run --config " + conf + " --log-notifications " + rule, "needs route and receivers"},
+		{"run --config " + conf + " --external-url http://a " + rule, "needs route and receivers"},
 		{"run --config " + conf + " --history-retention=1x " + rule, "history-retention"},
 		{"run --config " + conf + " --notifier-retention=1x " + rule, "notifier-retention"},
 		{"run --alertmanager-config " + am + " --external-url a", "invalid --external-url"},

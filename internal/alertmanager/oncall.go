@@ -141,7 +141,7 @@ type JiraText struct {
 
 // textMap checks the templates in the values of a mapping.
 func (p *parser) textMap(n *yaml.Node, what string) {
-	for name, n := range p.Children(n) {
+	for name, n := range document.Children(n) {
 		p.templates.check(p, n, what+" "+name)
 	}
 }

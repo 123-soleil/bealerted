@@ -3,6 +3,21 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- The configuration of bealerted now has all the settings, and `--alertmanager-config` is
+  optional. `route`, `receivers`, `inhibit_rules`, `time_intervals`, `templates` and `global`
+  have the format of Alertmanager. With both files, the configuration has priority: its route
+  and its inhibition rules replace those of the Alertmanager file, as do its receivers, time
+  intervals and templates with the same name. `global` only applies to the receivers of its own
+  file.
+- What only the command line had can also be in the configuration: `rule_files`,
+  `rule_templates`, `web` (address, HTTPS and passwords), `storage`, `cluster` and
+  `log_notifications`. An option of the command line wins over the configuration.
+- `check`, `replay` and `test-receiver` use what the configuration has, without other options.
+- Packages: a new installation starts with `/etc/bealerted/bealerted.yml`. An upgrade keeps
+  the options that you have, even if you never changed them.
+
 ## 0.5.0 - 2026-12-24
 
 See what happened: a home page, the history of the alerts and the results of the notifications.
