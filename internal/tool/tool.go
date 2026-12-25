@@ -68,7 +68,9 @@ Commands:
         [--expect <receiver>,...] [--output text|json] <label>...
            Tell who would be notified of an alert, without sending it. With a
            file, the server is not used, so the silences and the inhibition do
-           not count. --expect fails if others would be notified.
+           not count. --expect fails if others would be notified. The labels are
+           those of the alert when it is sent: with external_labels and after
+           alert_relabel_configs.
   status [--output text|json]
            Show the state of bealerted, and fail if something is wrong.
   version, --version

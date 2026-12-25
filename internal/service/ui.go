@@ -64,12 +64,14 @@ type uiServer struct {
 	Dropped        uint64 `json:"dropped"`
 	FailedRequests uint64 `json:"failedRequests"`
 	Pending        int    `json:"pending"`
+	// Failing tells that the last request failed.
+	Failing bool `json:"failing"`
 }
 
 func newUIServers(list []delivery.Status) []uiServer {
 	servers := make([]uiServer, len(list))
 	for i, s := range list {
-		servers[i] = uiServer{s.Name, s.Sent, s.Refused, s.Dropped, s.Failures, s.Pending}
+		servers[i] = uiServer{s.Name, s.Sent, s.Refused, s.Dropped, s.Failures, s.Pending, s.Failing}
 	}
 	return servers
 }

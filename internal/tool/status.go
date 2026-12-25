@@ -19,6 +19,10 @@ type serverStatus struct {
 		Name     string
 		Channels []struct{ Name, State, LastError string }
 	}
+	Alertmanagers, RemoteWrite []struct {
+		Name    string
+		Failing bool
+	}
 	Discoveries []struct{ Name, Error string }
 	Storage     []struct {
 		Name  string
@@ -124,6 +128,16 @@ func (c *call) describe(s serverStatus, sources []sourceStatus) (lines, problems
 			}
 		}
 		add("channels: %d, %d in error", channels, failed)
+	}
+	for _, one := range s.Alertmanagers {
+		if one.Failing {
+			problem("the alerts are not sent to the Alertmanager %s: see the logs", one.Name)
+		}
+	}
+	for _, one := range s.RemoteWrite {
+		if one.Failing {
+			problem("the series are not written to the remote_write %s: see the logs", one.Name)
+		}
 	}
 	for _, f := range s.Storage {
 		if !f.Saved {

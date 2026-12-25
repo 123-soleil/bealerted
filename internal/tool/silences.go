@@ -84,10 +84,18 @@ func (s *apiSilence) matcherTexts() []string {
 	return list
 }
 
-// same tells whether two silences have the same effect until their end, and the same texts.
-func (s *apiSilence) same(o *apiSilence) bool {
+// same tells whether two silences have the same effect from now on, and the same texts. An
+// Alertmanager only keeps the milliseconds of the times.
+func (s *apiSilence) same(o *apiSilence, now time.Time) bool {
+	near := func(a, b time.Time) bool { return a.Sub(b).Abs() <= time.Millisecond }
+	start := func(one *apiSilence) time.Time {
+		if one.StartsAt.Before(now) {
+			return now
+		}
+		return one.StartsAt
+	}
 	return slices.Equal(slices.Sorted(slices.Values(s.matcherTexts())), slices.Sorted(slices.Values(o.matcherTexts()))) &&
-		s.EndsAt.Equal(o.EndsAt) && s.CreatedBy == o.CreatedBy && s.Comment == o.Comment
+		near(start(s), start(o)) && near(s.EndsAt, o.EndsAt) && s.CreatedBy == o.CreatedBy && s.Comment == o.Comment
 }
 
 // post creates a silence, or changes the one that has its identifier, and returns the
@@ -327,7 +335,7 @@ func importSilences(ctx context.Context, c *call) (int, bool) {
 			over++
 			continue
 		}
-		if slices.ContainsFunc(present, s.same) {
+		if slices.ContainsFunc(present, func(p *apiSilence) bool { return s.same(p, c.now) }) {
 			there++
 			continue
 		}

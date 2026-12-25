@@ -27,8 +27,8 @@ New:
   mutes it: a silence, another alert or a time interval. Nothing is sent. With `--config`, the
   command reads the files instead of asking a server, and `--expect` makes it a test for a CI
   pipeline. The feature `route_simulator` disables it on a server.
-- `ba-tool status` shows the state of bealerted, and fails if a data source, a channel or another
-  instance has a problem.
+- `ba-tool status` shows the state of bealerted, and fails if a data source, a channel, an
+  Alertmanager, a `remote_write` or another instance has a problem.
 - API: `/api/bealerted/v1/route`, `/api/bealerted/v1/status` and `/api/bealerted/v1/datasources`.
 
 Changed:
