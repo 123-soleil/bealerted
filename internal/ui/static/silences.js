@@ -1,4 +1,5 @@
-import { api, badge, button, confirm, count, dialog, duration, facts, field, fold, fromAPI, fromField, h, icon, labelChips, matcherChips, matcherText, operators, parseFilter, search, select, settings, time, toAPI, toast, toField } from './lib.js'
+import { api, badge, button, confirm, count, duration, facts, fold, fromAPI, h, labelChips, matcherChips, matcherText, parseFilter, search, select, time, toast } from './lib.js'
+import { silenceForm as askSilence } from './silenceform.js'
 
 const states = { active: 'firing', pending: 'pending', expired: 'muted' }
 const remaining = s => {
@@ -83,62 +84,11 @@ function affected(matchers, box = h('div', { 'aria-live': 'polite' })) {
   return box
 }
 
-const durations = [['30m', 30], ['1h', 60], ['2h', 120], ['4h', 240], ['8h', 480], ['1d', 1440], ['1w', 10080]]
-
-export function silenceForm(page, values) {
-  const now = new Date()
-  const starts = new Date(values.startsAt ?? now), ends = new Date(values.endsAt ?? now.getTime() + 2 * 3600000)
-  const input = (value, props = {}) => h('input', { value, required: true, autocomplete: 'off', ...props })
-  const [start, end] = [input(toField(starts), { type: 'datetime-local' }), input(toField(ends), { type: 'datetime-local' })]
-  const author = input(values.createdBy ?? settings.get('author', ''))
-  const comment = h('textarea', { required: true }, values.comment ?? '')
-  const rows = h('div'), preview = h('div'), failure = h('p', { class: 'failure', role: 'alert' })
-  const addRow = (m = { name: '', op: '=', value: '' }) => {
-    const row = h('div', { class: 'matcher' },
-      field('Label', input(m.name, { class: 'label-name', spellcheck: 'false' })),
-      field('Operator', h('select', { value: m.op }, operators.map(op => h('option', { value: op }, op)))),
-      field('Value', input(m.value, { required: false, class: 'label-value', spellcheck: 'false' }), 'value'),
-      h('button', { type: 'button', 'aria-label': 'Remove the matcher', onclick: () => { row.remove(); if (!rows.children.length) addRow() } }, icon('close')))
-    rows.append(row)
-  }
-  ;(values.matchers?.length ? values.matchers : [undefined]).forEach(m => addRow(m))
-  const read = () => [...rows.children].map(row => ({ name: row.querySelector('.label-name').value.trim(), op: row.querySelector('select').value, value: row.querySelector('.label-value').value }))
-  // The seconds are not in the fields: without a change, keep the exact time.
-  const exact = (field, original, given) => given && field.value === toField(original) ? given : fromField(field.value).toISOString()
-
-  dialog(values.id ? 'Edit the silence' : 'New silence', box => {
-    const save = h('button', { type: 'submit', class: 'button filled' }, values.id ? 'Save' : 'Create')
-    return h('form', {
-      class: 'form',
-      onsubmit: async e => {
-        e.preventDefault()
-        save.disabled = true
-        failure.textContent = ''
-        settings.set('author', author.value)
-        try {
-          await api('api/v2/silences', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
-              id: values.id, matchers: read().map(toAPI), createdBy: author.value, comment: comment.value, annotations: values.annotations,
-              startsAt: values.startsAt || start.value !== toField(starts) ? exact(start, starts, values.startsAt) : new Date().toISOString(), endsAt: exact(end, ends, values.endsAt ?? ends.toISOString()),
-            }),
-          })
-          box.close()
-          toast(values.id ? 'The silence is changed.' : 'The silence is created.')
-          page.refresh()
-        } catch (error) {
-          failure.textContent = error.message
-          save.disabled = false
-        }
-      },
-    },
-    h('div', { class: 'row' }, field('Start', start), field('End', end)),
-    h('div', { class: 'chips', role: 'group', 'aria-label': 'Duration' }, durations.map(([text, minutes]) => h('button', {
-      type: 'button', class: 'chip', onclick: () => { end.value = toField(new Date(fromField(start.value).getTime() + minutes * 60000)) },
-    }, text))),
-    h('fieldset', {}, h('legend', {}, 'Alerts to mute: those that match all these labels'), rows, button('Add a label', () => addRow(), 'plain', 'plus')),
-    h('div', { class: 'row' }, field('Created by', author)),
-    field('Comment', comment),
-    preview, failure,
-    h('div', { class: 'actions' }, button('Preview the alerts', () => preview.replaceChildren(affected(read())), 'plain'), button('Cancel', () => box.close()), save))
-  })
-}
+// silenceForm creates or changes a silence of this bealerted.
+export const silenceForm = (page, values) => askSilence(values, {
+  preview: matchers => affected(matchers),
+  async save(silence) {
+    await api('api/v2/silences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: values.id, ...silence }) })
+    page.refresh()
+  },
+})

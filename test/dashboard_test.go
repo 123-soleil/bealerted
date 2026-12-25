@@ -458,7 +458,7 @@ func TestDashboardWeb(t *testing.T) {
 			todo = append(todo, found[1])
 		}
 	}
-	if len(seen) != 6 {
+	if len(seen) != 9 {
 		t.Errorf("files = %v", seen)
 	}
 }
@@ -550,5 +550,221 @@ func TestDashboardCommandLine(t *testing.T) {
 		if code, _ := baDashboard(t.Context(), logs, command, "--config", filepath.Join(t.TempDir(), "missing.yml")); code != 1 || !strings.Contains(logs.String(), "missing.yml") {
 			t.Errorf("%s: code %d: %s", command, code, logs)
 		}
+	}
+}
+
+// post sends a change to the silences, and returns the status and the answer.
+func (b *board) post(path, body string, headers ...string) (int, string) {
+	b.t.Helper()
+	request, err := http.NewRequestWithContext(b.t.Context(), "POST", b.url+"/api/ba-dashboard/v1/"+path, strings.NewReader(body))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for i := 0; i < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+	}
+	if b.user != "" {
+		request.SetBasicAuth(b.user, b.passwd)
+	}
+	response, err := b.client.Do(request)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response.StatusCode, strings.TrimSpace(string(answer))
+}
+
+// silence sends a silence of the alerts named A to servers, and returns the results.
+func (b *board) silence(comment string, targets ...dashboard.Target) []dashboard.ChangeResult {
+	b.t.Helper()
+	body, err := json.Marshal(dashboard.Change{
+		Targets: targets, Matchers: []dashboard.Matcher{{Name: "alertname", Value: "A"}}, StartsAt: time.Now(), EndsAt: time.Now().Add(time.Hour), CreatedBy: "alex", Comment: comment,
+	})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	status, answer := b.post("silences", string(body))
+	return b.results(status, answer)
+}
+
+func (b *board) results(status int, answer string) (results []dashboard.ChangeResult) {
+	b.t.Helper()
+	if err := json.Unmarshal([]byte(answer), &results); err != nil || status != 200 {
+		b.t.Fatalf("status %d, %v: %s", status, err, answer)
+	}
+	return results
+}
+
+func (b *board) end(targets ...dashboard.Target) []dashboard.ChangeResult {
+	b.t.Helper()
+	body, err := json.Marshal(dashboard.Change{Targets: targets, CreatedBy: "sam"})
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return b.results(b.post("silences/end", string(body)))
+}
+
+func TestDashboardSilences(t *testing.T) {
+	paris, lyon := startReceiver(t), startReceiver(t)
+	for _, r := range []*running{paris, lyon} {
+		if status, body := r.send("POST", "/api/v2/alerts", `[{"labels":{"alertname":"A"},"startsAt":"2026-01-01T00:00:00Z"}]`); status != 200 {
+			t.Fatalf("status %d: %s", status, body)
+		}
+	}
+	m := newMetrics(t, map[string][]string{"up": {"a"}})
+	rules := startService(t, source(m.URL), map[string]string{"r.yml": ruleGroup("g", "alert: B, expr: up")})
+	b := startBoard(t, `servers: [{name: paris, url: "`+paris.url+`"}, {name: lyon, url: "`+lyon.url+`"}, {name: rules, url: "`+rules.url+`"}, {name: gone, url: "http://127.0.0.1:1"}]`)
+	b.wait("B firing: rules=firing", "A firing: paris=firing lyon=firing")
+	if s := b.page().Servers; !s[0].CanSilence || !s[1].CanSilence || s[2].CanSilence {
+		t.Errorf("servers = %+v", s)
+	}
+
+	// Each server gives its result. The page has it at once, without a wait.
+	results := b.silence("one", dashboard.Target{Server: "paris"}, dashboard.Target{Server: "lyon"}, dashboard.Target{Server: "rules"}, dashboard.Target{Server: "gone"})
+	if results[0].Error != "" || results[1].Error != "" || results[0].ID == "" || !strings.Contains(results[2].Error, "only evaluates rules") || !strings.Contains(results[3].Error, "refused") {
+		t.Fatalf("results = %+v", results)
+	}
+	page := b.page()
+	if got := summary(page); got != "B firing: rules=firing\nA silenced: paris=silenced lyon=silenced" {
+		t.Errorf("alerts = %s", got)
+	}
+	targets := []dashboard.Target{results[0].Target, results[1].Target}
+	if len(page.Silences) != 1 || !slices.Equal(page.Silences[0].Targets, targets) || page.Silences[0].CreatedBy != "alex" || page.Silences[0].State != "active" {
+		t.Fatalf("silences = %+v", page.Silences)
+	}
+
+	// A new comment does not change the identifiers.
+	if results := b.silence("two", targets...); results[0].Error+results[1].Error != "" {
+		t.Errorf("results = %+v", results)
+	}
+	if page := b.page(); len(page.Silences) != 1 || page.Silences[0].Comment != "two" || len(page.Silences[0].Targets) != 2 {
+		t.Errorf("silences = %+v", page.Silences)
+	}
+	targets = b.page().Silences[0].Targets
+	if results := b.end(targets[1]); results[0].Error != "" {
+		t.Errorf("results = %+v", results)
+	}
+	if page := b.page(); len(page.Silences) != 1 || !slices.Equal(page.Silences[0].Targets, targets[:1]) || page.Alerts[1].State != "firing" {
+		t.Errorf("page = %+v", page)
+	}
+	unknown := dashboard.Target{Server: "paris", ID: "00000000-0000-0000-0000-000000000000"}
+	if results := b.end(unknown); results[0].Error != "this silence no longer exists" {
+		t.Errorf("results = %+v", results)
+	}
+	if results := b.silence("x", unknown); results[0].Error != "this silence no longer exists" {
+		t.Errorf("results = %+v", results)
+	}
+	if logs := b.logs.String(); !strings.Contains(logs, `msg="silence set" server=paris`) || !strings.Contains(logs, `msg="silence ended" server=lyon`) || !strings.Contains(logs, "by=sam") {
+		t.Errorf("logs = %s", logs)
+	}
+
+	const times = `"startsAt":"2030-01-01T00:00:00Z","endsAt":"2030-01-02T00:00:00Z"`
+	for body, want := range map[string]string{
+		`{`:                                "invalid request",
+		`{"targets":[]}`:                   "choose at least one server",
+		`{"targets":[{"server":"other"}]}`: `unknown server \"other\"`,
+		`{"targets":[{"server":"paris"},{"server":"paris"}]}`:                                                                               "given twice",
+		`{"targets":[{"server":"paris"}],"createdBy":"a","comment":"b",` + times + `}`:                                                      "at least one label",
+		`{"targets":[{"server":"paris"}],"createdBy":" ","comment":"b","matchers":[{"name":"a","value":"b"}],` + times + `}`:                "an author and a comment",
+		`{"targets":[{"server":"paris"}],"createdBy":"a","comment":"b","matchers":[{"name":"a","value":"(","isRegex":true}],` + times + `}`: "matchers[0]",
+	} {
+		if status, answer := b.post("silences", body); !strings.Contains(answer, want) || status != 200 && status != 400 {
+			t.Errorf("%s: status %d: %s", body, status, answer)
+		}
+	}
+	// A page of another site cannot do it.
+	if status, answer := b.post("silences/end", `{}`, "Sec-Fetch-Site", "cross-site"); status != http.StatusForbidden {
+		t.Errorf("another site: status %d: %s", status, answer)
+	}
+	if n := len(b.page().Silences); n != 1 {
+		t.Errorf("%d silences", n)
+	}
+
+	config, err := os.ReadFile(b.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(b.config, append(config, []byte("\nread_only: true\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "read-only", func() bool { return b.page().ReadOnly })
+	for _, path := range []string{"silences", "silences/end"} {
+		if status, answer := b.post(path, `{"targets":[{"server":"paris"}]}`); status != http.StatusForbidden || !strings.Contains(answer, "read-only") {
+			t.Errorf("%s: status %d: %s", path, status, answer)
+		}
+	}
+}
+
+// With passwords, nobody can use the name of someone else.
+func TestDashboardAuthor(t *testing.T) {
+	r := startReceiver(t)
+	servers := `servers: [{name: a, url: "` + r.url + `"}]`
+	b := startBoard(t, servers, `, basic_auth_users: {robin: "`+hashed(t, "hello")+`"}`)
+	b.user, b.passwd = "robin", "hello"
+	waitFor(t, "the first answer", func() bool { return b.states() == "a=up" })
+	if results := b.silence("x", dashboard.Target{Server: "a"}); results[0].Error != "" {
+		t.Fatalf("results = %+v", results)
+	}
+	if s := b.page().Silences; len(s) != 1 || s[0].CreatedBy != "robin" {
+		t.Errorf("silences = %+v", s)
+	}
+	if _, body := b.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"user":"robin"}` {
+		t.Errorf("session = %s", body)
+	}
+	// Without passwords, a name that a client sends means nothing.
+	open := startBoard(t, servers)
+	open.user, open.passwd = "robin", "x"
+	if _, body := open.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"user":""}` {
+		t.Errorf("session = %s", body)
+	}
+}
+
+// A silence is only sent to another instance if the first one could not have received it.
+func TestDashboardSilenceCluster(t *testing.T) {
+	r := startReceiver(t)
+	var sent atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if request.Method == "POST" {
+			// In both cases, nobody knows whether the silence is created.
+			if sent.Add(1) == 1 {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			_, _ = io.Copy(io.Discard, request.Body)
+			connection, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = connection.(*net.TCPConn).SetLinger(0) // The connection is reset.
+			_ = connection.Close()
+			return
+		}
+		status, body := r.request(request.Method, request.URL.RequestURI())
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(proxy.Close)
+	b := startBoard(t, `servers: [{name: a, urls: ["`+proxy.URL+`", "`+r.url+`"]}]`)
+	waitFor(t, "the first answer", func() bool { return b.states() == "a=up" })
+	if results := b.silence("x", dashboard.Target{Server: "a"}); !strings.Contains(results[0].Error, "502") || sent.Load() != 1 || len(b.page().Silences) != 0 {
+		t.Errorf("results = %+v, sent %d times", results, sent.Load())
+	}
+	if results := b.silence("x", dashboard.Target{Server: "a"}); !strings.Contains(results[0].Error, "reset") || sent.Load() != 2 || len(b.page().Silences) != 0 {
+		t.Errorf("results = %+v, sent %d times", results, sent.Load())
+	}
+	proxy.Close()
+	if results := b.silence("x", dashboard.Target{Server: "a"}); results[0].Error != "" {
+		t.Errorf("results = %+v", results)
+	}
+	if s := b.page().Silences; len(s) != 1 || s[0].Targets[0].Server != "a" {
+		t.Errorf("silences = %+v", s)
 	}
 }

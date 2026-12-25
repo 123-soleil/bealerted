@@ -7,9 +7,10 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 New:
 
-- `ba-dashboard`, first part: a web page with the alerts of one or several bealerted, or
-  Alertmanager, each one only once. It groups them in cards by label, filters them, tells why some
-  are muted, and shows which server no longer answers. It only reads for now.
+- `ba-dashboard`: a web page with the alerts of one or several bealerted, or Alertmanager, each one
+  only once. It groups them in cards by label, filters them, tells why some are muted, and shows
+  which server no longer answers. It creates, changes and ends silences on several servers at once,
+  unless `read_only` is set.
 
 ## 0.7.0 - 2026-12-25
 

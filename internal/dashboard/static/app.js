@@ -1,6 +1,8 @@
 import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, since, startTheme, time } from './lib.js'
+import { askSilence, newSilenceButton, silencesView } from './silences.js'
+import { app, canSilence } from './state.js'
 
-const main = document.getElementById('main')
+const main = document.getElementById('main'), nav = document.getElementById('nav'), title = h('h1', { hidden: true })
 // How often the page asks for the changes, in ms: an answer without any is almost free.
 const interval = 5000
 // How many cards are shown before a button, and alerts in each one.
@@ -16,23 +18,29 @@ const alone = '-' // One card for each alert.
 const toolbar = h('div', { class: 'block toolbar' })
 const notices = h('div', { role: 'status' })
 const content = h('div', {}, h('p', { class: 'empty' }, 'Loading…'))
-main.replaceChildren(h('h1', { hidden: true }, 'Alerts'), toolbar, notices, content)
+main.replaceChildren(title, toolbar, notices, content)
 
 // page has what the filters choose, which is in the address, and what is opened.
 const page = { opened: new Set(), shown: new Map(), draw }
 let params, data, text, failedAt
+let view // One of the views.
 
 const get = name => params.get(name) ?? ''
 function set(values, redraw = false) {
   for (const [name, value] of Object.entries(values)) value ? params.set(name, value) : params.delete(name)
   const query = params.toString()
-  history.replaceState(null, '', '#/' + (query ? '?' + query : ''))
+  history.replaceState(null, '', '#/' + (view === silencesView ? 'silences' : '') + (query ? '?' + query : ''))
   if (redraw) drawToolbar()
   draw()
 }
 
 function readAddress() {
-  params = new URLSearchParams(location.hash.split(/\?(.*)/s)[1] ?? '')
+  const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
+  params = new URLSearchParams(query ?? '')
+  view = path === 'silences' ? silencesView : alertsView
+  title.textContent = view.title
+  nav.replaceChildren(...[[alertsView, '#/'], [silencesView, '#/silences']].map(([one, href]) => h('a', { href, 'aria-current': one === view ? 'page' : undefined }, one.title)))
+  if (view === silencesView && get('id')) page.opened.add('silence ' + get('id'))
   document.querySelector('dialog')?.close()
   drawToolbar()
   draw()
@@ -40,19 +48,22 @@ function readAddress() {
 
 const groupLabels = () => get('group') === alone ? undefined : params.has('group') ? get('group').split(',').filter(Boolean) : data?.groupBy ?? []
 
-function drawToolbar() {
+const drawToolbar = () => toolbar.replaceChildren(...view.toolbar().filter(Boolean))
+
+function alertsToolbar() {
   const names = new Set((data?.alerts ?? []).flatMap(a => Object.keys(a.labels)))
   const chosen = get('group')
   const byDefault = data?.groupBy.join(', ') || 'All together'
   const groups = [['', byDefault], ...[...names].sort().filter(name => name !== data.groupBy.join() && !name.includes(',')).map(name => [name, name]), [alone, 'One card per alert']]
   if (chosen && !groups.some(([key]) => key === chosen)) groups.push([chosen, chosen.replaceAll(',', ', ')])
   const servers = data?.servers ?? []
-  toolbar.replaceChildren(...[
+  return [
     select('State', Object.entries(states), states[get('state')] ? get('state') : 'firing', v => set({ state: v === 'firing' ? '' : v })),
     servers.length > 1 && select('Server', [['', 'All'], ...servers.map(s => [s.name, s.name])], get('server'), v => set({ server: v })),
     select('Group by', groups, chosen, v => set({ group: v })),
     search('Filter', 'team="db", severity=~"page|high" or any text', get('filter'), v => set({ filter: v })),
-  ].filter(Boolean))
+    data && newSilenceButton(),
+  ]
 }
 
 async function refresh() {
@@ -62,11 +73,12 @@ async function refresh() {
     // The minute is there for the durations, such as "since 2h".
     const nextText = Math.floor(Date.now() / 60000) + JSON.stringify(next)
     if (nextText === text) return drawNotices()
-    const choices = d => JSON.stringify([d?.groupBy, d?.servers.map(s => s.name), [...new Set(d?.alerts.flatMap(a => Object.keys(a.labels)))].sort()])
+    const choices = d => JSON.stringify([d?.groupBy, d?.readOnly, d?.servers.map(s => [s.name, s.canSilence]), [...new Set(d?.alerts.flatMap(a => Object.keys(a.labels)))].sort()])
     const redraw = choices(next) !== choices(data) && !toolbar.contains(document.activeElement)
     // Do not take away a text that is being selected.
     if (data && !getSelection().isCollapsed) return
     ;[data, text] = [next, nextText]
+    app.data = data
     if (redraw) drawToolbar()
     draw()
   } catch (e) {
@@ -100,11 +112,13 @@ function draw() {
   const restore = keepFocus(content)
   let next
   try {
-    next = cards()
+    next = view.draw()
   } catch (e) {
     if (!(e instanceof SyntaxError)) throw e
     next = [h('p', { class: 'notice error', role: 'alert' }, 'Invalid filter: ' + e.message)]
   }
+  const all = data.alerts.filter(a => !isMuted(a)).length
+  document.title = (all ? `(${all}) ` : '') + 'ba-dashboard'
   hideTip()
   content.replaceChildren(...next.flat(Infinity).filter(Boolean))
   arrange()
@@ -119,6 +133,8 @@ function arrange() {
   list.forEach((e, i) => { e.style.gridRowEnd = `span ${Math.ceil((heights[i] + 12) / 4)}` })
 }
 
+const alertsView = { title: 'Alerts', toolbar: alertsToolbar, draw: cards }
+
 function cards() {
   const matches = labelFilter(get('filter'))
   const [server, level] = [get('server'), get('level')]
@@ -126,8 +142,6 @@ function cards() {
   const firing = found.filter(a => !isMuted(a)), muted = found.filter(isMuted)
   const ofState = { muted, all: found }[get('state')] ?? firing
   const kept = level ? ofState.filter(a => levelOf(a) === level) : ofState
-  const all = data.alerts.filter(a => !isMuted(a)).length
-  document.title = (all ? `(${all}) ` : '') + 'ba-dashboard'
 
   const labels = groupLabels()
   const groups = new Map()
@@ -179,9 +193,19 @@ function card(group) {
   const names = a => a.servers.map(s => s.name).join(', ')
   const several = data.servers.length > 1, together = alerts.every(a => names(a) === names(alerts[0]))
   return h('section', { class: `block board-card ${level === 'none' ? 'other' : level}` },
-    h('header', {}, h('h2', {}, title), several && together && h('small', { class: 'servers' }, names(alerts[0])), alerts.length > 1 && badge(String(alerts.length)), badge(levelNames[level], 'level-badge')),
+    h('header', {}, h('h2', {}, title), several && together && h('small', { class: 'servers' }, names(alerts[0])), alerts.length > 1 && badge(String(alerts.length)), badge(levelNames[level], 'level-badge'),
+      canSilence() && h('button', { type: 'button', class: 'mute', 'data-key': 'mute ' + group.key, 'aria-label': `Silence ${title}`, title: 'Silence', onclick: () => silenceCard(group, common) }, icon('mute'))),
     Object.keys(common).length > 0 && h('div', { class: 'common' }, labelChips(common, addFilter)),
     limit(alerts, manyAlerts, a => line(a, common, inTitle, title, several && !together && names(a)), key), more(alerts, manyAlerts, key))
+}
+
+const equal = labels => Object.entries(labels).map(([name, value]) => ({ name, op: '=', value }))
+const silencing = alerts => data.servers.filter(s => s.canSilence && alerts.some(a => a.servers.some(one => one.name === s.name))).map(s => s.name)
+
+// silenceCard proposes the labels that all the alerts of the card have.
+function silenceCard({ labels, alerts }, common) {
+  const all = alerts.length === 1 ? alerts[0].labels : { ...Object.fromEntries(labels), ...common }
+  askSilence({ matchers: equal(all), servers: silencing(alerts), shown: alerts.length })
 }
 
 function line(a, common, inTitle, title, servers) {
@@ -194,7 +218,9 @@ function line(a, common, inTitle, title, servers) {
     name: [summary || differences || a.labels.alertname || '(no name)', summary && differences && h('small', {}, differences),
       servers && h('small', { class: 'servers' }, servers)],
     badges: [a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
-    content: () => h('div', { class: 'details' }, facts([
+    content: () => h('div', { class: 'details' },
+      canSilence() && h('div', { class: 'actions' }, button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute')),
+      facts([
       ['Active since', time(a.startsAt)],
       ['Labels', labelChips(a.labels, addFilter)],
       ...Object.entries(a.annotations).map(([name, value]) => [name, annotated(value)]),
@@ -210,7 +236,7 @@ function onServer(a, s) {
   const filter = '{' + Object.entries(a.labels).map(([name, value]) => matcherText({ name, op: '=', value })).join(', ') + '}'
   return h('div', { class: 'on-server' },
     h('div', {}, badge(s.state, s.state === 'firing' ? 'firing' : ''), state === 'down' && ' when it last answered', s.receivers.length > 0 && ` Receivers: ${s.receivers.join(', ')}`),
-    s.silences.map(one => h('div', {}, `Silenced${one.createdBy ? ' by ' + one.createdBy : ''}${one.endsAt ? ' until ' + time(one.endsAt) : ''}${one.comment ? ': ' : ''}`, one.comment && annotated(one.comment))),
+    s.silences.map(one => h('div', {}, `Silenced${one.createdBy ? ' by ' + one.createdBy : ''}${one.endsAt ? ' until ' + time(one.endsAt) : ''}${one.comment ? ': ' : ''}`, one.comment && annotated(one.comment), ' ', h('a', { href: '#/silences?id=' + encodeURIComponent(one.id) }, 'Show the silence'))),
     s.inhibitedBy.length > 0 && h('div', {}, `Inhibited by another alert: ${s.inhibitedBy.join(', ')}`),
     s.mutedBy.length > 0 && h('div', {}, `Muted by the time interval: ${s.mutedBy.join(', ')}`),
     externalURL && h('div', {}, h('a', { href: `${externalURL}/#/alerts?` + new URLSearchParams({ filter }), rel: 'noreferrer' }, 'Open on ' + s.name)))
@@ -230,6 +256,8 @@ addEventListener('hashchange', readAddress)
 addEventListener('resize', arrange)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
 startTheme()
+Object.assign(app, { page, get, set, refresh })
 readAddress()
+api('api/ba-dashboard/v1/session').then(({ user }) => { app.user = user }, () => {}) // Otherwise the server still knows it.
 refresh()
 setInterval(refresh, interval) // Also when the page is hidden: its title has the number of alerts.

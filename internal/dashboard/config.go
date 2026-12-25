@@ -30,7 +30,9 @@ type Config struct {
 	Refresh time.Duration
 	// GroupBy has the labels that make a card, unless someone chooses others on the page.
 	GroupBy []string
-	Web     webconfig.Section
+	// ReadOnly refuses to change the silences.
+	ReadOnly bool
+	Web      webconfig.Section
 }
 
 // Server is a bealerted, or an Alertmanager.
@@ -75,7 +77,7 @@ func (p *parser) config(root *yaml.Node, c *Config) {
 	var servers, groupBy, web *yaml.Node
 	refresh := document.Duration(defaultRefresh)
 	before := p.Count()
-	found := p.Fields(root, "configuration", map[string]any{"servers": &servers, "refresh_interval": &refresh, "group_by": &groupBy, "web": &web})
+	found := p.Fields(root, "configuration", map[string]any{"servers": &servers, "refresh_interval": &refresh, "group_by": &groupBy, "read_only": &c.ReadOnly, "web": &web})
 	c.Web = webconfig.ParseSection(p.Parser, p.directory, web)
 	if c.Web.Listen == nil {
 		listen := defaultListen
