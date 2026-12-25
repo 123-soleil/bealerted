@@ -1,4 +1,4 @@
-import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, since, startTheme, time } from './lib.js'
+import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
 import { askSilence, newSilenceButton, silencesView } from './silences.js'
 import { app, canSilence } from './state.js'
 
@@ -75,8 +75,7 @@ async function refresh() {
     if (nextText === text) return drawNotices()
     const choices = d => JSON.stringify([d?.groupBy, d?.readOnly, d?.servers.map(s => [s.name, s.canSilence]), [...new Set(d?.alerts.flatMap(a => Object.keys(a.labels)))].sort()])
     const redraw = choices(next) !== choices(data) && !toolbar.contains(document.activeElement)
-    // Do not take away a text that is being selected.
-    if (data && !getSelection().isCollapsed) return
+    if (data && selecting(content)) return drawNotices()
     ;[data, text] = [next, nextText]
     app.data = data
     if (redraw) drawToolbar()

@@ -3,15 +3,28 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.8.0 - 2026-12-25
+
+`ba-dashboard`, the second of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html): a web page with the
+alerts of several bealerted, and their silences.
+
+An upgrade needs no change of the configuration, and the instances of a cluster can be upgraded one
+after the other. bealerted never needs `ba-dashboard`, whose service does not start by itself.
 
 New:
 
-- `ba-dashboard`: a web page with the alerts of one or several bealerted, or Alertmanager, each one
-  only once. It groups them in cards by label, filters them, tells why some are muted, and shows
-  which server no longer answers. It creates, changes and ends silences on several servers at once,
-  unless `read_only` is set. The package `ba-utils` has its systemd service, and it has a Docker
-  image, `ghcr.io/bealerted/ba-dashboard`.
+- [`ba-dashboard`](https://bealerted.github.io/docs/ba-dashboard.html) shows the alerts of one or
+  several bealerted, or Alertmanager, each one only once. It groups them in cards by label, filters
+  them, tells why some are muted, and shows which server no longer answers.
+- It creates, changes and ends silences on several servers at once, unless `read_only` is set.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-dashboard`.
+
+Fixed:
+
+- ba-ui: while a text was selected, the page did not show the changes. Now they wait for 10 seconds
+  at most.
 
 ## 0.7.0 - 2026-12-25
 

@@ -52,7 +52,7 @@ another program of the package.
 | Program | What it does | State |
 | ------- | ------------ | ----- |
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
-| `ba-dashboard` | The alerts of one or several bealerted on a single page | [In progress](#ba-dashboard) |
+| `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with your web widgets and images | Planned |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
@@ -66,7 +66,8 @@ also has `ba-tool`, and `ba-dashboard` has its own, `ghcr.io/bealerted/ba-dashbo
 ### ba-dashboard
 
 A web page with the alerts that fire now on several bealerted, each one only once, and their
-silences. It is not released yet: build it with `make build`.
+silences. [Its documentation](https://bealerted.github.io/docs/ba-dashboard.html) has all the
+settings.
 
 ```yaml
 # ba-dashboard.yml

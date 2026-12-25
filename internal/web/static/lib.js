@@ -202,6 +202,18 @@ export function confirm(title, text, action, run) {
 
 export const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
 
+// selecting tells whether a text of an element is selected, to not take it away. It is only true
+// for a while: a forgotten selection must not hide the changes.
+let selectedSince
+export function selecting(element) {
+  const selection = getSelection()
+  const now = Date.now()
+  if (selection.isCollapsed || !element.contains(selection.anchorNode)) selectedSince = undefined
+  else if (now - (selectedSince ??= now) < 10000) return true
+  selectedSince = undefined
+  return false
+}
+
 // keepFocus returns a function that gives the focus back to the same control, once the content is
 // new: the one with its key, or else at the same place of the same opened line.
 export function keepFocus(content) {

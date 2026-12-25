@@ -1,7 +1,7 @@
 import alerts from './alerts.js'
 import history from './history.js'
 import home from './home.js'
-import { api, button, h, hideTip, icon, keepFocus, openSettings, settings, startTheme } from './lib.js'
+import { api, button, h, hideTip, icon, keepFocus, openSettings, selecting, settings, startTheme } from './lib.js'
 import notifiers from './notifiers.js'
 import digests from './digests.js'
 import routes from './routes.js'
@@ -69,8 +69,7 @@ class Page {
       const text = Math.floor(Date.now() / 60000) + JSON.stringify(data)
       const changed = text !== this.text
       Object.assign(this, { data, text })
-      // Do not take away a text that is being selected.
-      if (changed && (this.first === undefined || getSelection().isCollapsed)) this.draw()
+      if (changed && (this.first === undefined || !selecting(this.content))) this.draw()
       else if (changed) this.text = undefined
       if (this.first === undefined) {
         this.first = false
