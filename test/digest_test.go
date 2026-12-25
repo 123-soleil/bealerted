@@ -453,7 +453,7 @@ func TestDigestMembers(t *testing.T) {
 			return err == nil && strings.Contains(string(content), `"sentAt"`)
 		})
 	}
-	time.Sleep(3 * time.Second) // The turns of all.
+	time.Sleep(3 * memberTurn) // The turns of all.
 	if got := len(m.server.all()); got != 1 {
 		t.Errorf("%d digests are sent, want 1", got)
 		for i, r := range m.list {
