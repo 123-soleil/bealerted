@@ -53,7 +53,7 @@ another program of the package.
 | ------- | ------------ | ----- |
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
-| `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [In progress](#ba-display) |
+| `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
@@ -118,7 +118,8 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
 ### ba-display
 
 The same alerts for the screens where nobody can click or scroll, and small widgets and images for
-other web pages. It is not released yet: build it with `make build`.
+other web pages. [Its documentation](https://bealerted.github.io/docs/ba-display.html) has all the
+settings.
 
 ```yaml
 # ba-display.yml
@@ -176,7 +177,7 @@ To use a widget and an image in another page:
 - Only what the configuration declares can be reached. If `web` has passwords, the widgets and the
   images ask for them too, unless they are `public`. GitHub can only show a public image that it can
   reach from the internet. Everyone can then read what a public widget shows: the names of the
-  servers, and the labels and the summaries of its alerts.
+  servers, the labels and the summaries of its alerts, and the version of ba-display.
 
 ## Fully open source
 
@@ -204,7 +205,7 @@ To build from source instead, you need Go 1.26.12 or later, `make` and `git`:
 ```sh
 git clone https://github.com/bealerted/bealerted.git
 cd bealerted
-make build # bin/bealerted and bin/ba-tool
+make build # bin/bealerted and the programs of ba-utils
 ```
 
 Describe your servers in `bealerted.yml`:

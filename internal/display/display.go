@@ -79,13 +79,6 @@ func (d *display) Update(ctx context.Context, c *Config) error {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.current = c
-		d.public = map[string]bool{}
-		for _, w := range c.Widgets {
-			d.public[widgetPath+w.Name], d.public[apiPath+"widgets/"+w.Name] = w.Public, w.Public
-		}
-		for _, i := range c.Images {
-			d.public[imagePath+i.Name+".svg"] = i.Public
-		}
 	})
 }
 
@@ -95,11 +88,12 @@ func (d *display) Wait() { d.watcher.Wait() }
 // Metrics implements program.Service.
 func (d *display) Metrics(prefix string) prometheus.Collector { return d.watcher.Metrics(prefix) }
 
-// render writes each answer once for everyone.
+// render writes each answer once for everyone. What is public changes at the same time: what a
+// widget showed before a reload may not be for everyone.
 func (d *display) render(state watch.State) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.contents = map[string]content{}
+	d.contents, d.public = map[string]content{}, map[string]bool{}
 	add := func(path, class string, data []byte) {
 		sum := sha256.Sum256(data)
 		d.contents[path] = content{class, data, `"` + hex.EncodeToString(sum[:8]) + `"`}
@@ -118,10 +112,15 @@ func (d *display) render(state watch.State) {
 		page(apiPath+"screens/"+d.current.Screens[i].Name, &d.current.Screens[i])
 	}
 	for i := range d.current.Widgets {
-		page(apiPath+"widgets/"+d.current.Widgets[i].Name, &d.current.Widgets[i].Screen)
+		w := &d.current.Widgets[i]
+		page(apiPath+"widgets/"+w.Name, &w.Screen)
+		d.public[widgetPath+w.Name], d.public[apiPath+"widgets/"+w.Name] = w.Public, w.Public
 	}
 	for i := range d.current.Images {
-		add(imagePath+d.current.Images[i].Name+".svg", "image/svg+xml", d.current.Images[i].draw(state))
+		image := &d.current.Images[i]
+		path := imagePath + image.Name + ".svg"
+		add(path, "image/svg+xml", image.draw(state))
+		d.public[path] = image.Public
 	}
 }
 
