@@ -859,14 +859,12 @@ func (p *parser) gotify(n *yaml.Node) Gotify {
 	c := Gotify{SendResolved: true, Title: use("gotify.default.title"), Message: use("gotify.default.message"), Priority: "5"}
 	found := p.channel(n, "gotify", &c, &c.HTTP, nil, "title", "message", "priority", "click_url")
 	g := &p.global
-	c.URL = cmp.Or(c.URL, g.GotifyURL)
-	if c.URL == nil {
-		p.Errorf(n, "url is required, here or as gotify_url in global")
-	}
 	p.orFile(found, "token")
-	inherit(&c.Token, &c.TokenFile, g.GotifyToken, g.GotifyTokenFile)
+	if p.server(n, &c.URL, g.GotifyURL, "gotify_url") {
+		inherit(&c.Token, &c.TokenFile, g.GotifyToken, g.GotifyTokenFile)
+	}
 	if c.Token == "" && c.TokenFile == "" {
-		p.Errorf(n, "token is required, here or as gotify_token in global")
+		p.Errorf(n, "token is required, here or as gotify_token in global, for the same server")
 	}
 	if _, err := strconv.ParseUint(c.Priority, 10, 31); err != nil && !strings.Contains(c.Priority, "{{") {
 		p.Errorf(cmp.Or(found["priority"], n), "priority must be a positive number")
@@ -880,8 +878,7 @@ func (p *parser) ntfy(n *yaml.Node) Ntfy {
 	c := Ntfy{SendResolved: true, Title: use("ntfy.default.title"), Message: use("ntfy.default.message"), Priority: "default", Tags: use("ntfy.default.tags")}
 	found := p.channel(n, "ntfy", &c, &c.HTTP, nil, "topic", "title", "message", "priority", "tags", "click_url", "icon_url")
 	g := &p.global
-	custom := c.URL != nil && c.URL.Host != g.NtfyURL.Host
-	c.URL = cmp.Or(c.URL, g.NtfyURL)
+	custom := !p.server(n, &c.URL, g.NtfyURL, "ntfy_url")
 	if c.Topic == "" {
 		p.Errorf(n, "topic is required")
 	}

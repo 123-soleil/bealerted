@@ -148,6 +148,7 @@ func NewGroup(file string, config rules.Group, options Options, querier Querier,
 		g.rules = append(g.rules, alerting)
 		g.entries = append(g.entries, &entry{config: rule, alerting: alerting})
 	}
+	joinFamilies([]*Group{g})
 	return g, nil
 }
 

@@ -91,6 +91,21 @@ func (m *Manager) link(labels map[string]string) string {
 	return strings.TrimRight(m.source, "/") + "/ba-ui/#/rules?" + url.Values{"group": {labels["alertgroup"]}, "rule": {labels["alertname"]}}.Encode()
 }
 
+func (m *Manager) withExternal(labels map[string]string) map[string]string {
+	all := maps.Clone(m.labels)
+	if all == nil {
+		all = map[string]string{}
+	}
+	maps.Copy(all, labels)
+	return all
+}
+
+// Labels returns the labels that an alert has once it is sent, before the rules of each
+// Alertmanager. They are nil if it is not sent.
+func (m *Manager) Labels(labels map[string]string) map[string]string {
+	return m.relabel.Apply(m.withExternal(labels))
+}
+
 // Send plans the sending of alerts and returns at once.
 func (m *Manager) Send(alerts ...Alert) {
 	if len(alerts) == 0 || len(m.groups)+len(m.local) == 0 {
@@ -98,11 +113,7 @@ func (m *Manager) Send(alerts ...Alert) {
 	}
 	complete := make([]labeled, 0, len(alerts))
 	for _, alert := range alerts {
-		labels := maps.Clone(m.labels)
-		if labels == nil {
-			labels = map[string]string{}
-		}
-		maps.Copy(labels, alert.Labels)
+		labels := m.withExternal(alert.Labels)
 		original := relabel.Key(labels)
 		alert.GeneratorURL = m.link(alert.Labels) // The labels of the rule may be changed below.
 		if alert.Labels = m.relabel.Apply(labels); alert.Labels != nil {

@@ -214,12 +214,13 @@ func (r *Runner) change(name string, at time.Time, f func(run *Run)) {
 	r.options.Changed()
 }
 
-// done tells whether a channel already has the digest of a time, or does not need it.
+// done tells whether a channel already has the digest of a time. An instance without alerts
+// does not decide for the others: each one has its own history.
 func (r *Runner) done(name, channel string, at time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	run, exists := r.runs[name]
-	return !exists || run.At.After(at) || run.At.Equal(at) && (run.Skipped || !run.Channels[channel].SentAt.IsZero())
+	return !exists || run.At.After(at) || run.At.Equal(at) && !run.Channels[channel].SentAt.IsZero()
 }
 
 func (r *Runner) execute(ctx context.Context, target Target, one Digest, at time.Time) {
@@ -429,6 +430,7 @@ func (r *Runner) Merge(runs []Run) bool {
 			continue
 		case other.At.After(own.At):
 			other.Schedule, other.Since = own.Schedule, own.Since
+			other.Finished = other.Finished && !other.Skipped // It remains to look at our own history.
 			r.set(other)
 			merged = true
 			continue
@@ -445,10 +447,10 @@ func (r *Runner) Merge(runs []Run) bool {
 				next.Channels[name], changed = result, true
 			}
 		}
-		if other.Skipped && !own.Skipped && len(next.Channels) == 0 {
-			next.Skipped, changed = true, true
+		if len(next.Channels) > 0 && next.Skipped { // The other instance has alerts.
+			next.Skipped, next.Alerts, changed = false, other.Alerts, true
 		}
-		if other.Finished && !own.Finished {
+		if other.Finished && !other.Skipped && !own.Finished {
 			next.Finished, changed = true, true
 		}
 		if changed {

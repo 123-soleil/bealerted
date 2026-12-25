@@ -553,10 +553,17 @@ func TestStorageFailures(t *testing.T) {
 
 // Without remote_write, an alert that fires does not wait again after a restart.
 func TestRestartRules(t *testing.T) {
+	t.Run("nominal", func(t *testing.T) { restartRules(t, "") })
+	t.Run("relabeled", func(t *testing.T) {
+		restartRules(t, "alert_relabel_configs: [{action: labeldrop, regex: 'host|site'}, {target_label: env, replacement: prod}]\n")
+	})
+}
+
+func restartRules(t *testing.T, relabeling string) {
 	server := newChatServer(t)
 	metrics := newMetrics(t, map[string][]string{"up": {"a"}})
 	r := storedRunning(t, server.URL)
-	r.write("bealerted.conf", source(metrics.URL)+"external_labels: {site: x}\n")
+	r.write("bealerted.conf", source(metrics.URL)+"external_labels: {site: x}\n"+relabeling)
 	with := func(o *service.Options) {
 		o.Config, o.Rules = filepath.Join(r.dir, "bealerted.conf"), []string{filepath.Join(r.dir, "r.yml")}
 	}
@@ -639,6 +646,77 @@ func TestRestartAfterLongStop(t *testing.T) {
 	}
 	startStored(t, r)
 	if status, _ := r.post(`[{"labels": {"alertname": "A"}}]`); status != 200 {
+		t.Fatalf("status %d", status)
+	}
+	waitFor(t, "notification", func() bool { return server.notified() == "A:firing" })
+}
+
+// The end of a group is not notified while one of its alerts waits for news.
+func TestDispatchAwait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := newGrouping(t, routing(""))
+		receive := func(g *grouping, name string, end time.Duration) {
+			now := time.Now()
+			g.store.Receive([]model.Alert{{Labels: model.LabelSet{"alertname": model.LabelValue(name), "team": "db"}, StartsAt: g.start, EndsAt: now.Add(end)}}, 0)
+		}
+		restart := func(g *grouping, downtime time.Duration) *grouping {
+			g.dispatcher.Close()
+			alerts, sent := g.dispatcher.Snapshot()
+			stored := time.Now()
+			time.Sleep(downtime)
+			next := newGrouping(t, routing(""))
+			next.start = g.start
+			known, waiting := next.store.Restore(alerts, nil, stored)
+			next.dispatcher.Restore(sent)
+			next.dispatcher.Await(waiting)
+			next.dispatcher.Add(known)
+			return next
+		}
+		receive(g, "A", 4*time.Minute)
+		receive(g, "B", 4*time.Minute)
+		g.want(time.Minute, "30s ops A,B: first notification")
+		receive(g, "A", 0)
+		receive(g, "B", 4*time.Minute)
+		time.Sleep(time.Second)
+		back := restart(g, 5*time.Minute) // At 6m1s.
+		back.want(time.Minute)
+		receive(back, "B", 6*time.Minute)
+		back.want(5*time.Minute, "11m1s ops A!,B: some alerts resolved")
+
+		// Without news, the end comes later. New alerts do not wait, and B is not new.
+		time.Sleep(time.Second)
+		last := restart(back, 5*time.Minute) // At 17m2s.
+		receive(last, "C", time.Hour)
+		last.want(time.Minute, "17m2s ops C: new alerts added")
+		receive(last, "C", 0)
+		last.want(5 * time.Minute)
+		go last.store.Run(t.Context())
+		last.want(10*time.Minute, "27m2s ops B!,C!: all alerts resolved")
+	})
+}
+
+func TestRestartWaitingGroup(t *testing.T) {
+	server := newChatServer(t)
+	r := storedRunning(t, server.URL)
+	if err := os.Mkdir(filepath.Join(r.dir, "state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	at := func(ago time.Duration) string { return time.Now().Add(-ago).UTC().Format(time.RFC3339Nano) }
+	print := func(host string) string {
+		return model.LabelSet{"alertname": "A", "host": model.LabelValue(host)}.Fingerprint().String()
+	}
+	r.write("state/alerts.json", fmt.Sprintf(`{"version": 1, "savedAt": %[1]q, "data": {
+		"notifications": [{"group": "{}:{alertname=\"A\"}", "receiver": "ops", "channel": "webhook", "index": 0, "at": %[2]q, "expiresAt": %[3]q, "firing": [%[4]q, %[5]q]}],
+		"alerts": [
+			{"labels": {"alertname": "A", "host": "a"}, "startsAt": %[2]q, "endsAt": %[6]q, "updatedAt": %[6]q},
+			{"labels": {"alertname": "A", "host": "b"}, "startsAt": %[2]q, "endsAt": %[7]q, "updatedAt": %[6]q}]}}`,
+		at(time.Hour), at(2*time.Hour), at(-time.Hour), print("a"), print("b"), at(61*time.Minute), at(59*time.Minute)))
+	startStored(t, r)
+	time.Sleep(200 * time.Millisecond)
+	if got := server.notified(); got != "" {
+		t.Errorf("notifications = %s", got)
+	}
+	if status, _ := r.post(`[{"labels": {"alertname": "A", "host": "b"}}]`); status != 200 {
 		t.Fatalf("status %d", status)
 	}
 	waitFor(t, "notification", func() bool { return server.notified() == "A:firing" })

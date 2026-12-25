@@ -612,3 +612,71 @@ func TestEngineRestore(t *testing.T) {
 		t.Errorf("alerts = %+v, want one firing since %d", alerts, started)
 	}
 }
+
+// Rules with the same name, in groups with the same name, share their previous state: a rule
+// only ends the alerts that belong to none of them.
+func TestAlertRestoreSharedName(t *testing.T) {
+	c, err := config.Parse("c.yml", []byte(inSource()+"remote_write: [{name: w, url: 'http://127.0.0.1:1/api/v1/write'}]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(severity string, wait time.Duration) rules.Rule {
+		return rules.Rule{Alert: "A", Expr: "x", For: wait, Labels: labels{"severity": severity}}
+	}
+	group := func(list ...rules.Rule) rules.Group { return rules.Group{Name: "g", Datasource: "a", Rules: list} }
+	const wait = 10 * time.Minute
+	for name, files := range map[string][]rules.File{
+		"same group":  {{Path: "a", Groups: []rules.Group{group(rule("warning", wait), rule("critical", wait), rule("info", 0))}}},
+		"other files": {{Path: "a", Groups: []rules.Group{group(rule("warning", wait))}}, {Path: "b", Groups: []rules.Group{group(rule("critical", wait), rule("info", 0))}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			engine, err := evaluation.New(c, files, slog.New(slog.DiscardHandler))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var list []*evaluation.AlertingRule
+			for _, g := range engine.Groups() {
+				list = append(list, g.Rules()...)
+			}
+			start := evalTime.Add(-time.Hour).Truncate(time.Second)
+			var previous []datasource.Sample
+			for _, severity := range []string{"warning", "critical", "info", "gone"} {
+				previous = append(previous, sample(float64(start.Unix()), labels{"__name__": "ALERTS_FOR_STATE", "alertname": "A", "alertgroup": "g", "severity": severity}))
+			}
+			var ended []string
+			evaluate := func(r *evaluation.AlertingRule, at time.Time, result datasource.Result) {
+				t.Helper()
+				if r.NeedsRestore() {
+					r.Restore(previous)
+				}
+				if _, err := evalRule(r, at, result); err != nil {
+					t.Fatal(err)
+				}
+				for _, text := range describeAll(r.Series(at)) {
+					if strings.HasPrefix(text, "ALERTS_FOR_STATE") && strings.Contains(text, " 0@") {
+						ended = append(ended, text)
+					}
+				}
+			}
+			one := result(sample(1, nil))
+			evaluate(list[0], evalTime, one)
+			evaluate(list[1], evalTime, datasource.Result{Partial: true}) // It is not known yet.
+			evaluate(list[2], evalTime, one)
+			if len(ended) != 0 {
+				t.Errorf("ended = %q before the alerts of all the rules are known", ended)
+			}
+			evaluate(list[1], evalTime.Add(time.Minute), one)
+			for _, r := range list {
+				evaluate(r, evalTime.Add(2*time.Minute), one)
+			}
+			if want := []string{"ALERTS_FOR_STATE{alertgroup=g,alertname=A,severity=gone} 0@60000 stale@60001"}; !reflect.DeepEqual(ended, want) {
+				t.Errorf("ended = %q, want %q", ended, want)
+			}
+			for _, r := range list[:2] {
+				if a := r.Alerts()[0]; a.State != evaluation.Firing || !a.ActiveAt.Equal(start) {
+					t.Errorf("alert = %+v, want it to fire since %s", a, start)
+				}
+			}
+		})
+	}
+}

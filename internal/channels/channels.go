@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"reflect"
 	"sync/atomic"
@@ -141,7 +142,13 @@ func newSender(channel alertmanager.Channel, agent string) (sender, error) {
 	case alertmanager.Webex:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return webex{c, p} })
 	case alertmanager.Webhook:
-		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender { return webhook{c, p} })
+		return withClient(c.HTTP, agent, c.Timeout, func(p poster) sender {
+			if c.HTTP.FollowRedirects {
+				// Some programs, such as Google Apps Script, answer so once they have the message.
+				p.client.CheckRedirect = checkRedirect(http.StatusFound, http.StatusSeeOther)
+			}
+			return webhook{c, p}
+		})
 	case alertmanager.WeChat:
 		return withClient(c.HTTP, agent, 0, func(p poster) sender { return &weChat{WeChat: c, poster: p} })
 	case alertmanager.Apprise:
@@ -221,6 +228,15 @@ func (e *entry) deliver(ctx context.Context, m *message) (attempts int, problem,
 	if err != nil {
 		return 0, nil, err
 	}
+	// abandon ends the attempts. If some recipients have the message, it is not a failure: the
+	// others would receive it again.
+	abandon := func(err error) (int, error, error) {
+		if errors.As(err, new(*partial)) && !errors.Is(ctx.Err(), context.Canceled) {
+			m.log.Error("some recipients did not receive the notification", "error", err)
+			return attempts, err, nil
+		}
+		return attempts, nil, err
+	}
 	var last error
 	wait := firstRetry
 	for attempts = 1; ; attempts++ {
@@ -239,14 +255,14 @@ func (e *entry) deliver(ctx context.Context, m *message) (attempts int, problem,
 		var f *failure
 		known := errors.As(err, &f)
 		if known && f.permanent || ctx.Err() != nil {
-			return attempts, nil, failed
+			return abandon(failed)
 		}
 		delay := wait
 		if known {
 			delay = max(delay, f.after)
 		}
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
-			return attempts, nil, failed
+			return abandon(failed)
 		}
 		if last == nil || last.Error() != err.Error() {
 			m.log.Warn("notification not sent, trying again", "error", err, "retry_in", delay)
@@ -257,7 +273,7 @@ func (e *entry) deliver(ctx context.Context, m *message) (attempts int, problem,
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return attempts, nil, failed
+			return abandon(failed)
 		}
 		wait = min(wait*3/2, lastRetry)
 	}
@@ -273,6 +289,11 @@ type failure struct {
 }
 
 func (f *failure) Unwrap() error { return f.error }
+
+// partial is a failure for some recipients only.
+type partial struct{ error }
+
+func (p *partial) Unwrap() error { return p.error }
 
 func permanent(err error) error { return &failure{error: err, permanent: true} }
 

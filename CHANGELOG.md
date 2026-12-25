@@ -3,6 +3,39 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+Fixes found by a review of all the code, mostly about restarts.
+
+**Before an upgrade:** `gotify_token` in `global` is now only for the server of `gotify_url`. A
+receiver with another `url` needs its own token: without one, the configuration is refused. Run
+`bealerted check` first. A channel whose address redirects with the status 301, 302 or 303 now
+fails with a clear error: replace it by the final address.
+
+Fixed:
+
+- After a restart, a rule could end the state of the active alerts of another rule with the same
+  name, in the same group or in one with the same name, for example `warning` and `critical`.
+  They were pending again.
+- After a restart, an alert whose labels are changed by `alert_relabel_configs` waited for its
+  `for` again, without `remote_write`.
+- After a stop of several minutes, a group could be notified as resolved although one of its
+  alerts was only waiting for news.
+- The end of an alert was never notified if `repeat_interval` was at most half of
+  `group_interval`.
+- The global token of Gotify was sent to the other servers of the receivers, and the one of ntfy
+  could be sent without encryption.
+- A notification was lost, but counted as sent, if the server answered with a redirect that drops
+  the message, for example from HTTP to HTTPS. A webhook still accepts 302 and 303: some programs
+  answer so once they have the message.
+- With Signal, LINE and Twilio, a recipient that kept failing made the others receive the same
+  message at each `group_interval`.
+- In a cluster, an instance without alerts in its history could cancel a digest for all the
+  others, with `send_empty: false`.
+- Many groups at once are notified much faster: 30,000 took 10 seconds, and now take less than
+  one.
+- A reload during the start of the program could block it.
+
 ## 0.6.0 - 2026-12-25
 
 A single configuration file for everything, a Unix socket, and digests of the alerts.

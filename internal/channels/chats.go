@@ -242,8 +242,8 @@ func (c apprise) prepare(m *message) (attempt, error) {
 }
 
 // toEach sends to each recipient of a list separated by commas. Another attempt is only
-// for those that did not receive the message. If some of them are refused, the
-// notification is not a failure, as the others would receive it again.
+// for those that did not receive the message. If some of them are refused or still fail at
+// the end, the notification is not a failure, as the others would receive it again.
 func (m *message) toEach(list string, prepare func(to string) (attempt, error)) (attempt, error) {
 	var waiting []attempt
 	for _, to := range split(list) {
@@ -277,6 +277,9 @@ func (m *message) toEach(list string, prepare func(to string) (attempt, error)) 
 			}
 		}
 		waiting = again
+		if last != nil && sent > 0 {
+			return &partial{last}
+		}
 		if last != nil {
 			return last
 		}

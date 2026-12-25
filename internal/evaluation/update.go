@@ -133,6 +133,8 @@ func (g *Group) adopt(old *Group, next *Engine) {
 		if a.toRestore = a.toRestore && b.toRestore; a.toRestore {
 			a.restored = b.restored
 		}
+		now, before := a.family.member(a), b.family.member(b)
+		now.evaluated, now.previous = before.evaluated, before.previous
 	}
 	for _, p := range old.entries {
 		if !kept[p] {

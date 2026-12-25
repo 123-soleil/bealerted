@@ -790,3 +790,21 @@ receivers:
 		t.Errorf("channels:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+// A global token is only for the server of the global address.
+func TestAlertmanagerTokenServers(t *testing.T) {
+	const global = "global: {gotify_url: 'https://a', gotify_token: secret, ntfy_url: 'https://a', ntfy_token: secret}\nroute: {receiver: r}\nreceivers: [{name: r, "
+	r := parseAlertmanager(t, global+"gotify_configs: [{url: 'https://a/path'}], ntfy_configs: [{topic: t, url: 'https://a/path'}, {topic: t, url: 'http://a'}]}]").Receivers[0]
+	if r.Gotify[0].Token != "secret" || r.Ntfy[0].HTTP.Authorization == nil {
+		t.Errorf("receiver = %+v, want the global tokens", r)
+	}
+	if r.Ntfy[1].HTTP.Authorization != nil {
+		t.Error("the global token of ntfy is sent without encryption")
+	}
+	for _, address := range []string{"https://b", "http://a"} {
+		_, err := alertmanager.Parse("am.yml", []byte(global+"gotify_configs: [{url: '"+address+"'}]}]"))
+		if err == nil || !strings.Contains(err.Error(), "for the same server") {
+			t.Errorf("%s: error = %v", address, err)
+		}
+	}
+}
