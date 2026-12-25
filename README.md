@@ -55,7 +55,7 @@ another program of the package.
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
-| `ba-status` | Public status page of your products, driven by the alerts | [In development](#ba-status) |
+| `ba-status` | Public status page of your products, driven by the alerts | [Available from 0.11.0](#ba-status) |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
 
@@ -310,7 +310,7 @@ docker compose -f ba-incident.yml up -d
 ### ba-status
 
 A page for your customers, on the internet or on your own network, with the state of your products.
-It is in development: it is not in a published version yet.
+[Its documentation](https://bealerted.github.io/docs/ba-status.html) has all the settings.
 
 ```yaml
 # ba-status.yml
@@ -424,7 +424,8 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
 - They are told once nothing points to a problem during the delay of the product, or once your team
   corrected it to operational for that long. If it breaks again before, they wait for the next end.
 - A message that fails is sent again for 24 hours, and
-  `ba_status_subscription_messages_total{result="failed"}` counts the failures.
+  `ba_status_subscription_messages_total{result="failed"}` counts the failures. An email that may have
+  arrived, as the mail server had all of it but did not answer, is not sent again: it is `unknown`.
 - Anyone can write the address of someone else, who then gets one message for each product that they chose.
   Limit the requests to `/ba-status/subscriptions` in your proxy.
 - For the browsers, ba-status only connects to the push services of Google, Mozilla, Microsoft and Apple.
@@ -432,7 +433,7 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
 - With `cluster`, several instances behind a load balancer show the same page. Each one reads the
   servers and has its own storage; they share the corrections and the subscriptions. Only one instance
   tells a subscriber, and the next one does it if the first one stops or cannot. If the instances cannot
-  talk to each other, a subscriber may be told twice rather than never.
+  talk to each other, or if one stops while it sends, a subscriber may be told twice rather than never.
 - What the instances share has the addresses of the subscribers: use `https` or a private network
   between them, and do not open `/api/cluster/` to the internet. The team page logs in to one instance: a
   load balancer must keep each member of the team on the same one.

@@ -203,6 +203,42 @@ func TestStatusCluster(t *testing.T) {
 	}
 }
 
+// An instance that no longer offers the emails does not take the addresses back from the others.
+func TestStatusClusterForgets(t *testing.T) {
+	server, mail := newFakeServer(t, "[]"), newMailServer(t, false)
+	server.fire(fakeAlert(`{"alertname":"Slow"}`, "2026-01-01T10:00:00Z", free))
+	offered := emailSettings(mail, ", require_tls: false")
+	c := newStatusCluster(t, 2, func(int) string {
+		return `servers: [{name: main, url: "` + server.URL + `/prefix"}]` + "\n" + twoProducts + "subscriptions:" + offered + "  browser: true\n"
+	})
+	c.connected()
+	c.boards[0].waitStates("degraded: shop=degraded blog=operational")
+	if got := c.boards[0].subscribed("shop", "alice@example.com"); got != 202 {
+		t.Fatalf("status %d", got)
+	}
+	for i := range c.boards {
+		c.boards[i].waitMetric(`ba_status_subscriptions{product="shop"} 1`)
+		waitKept(t, c.storages[i], "alice@example.com")
+	}
+	offered = "\n  url: https://status.example.com/\n"
+	for i := range c.boards {
+		c.boards[i].stop()
+		c.start(i)
+		c.connected()
+		time.Sleep(1500 * time.Millisecond) // More than the time to save what the others give.
+		waitKept(t, c.storages[i])
+		c.boards[i].waitMetric(`ba_status_subscriptions{product="shop"} 0`)
+	}
+	server.fire()
+	for _, b := range c.boards {
+		b.waitStates("operational: shop=operational blog=operational")
+	}
+	time.Sleep(2500 * time.Millisecond) // More than the delay of the product.
+	if _, messages := mail.all(); len(messages) != 0 {
+		t.Errorf("messages: %s", messages)
+	}
+}
+
 // The next instance tells the subscribers if the first one cannot.
 func TestStatusClusterFailingInstance(t *testing.T) {
 	t.Parallel()

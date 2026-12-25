@@ -3,20 +3,38 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.11.0 - 2026-12-26
 
-- `ba-status`, in development: a page for your customers with the state of each product, operational,
-  degraded or unavailable, that the alerts of one or several bealerted give. It never shows the alerts,
-  waits for a delay before it changes, says when the state is unknown, and can be translated.
-  Your team can correct it by hand, with accounts. With `ba-incident`, it also shows its public messages
-  and its maintenances. A customer can ask to know, by email or with a notification of the browser, when
-  a product works again, and is forgotten once told. Several instances can share the corrections and the
-  subscriptions. The package `ba-utils` has its systemd service, which does not start by itself,
-  and its Docker image is `ghcr.io/bealerted/ba-status`.
+`ba-status`, the fifth of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html): the status page of your
+products, for your customers.
+
+**Before an upgrade of `ba-incident`:** make a backup. Its first start updates the database, and 0.10.0
+can no longer use it. The other programs need nothing, the configuration does not change, and the
+instances of a cluster can be upgraded one after the other. bealerted never needs `ba-status`, whose
+service does not start by itself.
+
+New:
+
+- [`ba-status`](https://bealerted.github.io/docs/ba-status.html) shows whether each product is
+  operational, degraded or unavailable, from the alerts of one or several bealerted, or Alertmanager.
+  You choose which alerts say so, and for how long. The page never shows an alert, a label or a
+  server, and says when a state is unknown. All its texts can be translated.
+- Your team can correct a state by hand, with a comment and an end.
+- With `ba-incident`, the page also has its public messages and the maintenances with a title for the
+  customers.
+- A customer can ask to be told that a product works again, by
+  [email or by the browser](https://bealerted.github.io/docs/ba-status-subscriptions.html). They get
+  one message, and their address is then removed.
+- Several instances can share the corrections and the subscriptions.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-status`.
 - `ba-incident`: a maintenance can have a title and a text for the customers, and
-  `/api/ba-incident/v1/public` gives all that is written for them, for `ba-status`. The page now always
-  asks for the public title of a public message, even one that is not sent anywhere. The database is
-  updated at the first start: an older version can no longer use it.
+  `/api/ba-incident/v1/public` gives all that is written for them.
+
+Changed:
+
+- `ba-incident`: a public message always needs a public title, even if it is not sent anywhere.
 
 ## 0.10.0 - 2026-12-25
 

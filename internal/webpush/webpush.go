@@ -29,6 +29,8 @@ import (
 const (
 	// maxEndpoint is far more than the addresses of the push services.
 	maxEndpoint = 1000
+	// maxKey is more than the longest key, which has 88 characters.
+	maxKey = 100
 	// recordSize is that of the encrypted content, which has only one record.
 	recordSize = 4096
 	// tokenLife must be one day at most.
@@ -77,6 +79,9 @@ func known(host string) bool {
 }
 
 func (s Subscription) keys() (*ecdh.PublicKey, []byte, error) {
+	if len(s.Keys.P256dh) > maxKey || len(s.Keys.Auth) > maxKey {
+		return nil, nil, errors.New("a key is too long")
+	}
 	public, err := decode(s.Keys.P256dh)
 	if err != nil {
 		return nil, nil, errors.New("invalid key p256dh")

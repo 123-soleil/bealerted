@@ -4,12 +4,14 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 )
 
 const (
-	// maxPublic is how many incidents and maintenances the public content has, the newest ones.
+	// maxPublic is how many incidents and maintenances the public content has, the open ones first,
+	// then the newest ones.
 	maxPublic = 100
 	// publicHistory is how long the resolved incidents stay in it, by default.
 	publicHistory = 7 * 24 * time.Hour
@@ -73,13 +75,17 @@ func (s *store) public(ctx context.Context, now, since time.Time) (*Public, erro
 			var i PublicIncident
 			var end int64
 			err := scan(&i.ID, &i.Title, &end)
-			places[i.ID], resolvedAt[i.ID] = len(p.Incidents), end
+			resolvedAt[i.ID] = end
 			p.Incidents = append(p.Incidents, i)
 			return err
 		}, "SELECT i.id, i.public_title, i.resolved_at FROM incidents i WHERE i.public_title <> '' AND (i.status <> ? OR i.resolved_at >= ?)"+
-			" AND EXISTS (SELECT 1 FROM entries e WHERE e.incident_id = i.id AND e.public = 1) ORDER BY i.id DESC LIMIT "+strconv.Itoa(maxPublic), resolved, millis(since))
+			" AND EXISTS (SELECT 1 FROM entries e WHERE e.incident_id = i.id AND e.public = 1) ORDER BY CASE WHEN i.status = ? THEN 1 ELSE 0 END, i.id DESC LIMIT "+strconv.Itoa(maxPublic), resolved, millis(since), resolved)
 		if err != nil {
 			return err
+		}
+		slices.SortFunc(p.Incidents, func(a, b PublicIncident) int { return cmp.Compare(b.ID, a.ID) })
+		for place, i := range p.Incidents {
+			places[i.ID] = place
 		}
 		if n := len(p.Incidents); n > 0 {
 			status := map[int64]string{}

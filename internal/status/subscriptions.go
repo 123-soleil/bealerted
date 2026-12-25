@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -147,13 +146,20 @@ func (s *status) changeSubscriptions(change func(*subscriptions) (save bool)) er
 	now := time.Now()
 	maps.DeleteFunc(s.subscriptions.Removed, func(_ string, r removal) bool { return now.Sub(r.At) > memory })
 	kept := subscriptions{s.subscriptions.Key, maps.Clone(s.subscriptions.Waiting), maps.Clone(s.subscriptions.Removed)}
-	s.unsaved = s.unsaved && !save
+	unsaved := s.unsaved
+	s.unsaved = unsaved && !save
 	s.mu.Unlock()
 	s.cluster.Changed()
 	if !save {
 		return nil
 	}
-	return s.storage.Write(subscriptionsFile, now, kept)
+	err := s.storage.Write(subscriptionsFile, now, kept)
+	if err != nil && unsaved { // Only what the other instances gave is tried again.
+		s.mu.Lock()
+		s.unsaved = true
+		s.mu.Unlock()
+	}
+	return err
 }
 
 // remove forgets a subscriber, for all the instances. The lock must be held.
@@ -196,8 +202,7 @@ func (s *status) forget(c *Config) {
 	forgotten := 0
 	if err := s.changeSubscriptions(func(all *subscriptions) bool {
 		for id, one := range all.Waiting {
-			known := slices.ContainsFunc(c.Products, func(p Product) bool { return p.Name == one.Product })
-			if !known || !c.Subscriptions.offers(one) {
+			if !c.canTell(one) {
 				delete(all.Waiting, id)
 				forgotten++
 			}
@@ -258,15 +263,18 @@ func (s *status) subscribe(w http.ResponseWriter, r *http.Request) {
 	id := rand.Text()
 	var before *subscriber
 	err = s.changeSubscriptions(func(all *subscriptions) bool {
-		known := slices.ContainsFunc(s.current.Products, func(p Product) bool { return p.Name == one.Product })
+		// A reload may have changed the configuration while the request was read.
+		known, offers := s.current.has(one.Product), s.current.Subscriptions.offers(one)
 		same := all.find(one)
 		old, exists := all.Waiting[same]
 		switch {
 		case !known:
 			status, answer = http.StatusNotFound, "this product is not in the configuration"
+		case !offers:
+			status, answer = http.StatusBadRequest, "invalid request: this is not offered here"
 		case s.states[one.Product] == Operational:
 			status, answer = http.StatusConflict, "this product works"
-		case !exists && all.count(one.Product) >= c.Max:
+		case all.count(one.Product) >= s.current.Subscriptions.Max: // Also for those who wait already: the answer must be the same.
 			status, answer = http.StatusServiceUnavailable, "too many people wait already"
 		default:
 			if exists {
@@ -336,10 +344,11 @@ type round struct {
 	// down has the servers that do not work, with the error: they are not tried for each message.
 	down map[string]error
 	sent map[string]int
-	// failed and lost count the messages to send again, and those that never will.
-	failed, lost int
-	err          error
-	saved        time.Time
+	// failed and lost count the messages to send again, and those that never will. Those that may
+	// have arrived are unknown.
+	failed, lost, unknown int
+	err                   error
+	saved                 time.Time
 }
 
 func (s *status) tellAll(ctx context.Context, c *Config) {
@@ -355,7 +364,7 @@ func (s *status) tellAll(ctx context.Context, c *Config) {
 	due := map[string]subscriber{}
 	s.mu.Lock()
 	for id, one := range s.subscriptions.Waiting {
-		if p := products[one.Product]; p != nil && !now.Before(one.next) && s.works(p, now) && s.turn(p, rank, c, now) {
+		if p := products[one.Product]; p != nil && c.Subscriptions.offers(one) && !now.Before(one.next) && s.works(p, now) && s.turn(p, rank, c, now) {
 			due[id] = one
 		}
 	}
@@ -387,8 +396,8 @@ func (s *status) tellAll(ctx context.Context, c *Config) {
 	for product, count := range state.sent {
 		s.Log.Info("the subscribers know that the product works again", "product", product, "count", count)
 	}
-	if state.failed+state.lost > 0 {
-		s.Log.Error("messages to the subscribers failed", "sent_again_later", state.failed, "given_up", state.lost, "error", watch.OneLine(hide(state.err)))
+	if state.failed+state.lost+state.unknown > 0 {
+		s.Log.Error("messages to the subscribers failed", "sent_again_later", state.failed, "given_up", state.lost, "maybe_received", state.unknown, "error", watch.OneLine(hide(state.err)))
 	}
 }
 
@@ -416,7 +425,8 @@ func (s *status) tellOne(ctx context.Context, c *Config, p *Product, id string, 
 	}
 
 	now := time.Now()
-	gone := err == nil || final(err)
+	unknown := err != nil && uncertain(err)
+	gone := err == nil || unknown || final(err)
 	if !gone {
 		if one.FailingSince.IsZero() || one.FailingSince.Before(s.since(p.Name)) { // It failed after a previous end, not this one.
 			one.Failures, one.FailingSince = 0, now
@@ -432,6 +442,8 @@ func (s *status) tellOne(ctx context.Context, c *Config, p *Product, id string, 
 	case err == nil:
 		state.sent[p.Name]++
 	case errors.Is(err, webpush.ErrGone): // The customer changed their mind.
+	case unknown:
+		state.unknown, state.err = state.unknown+1, err
 	case gone:
 		state.lost, state.err = state.lost+1, err
 	default:
@@ -447,13 +459,18 @@ func (s *status) tellOne(ctx context.Context, c *Config, p *Product, id string, 
 	_ = s.changeSubscriptions(func(all *subscriptions) bool { // The end of the round tells the error.
 		if tried && err == nil {
 			s.told++
+		} else if tried && unknown {
+			s.unknown++
 		} else if tried {
 			s.failed++
 		}
-		if gone {
-			s.remove(id)
-		} else if _, waits := all.Waiting[id]; waits {
-			all.Waiting[id] = one
+		// Who asked again during a slow message does it for the next problem.
+		if now, waits := all.Waiting[id]; waits && now.seq == one.seq {
+			if gone {
+				s.remove(id)
+			} else {
+				all.Waiting[id] = one
+			}
 		}
 		return save
 	})

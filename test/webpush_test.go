@@ -240,6 +240,8 @@ func TestWebPushSubscription(t *testing.T) {
 		func(s *webpush.Subscription) { s.Keys.P256dh = raw64.EncodeToString(make([]byte, 65)) },
 		func(s *webpush.Subscription) { s.Keys.Auth = "YQ" },
 		func(s *webpush.Subscription) { s.Keys.Auth = "%" },
+		func(s *webpush.Subscription) { s.Keys.P256dh += strings.Repeat("=", 1000) },
+		func(s *webpush.Subscription) { s.Keys.Auth += strings.Repeat("\n", 1000) },
 	} {
 		s := browser.subscription("https://fcm.googleapis.com/x")
 		change(&s)

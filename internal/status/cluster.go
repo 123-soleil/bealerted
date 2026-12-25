@@ -284,7 +284,8 @@ func (s *status) mergeSubscriptions(c changes) bool {
 		people[one.who()] = id
 	}
 	for id, one := range c.Waiting {
-		if _, removed := all.Removed[id]; removed {
+		// An instance that does not have the new configuration yet still has those that this one forgot.
+		if _, removed := all.Removed[id]; removed || !s.current.canTell(one) {
 			continue
 		}
 		same, exists := people[one.who()]
