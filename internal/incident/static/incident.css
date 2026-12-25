@@ -63,3 +63,7 @@ a.line:hover { background: var(--hover); }
 .similar ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
 .similar p { display: -webkit-box; max-height: 6em; margin: 0.25rem 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-line; }
 .details > .similar { margin-bottom: 0.75rem; }
+.maintenance { --level: var(--border); }
+.maintenance.active { --level: var(--ok); }
+.maintenance > .item { margin: 0; border: 0; }
+.description { white-space: pre-wrap; }

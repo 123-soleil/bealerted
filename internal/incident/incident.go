@@ -56,6 +56,8 @@ type service struct {
 	loop    sync.WaitGroup
 	// states wakes the loop: there is a new state to follow.
 	states chan struct{}
+	// silences wakes the loop of the maintenances.
+	silences chan struct{}
 	// failing tells that the last use of the database failed.
 	failing atomic.Bool
 
@@ -73,7 +75,7 @@ type service struct {
 }
 
 func newService(host program.Host) program.Service[*Config] {
-	s := &service{Host: host, states: make(chan struct{}, 1), checks: make(chan struct{}, 1), config: &Config{}}
+	s := &service{Host: host, states: make(chan struct{}, 1), silences: make(chan struct{}, 1), checks: make(chan struct{}, 1), config: &Config{}}
 	s.watcher = watch.New(host.Log, func(state watch.State) {
 		s.mu.Lock()
 		s.state = state
@@ -99,7 +101,10 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 		return err
 	}
 	s.store, s.database = &store{db: db}, c.Database
-	if err := s.configure(ctx, c); err != nil {
+	if err = s.store.interrupted(ctx); err == nil {
+		err = s.configure(ctx, c)
+	}
+	if err != nil {
 		_ = db.Close()
 		return err
 	}
@@ -108,9 +113,23 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 			select {
 			case <-s.states:
 				_ = s.use(ctx, func(ctx context.Context) error { return s.store.follow(ctx, s.current()) })
+				s.wakeSilences() // A server may answer again, or have lost one.
 			case <-ctx.Done():
 				return
 			}
+		}
+	})
+	s.loop.Go(func() {
+		ticker := time.NewTicker(silenceInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+			case <-s.silences:
+			case <-ctx.Done():
+				return
+			}
+			s.followSilences(ctx)
 		}
 	})
 	s.loop.Go(func() {
@@ -210,6 +229,17 @@ func (s *service) Handle(mux *http.ServeMux) {
 		}
 		return id, err
 	}))
+	mux.HandleFunc("GET "+apiPath+"maintenances", s.read(s.maintenances))
+	mux.HandleFunc("POST "+apiPath+"maintenances", s.writeMaintenance(func(ctx context.Context, _ int64, c *Change) (*Maintenance, error) { return s.store.plan(ctx, c) }))
+	mux.HandleFunc("PUT "+apiPath+"maintenances/{id}", s.writeMaintenance(func(ctx context.Context, id int64, c *Change) (*Maintenance, error) {
+		return s.store.editMaintenance(ctx, id, c)
+	}))
+	mux.HandleFunc("POST "+apiPath+"maintenances/{id}/end", s.writeMaintenance(func(ctx context.Context, id int64, c *Change) (*Maintenance, error) {
+		return s.store.endMaintenance(ctx, id, c)
+	}))
+	mux.HandleFunc("POST "+apiPath+"maintenances/{id}/mute", s.writeMaintenance(func(ctx context.Context, id int64, c *Change) (*Maintenance, error) {
+		return s.store.muteAgain(ctx, id, c)
+	}))
 	for path, do := range map[string]func(ctx context.Context, r *http.Request, id int64, c *Change) error{
 		"PUT incidents/{id}": func(ctx context.Context, _ *http.Request, id int64, c *Change) error { return s.store.edit(ctx, id, c) },
 		"POST incidents/{id}/messages": func(ctx context.Context, _ *http.Request, id int64, c *Change) error {
@@ -290,8 +320,21 @@ func (s *service) read(do func(ctx context.Context, r *http.Request) (any, error
 	}
 }
 
-// write reads and checks a change, does it, and answers with the incident.
+// write answers a change of an incident.
 func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change) (int64, error)) http.HandlerFunc {
+	return s.change("incident changed", func(ctx context.Context, r *http.Request, c *Change) (any, int64, error) {
+		id, err := do(ctx, r, c)
+		if err != nil {
+			return nil, 0, err
+		}
+		i, err := s.store.get(ctx, id)
+		return i, id, err
+	})
+}
+
+// change reads and checks a change, does it, and answers with the result, whose identifier is for
+// the log.
+func (s *service) change(event string, do func(ctx context.Context, r *http.Request, c *Change) (any, int64, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		who := accounts.From(r)
 		if !who.Editor {
@@ -316,22 +359,19 @@ func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change)
 			fail(w, err)
 			return
 		}
-		var i Incident
+		var body any
+		var id int64
 		// Once it is started, it does not depend on the browser.
-		err = s.use(context.WithoutCancel(r.Context()), func(ctx context.Context) error {
-			id, err := do(ctx, r, &c)
-			if err != nil {
-				return err
-			}
-			i, err = s.store.get(ctx, id)
+		err = s.use(context.WithoutCancel(r.Context()), func(ctx context.Context) (err error) {
+			body, id, err = do(ctx, r, &c)
 			return err
 		})
 		if err != nil {
 			fail(w, err)
 			return
 		}
-		s.Log.Info("incident changed", "id", i.ID, "request", r.Pattern, "by", watch.OneLine(c.Author))
-		reply(w, http.StatusOK, i)
+		s.Log.Info(event, "id", id, "request", r.Pattern, "by", watch.OneLine(c.Author))
+		reply(w, http.StatusOK, body)
 	}
 }
 
@@ -410,15 +450,16 @@ func (s *service) list(ctx context.Context, r *http.Request) (any, error) {
 func (s *service) Metrics(prefix string) prometheus.Collector {
 	return metrics{
 		Collector: s.watcher.Metrics(prefix), service: s,
-		up:   prometheus.NewDesc(prefix+"database_up", "Whether the database answers.", nil, nil),
-		open: prometheus.NewDesc(prefix+"open_incidents", "Incidents that are not resolved.", nil, nil),
+		up:      prometheus.NewDesc(prefix+"database_up", "Whether the database answers.", nil, nil),
+		open:    prometheus.NewDesc(prefix+"open_incidents", "Incidents that are not resolved.", nil, nil),
+		failing: prometheus.NewDesc(prefix+"failing_maintenance_silences", "Silences of the maintenances that could not be created or removed, and are tried again.", nil, nil),
 	}
 }
 
 type metrics struct {
 	prometheus.Collector
-	service  *service
-	up, open *prometheus.Desc
+	service           *service
+	up, open, failing *prometheus.Desc
 }
 
 // Describe implements prometheus.Collector.
@@ -426,14 +467,17 @@ func (m metrics) Describe(descs chan<- *prometheus.Desc) {
 	m.Collector.Describe(descs)
 	descs <- m.up
 	descs <- m.open
+	descs <- m.failing
 }
 
 // Collect implements prometheus.Collector.
 func (m metrics) Collect(values chan<- prometheus.Metric) {
 	m.Collector.Collect(values)
-	n := 0
+	n, silences := 0, 0
 	err := m.service.use(context.Background(), func(ctx context.Context) (err error) {
-		n, err = m.service.store.countOpen(ctx)
+		if n, err = m.service.store.countOpen(ctx); err == nil {
+			silences, err = m.service.store.countFailing(ctx)
+		}
 		return err
 	})
 	up := 1.0
@@ -441,6 +485,7 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		up = 0
 	} else {
 		values <- prometheus.MustNewConstMetric(m.open, prometheus.GaugeValue, float64(n))
+		values <- prometheus.MustNewConstMetric(m.failing, prometheus.GaugeValue, float64(silences))
 	}
 	values <- prometheus.MustNewConstMetric(m.up, prometheus.GaugeValue, up)
 }

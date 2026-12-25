@@ -15,7 +15,8 @@ New:
 - `ba-incident`, in development: the log of the response to incidents. A team turns alerts into an
   incident, then adds messages, for itself or public, and a status until it is resolved.
   The public ones are sent by the receivers of bealerted. The incidents with similar alerts are
-  suggested, with the reason and their last message. The incidents are in SQLite, MySQL, MariaDB or
+  suggested, with the reason and their last message. A planned maintenance mutes its alerts: it creates
+  the silences in bealerted or Alertmanager, changes them and removes them. All is in SQLite, MySQL, MariaDB or
   PostgreSQL.
 
 ## 0.9.0 - 2026-12-25

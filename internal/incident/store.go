@@ -110,6 +110,11 @@ type Change struct {
 	Destinations []string `json:"destinations"`
 	// Alerts are the keys of current alerts.
 	Alerts []string `json:"alerts"`
+	// The others are for a maintenance: which alerts it mutes, where and when.
+	Matchers []watch.Matcher `json:"matchers"`
+	Servers  []string        `json:"servers"`
+	StartsAt time.Time       `json:"startsAt,omitzero"`
+	EndsAt   time.Time       `json:"endsAt,omitzero"`
 	// Author is ignored if the person is logged in.
 	Author string `json:"author"`
 }
@@ -178,8 +183,8 @@ type store struct {
 	// writing makes the changes follow each other: an alert must not enter two incidents at the
 	// same time.
 	writing sync.Mutex
-	// active are the identifiers of the sends in progress.
-	active sync.Map
+	// unsaved are the identifiers of the sends whose result could not be saved.
+	unsaved sync.Map
 }
 
 func (s *store) write(ctx context.Context, do func(q querier) error) error {

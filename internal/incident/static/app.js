@@ -1,5 +1,6 @@
-import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, h, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
+import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
 import { startLogin } from './login.js'
+import { silenceForm } from './silenceform.js'
 
 const main = document.getElementById('main'), nav = document.getElementById('nav')
 const root = 'api/ba-incident/v1/'
@@ -304,6 +305,96 @@ const alertLine = (a, badges, more, servers) => fold(page, 'alert ' + a.id, {
   ])),
 })
 
+// The maintenances
+
+const maintenanceStates = { planned: ['Planned', 'pending'], active: ['In progress', 'ok'], over: ['Over', 'inactive'], canceled: ['Canceled', 'inactive'] }
+// What the silence of a server tells, if it is not only there as expected.
+const silenceStates = { setting: ['Not muted yet on', 'pending'], ended: ['No longer muted on', 'firing'], removing: ['Still muted on', 'pending'], missed: ['Was not muted on', 'firing'] }
+const isPast = () => get('state') === 'past'
+const maintenancesView = {
+  title: 'Maintenances', path: '#/maintenances',
+  load: () => api(root + 'maintenances?' + new URLSearchParams({ past: isPast(), before: get('before') || 0 })),
+  toolbar: () => [
+    select('State', [['', 'Planned and in progress'], ['past', 'Past']], get('state'), v => set({ state: v, before: '' }, true)),
+    canEdit() && button('Plan a maintenance', () => askMaintenance(), 'filled', 'plus'),
+  ],
+  draw() {
+    const { maintenances, more } = data
+    return [
+      maintenances.length === 0 && h('p', { class: 'block empty' }, isPast() ? 'No past maintenance.' : 'No planned maintenance.'),
+      h('ul', { class: 'rows' }, maintenances.map(m => h('li', { class: 'block maintenance ' + m.state }, maintenanceLine(m)))),
+      (more || get('before')) && h('div', { class: 'pager' },
+        get('before') && button('First page', () => set({ before: '' }, true)),
+        more && button('Older', () => { set({ before: String(maintenances.at(-1).id) }, true); scrollTo(0, 0) })),
+    ]
+  },
+}
+
+function maintenanceLine(m) {
+  const [state, color] = maintenanceStates[m.state], open = m.state === 'planned' || m.state === 'active'
+  const problems = m.silences.filter(s => silenceStates[s.state])
+  return fold(page, 'maintenance ' + m.id, {
+    name: [h('b', {}, `#${m.id} ${m.title}`), h('small', {}, `${time(m.startsAt)} to ${time(m.endsAt)} (${duration((new Date(m.endsAt) - new Date(m.startsAt)) / 1000)})`)],
+    badges: [...problems.map(s => badge(`${silenceStates[s.state][0]} ${s.server}`, s.error ? 'firing' : silenceStates[s.state][1])), badge(state, color)],
+    content: () => h('div', { class: 'details' },
+      canEdit() && open && h('div', { class: 'actions' },
+        problems.some(s => s.state === 'ended') && button('Mute again', () => act(m, 'mute', 'Mute again?', `Someone ended the silence on ${problems.filter(s => s.state === 'ended').map(s => s.server).join(', ')}. It will be created again.`, 'Mute again')),
+        button('Edit', () => askMaintenance(m)),
+        m.state === 'active' ? button('End now', () => act(m, 'end', 'End the maintenance?', 'Its alerts will be notified again.', 'End now'), 'danger')
+          : button('Cancel it', () => act(m, 'end', 'Cancel the maintenance?', 'Its silences will be removed.', 'Cancel it'), 'danger')),
+      problems.filter(s => s.error).map(s => h('p', { class: 'failure' }, `${s.server}: ${s.error}`)),
+      facts([
+        m.text && ['Description', h('span', { class: 'description' }, annotated(m.text))],
+        ['Muted alerts', matcherChips(m.matchers.map(fromAPI))],
+        ['On', m.silences.map(s => s.server).join(', ')],
+        ['Planned by', `${m.createdBy}, ${time(m.createdAt)}`],
+        m.updatedAt !== m.createdAt && ['Last change by', `${m.updatedBy}, ${time(m.updatedAt)}`],
+      ])),
+  })
+}
+
+const act = (m, path, title, text, action) => ask(title, [h('p', {}, text)], action, async author => {
+  await send('POST', `maintenances/${m.id}/${path}`, { author })
+  return refresh
+})
+
+function previewAlerts(matchers) {
+  let alerts
+  try {
+    const matches = labelFilter(matchers.map(matcherText).join(', '))
+    alerts = state.alerts.filter(a => matches(a.labels))
+  } catch (e) {
+    return h('p', { class: 'failure' }, e.message)
+  }
+  return h('div', { 'aria-live': 'polite' }, h('b', {}, `${count(alerts.length, 'current alert')} ${alerts.length === 1 ? 'matches' : 'match'}`), chosenList(alerts))
+}
+
+function askMaintenance(m) {
+  const title = h('input', { value: m?.title ?? '', required: true, maxlength: 200, autocomplete: 'off' })
+  const known = m?.silences.map(s => s.server) ?? []
+  // A server that is no longer in the configuration cannot be asked anything.
+  const names = state.servers.filter(s => s.canSilence || s.state !== 'up' || known.includes(s.name)).map(s => s.name)
+  const boxes = names.map(name => h('input', { type: 'checkbox', value: name, checked: !m || known.includes(name) }))
+  silenceForm(m ? { id: m.id, startsAt: m.startsAt, endsAt: m.endsAt, comment: m.text, matchers: m.matchers.map(fromAPI) } : {}, {
+    author: session.user, preview: previewAlerts, before: field('Title', title),
+    extra: h('fieldset', {}, h('legend', {}, 'Servers'), h('div', { class: 'targets' }, boxes.map(box => h('label', {}, box, box.value)))),
+    texts: {
+      create: 'Plan a maintenance', edit: 'Edit the maintenance', comment: 'Description (optional)', author: 'Your name',
+      created: 'The maintenance is planned.', changed: 'The maintenance is changed.',
+    },
+    async save({ matchers, startsAt, endsAt, createdBy, comment }) {
+      const servers = boxes.filter(box => box.checked).map(box => box.value)
+      try {
+        await send(m ? 'PUT' : 'POST', 'maintenances' + (m ? '/' + m.id : ''), { title: title.value, text: comment, matchers, startsAt, endsAt, servers, author: createdBy })
+      } catch (e) {
+        throw new Error(sentence(e.message))
+      }
+      refresh()
+    },
+  })
+  title.focus()
+}
+
 // An incident
 
 const incidentView = {
@@ -455,10 +546,10 @@ function readAddress() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
   params = new URLSearchParams(query ?? '')
   const one = path.match(/^incidents\/(\d+)$/)
-  view = one ? incidentView : path === 'alerts' ? alertsView : incidentsView
+  view = one ? incidentView : path === 'alerts' ? alertsView : path === 'maintenances' ? maintenancesView : incidentsView
   id = one ? Number(one[1]) : undefined
   incidentView.path = '#/incidents/' + id
-  nav.replaceChildren(...[incidentsView, alertsView].map(v => h('a', { href: v.path, 'aria-current': v === view || v === incidentsView && one ? 'page' : undefined }, v.title)))
+  nav.replaceChildren(...[incidentsView, alertsView, maintenancesView].map(v => h('a', { href: v.path, 'aria-current': v === view || v === incidentsView && one ? 'page' : undefined }, v.title)))
   ;[data, text] = [undefined, undefined]
   for (const one of suggestions.values()) one.at = 0 // Read them again, and show the known ones until then.
   document.querySelector('dialog')?.close()

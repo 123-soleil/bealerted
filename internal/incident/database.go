@@ -151,6 +151,19 @@ var migrations = [][]string{{
 		channels {text} NOT NULL, author {text} NOT NULL, at BIGINT NOT NULL,
 		UNIQUE (entry_id, destination), FOREIGN KEY (entry_id) REFERENCES entries (id)
 	){options}`,
+}, {
+	`CREATE TABLE maintenances (
+		id {id}, token VARCHAR(20) NOT NULL, title {text} NOT NULL, content {text} NOT NULL, matchers {text} NOT NULL,
+		starts_at BIGINT NOT NULL, ends_at BIGINT NOT NULL, canceled SMALLINT NOT NULL,
+		created_at BIGINT NOT NULL, created_by {text} NOT NULL, updated_at BIGINT NOT NULL, updated_by {text} NOT NULL
+	){options}`,
+	`CREATE INDEX maintenances_ends ON maintenances (ends_at)`,
+	`CREATE TABLE maintenance_silences (
+		id {id}, maintenance_id BIGINT NOT NULL, server {text} NOT NULL, state VARCHAR(20) NOT NULL, error {text} NOT NULL,
+		silence_end BIGINT NOT NULL, dropped SMALLINT NOT NULL, version BIGINT NOT NULL,
+		FOREIGN KEY (maintenance_id) REFERENCES maintenances (id)
+	){options}`,
+	`CREATE INDEX maintenance_silences_maintenance ON maintenance_silences (maintenance_id)`,
 }}
 
 var words = map[string]*strings.Replacer{

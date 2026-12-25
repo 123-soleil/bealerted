@@ -269,6 +269,8 @@ dialog.small { width: min(24rem, calc(100vw - 1.5rem)); }
 .matcher .field { min-width: 0; }
 .matcher button { display: flex; align-items: center; padding: 0 0.4rem; border: 0; background: none; }
 fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.targets { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+.targets label { display: flex; align-items: center; gap: 0.4rem; }
 legend { margin-bottom: 0.9rem; padding: 0; font-weight: 700; }
 
 .footer { display: flex; flex-wrap: wrap; gap: 0.25rem 1.25rem; padding: 0.65rem 0.75rem; border-top: 1px solid var(--border); color: var(--text-2); }

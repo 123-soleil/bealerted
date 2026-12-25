@@ -100,11 +100,6 @@ func (s *store) prepare(ctx context.Context, q querier, id, now int64, c *Change
 	if _, err := q.ExecContext(ctx, s.db.query("UPDATE incidents SET public_title = ? WHERE id = ?"), c.PublicTitle, id); err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			s.finished(jobs)
-		}
-	}()
 	for _, name := range c.Destinations {
 		one := job{incident: id, destination: name, title: c.PublicTitle, status: e.Status, text: e.Text}
 		if last, exists := before[name]; exists {
@@ -129,16 +124,18 @@ func (s *store) prepare(ctx context.Context, q querier, id, now int64, c *Change
 		if err != nil {
 			return jobs, err
 		}
-		s.active.Store(one.send, true)
+		s.unsaved.Delete(one.send)
 		jobs = append(jobs, one)
 	}
 	return jobs, nil
 }
 
-func (s *store) finished(jobs []job) {
-	for _, one := range jobs {
-		s.active.Delete(one.send)
-	}
+// interrupted is for the start of the program: nobody waits for the previous sends any more.
+func (s *store) interrupted(ctx context.Context) error {
+	return s.write(ctx, func(q querier) error {
+		_, err := q.ExecContext(ctx, s.db.query("UPDATE sends SET state = ?, error = ? WHERE state = ?"), unknown, "ba-incident stopped before the answer", sending)
+		return err
+	})
 }
 
 // sends reads the sends of some entries.
@@ -151,8 +148,8 @@ func (s *store) sends(ctx context.Context, q querier, found func(entry int64, on
 			return err
 		}
 		one.At = fromMillis(at)
-		if _, active := s.active.Load(one.id); one.State == sending && !active {
-			one.State, one.Error = unknown, "ba-incident stopped before the answer"
+		if _, lost := s.unsaved.Load(one.id); one.State == sending && lost {
+			one.State, one.Error = unknown, "the database did not save the result"
 		}
 		if err := json.Unmarshal([]byte(channels), &one.Channels); err != nil {
 			return err
@@ -265,12 +262,12 @@ func (s *service) start(jobs []job) {
 					break
 				}
 				if attempt == 5 {
+					s.store.unsaved.Store(one.send, true)
 					log.Error("the result of a public message is not saved: it will be unknown", "error", watch.OneLine(err.Error()))
 					break
 				}
 				time.Sleep(time.Second)
 			}
-			s.store.finished([]job{one})
 		})
 	}
 }
