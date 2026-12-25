@@ -63,6 +63,12 @@ type Closed interface {
 	Private(r *http.Request) bool
 }
 
+// Internal is a service that some requests reach with a secret of their own, such as those of the
+// other instances: they need no password, and may use any name of the server.
+type Internal interface {
+	Internal(r *http.Request) bool
+}
+
 // Host is what a service can ask to its program.
 type Host struct {
 	Version string
@@ -268,11 +274,15 @@ func (r *running[C]) handler(version string) http.Handler {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
 	health := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
-	open := func(request *http.Request) bool { return health(request) || r.service.Public(request) }
+	free := health
+	if service, ok := r.service.(Internal); ok {
+		free = func(r *http.Request) bool { return health(r) || service.Internal(r) }
+	}
+	open := func(request *http.Request) bool { return free(request) || r.service.Public(request) }
 	// Web pages of other sites must not change anything.
 	protected := http.NewCrossOriginProtection().Handler(r.identified(mux, open))
 	return r.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if !health(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
+		if !free(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
 			web.RefuseHost(w)
 			return
 		}

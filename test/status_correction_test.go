@@ -130,7 +130,7 @@ products:
 
 	// They are in the directory, which only its owner can read.
 	data, err := os.ReadFile(filepath.Join(storage, "corrections.json"))
-	if err != nil || !strings.Contains(string(data), `"blog":{"state":"unavailable"`) {
+	if err != nil || !strings.Contains(string(data), `"blog":{"correction":{"state":"unavailable"`) {
 		t.Errorf("saved: %v %s", err, data)
 	}
 	if info, err := os.Stat(storage); err != nil || info.Mode().Perm() != 0o700 {
@@ -174,8 +174,10 @@ func (b *board) reloadFails(want string) {
 func TestStatusCorrectionsRestart(t *testing.T) {
 	server := newFakeServer(t, "[]")
 	directory := t.TempDir()
-	saved := `{"version":1,"savedAt":"2026-01-01T00:00:00Z","data":{"shop":{"state":"degraded","comment":"","by":"alice","at":"2026-01-01T00:00:00Z"},
-"blog":{"state":"degraded","until":"2026-01-02T00:00:00Z","comment":"","by":"alice","at":"2026-01-01T00:00:00Z"},"gone":{"state":"degraded","at":"2026-01-01T00:00:00Z"}}}`
+	saved := `{"version":1,"savedAt":"2026-01-01T00:00:00Z","data":{
+"shop":{"changedAt":"2026-01-01T00:00:00Z","correction":{"state":"degraded","comment":"","by":"alice","at":"2026-01-01T00:00:00Z"}},
+"blog":{"changedAt":"2026-01-01T00:00:00Z","correction":{"state":"degraded","until":"2026-01-02T00:00:00Z","comment":"","by":"alice","at":"2026-01-01T00:00:00Z"}},
+"gone":{"changedAt":"2026-01-01T00:00:00Z","correction":{"state":"degraded","at":"2026-01-01T00:00:00Z"}}}}`
 	if err := os.WriteFile(filepath.Join(directory, "corrections.json"), []byte(saved), 0o600); err != nil {
 		t.Fatal(err)
 	}

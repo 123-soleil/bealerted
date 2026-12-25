@@ -37,7 +37,7 @@ func TestHTTPClientAddress(t *testing.T) {
 // The same address twice would break the metrics.
 func TestClusterSamePeer(t *testing.T) {
 	address := func(host string) *url.URL { return &url.URL{Scheme: "http", Host: host} }
-	c, err := cluster.New(cluster.Options{Peers: []*url.URL{address("a"), address("b"), address("a")}}, nil)
+	c, err := cluster.New[int, int](cluster.Options{Peers: []*url.URL{address("a"), address("b"), address("a")}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

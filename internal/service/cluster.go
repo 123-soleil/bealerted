@@ -2,8 +2,13 @@ package service
 
 import (
 	"errors"
+	"net/url"
+	"strconv"
 
 	"github.com/bealerted/bealerted/internal/cluster"
+	"github.com/bealerted/bealerted/internal/digest"
+	"github.com/bealerted/bealerted/internal/dispatch"
+	"github.com/bealerted/bealerted/internal/silence"
 )
 
 // joinCluster shares the silences and the notifications with the other instances.
@@ -21,7 +26,7 @@ func (s *Service) joinCluster() error {
 	if timeout == 0 {
 		timeout = cluster.DefaultPeerTimeout
 	}
-	c, err := cluster.New(cluster.Options{Peers: s.options.Peers, Token: s.options.PeerToken, TLS: s.options.PeerTLS, PeerTimeout: timeout, Log: s.log}, sharedState{s})
+	c, err := cluster.New(cluster.Options{Peers: s.options.Peers, Token: s.options.PeerToken, TLS: s.options.PeerTLS, PeerTimeout: timeout, Log: s.log}, cluster.State[Position, Changes](sharedState{s}))
 	if err != nil {
 		return err
 	}
@@ -33,18 +38,59 @@ func (s *Service) joinCluster() error {
 // sharedState is what the instances of a cluster share.
 type sharedState struct{ service *Service }
 
+// Position tells which changes are already known.
+type Position struct {
+	Silences      uint64 `json:"silences"`
+	Notifications uint64 `json:"notifications"`
+	Digests       uint64 `json:"digests"`
+	// old is an instance that does not know the digests: they are not a change for it.
+	old bool
+}
+
+// Changes are the last versions of what changed.
+type Changes struct {
+	Silences      []*silence.Silence `json:"silences,omitempty"`
+	Notifications []dispatch.Sent    `json:"notifications,omitempty"`
+	Digests       []digest.Run       `json:"digests,omitempty"`
+}
+
+// Query implements cluster.State.
+func (s sharedState) Query(p Position) url.Values {
+	return url.Values{
+		"silences":      {strconv.FormatUint(p.Silences, 10)},
+		"notifications": {strconv.FormatUint(p.Notifications, 10)},
+		"digests":       {strconv.FormatUint(p.Digests, 10)},
+	}
+}
+
+// Parse implements cluster.State.
+func (s sharedState) Parse(query url.Values, known bool) (Position, error) {
+	p := Position{old: !query.Has("digests")}
+	if !known {
+		return p, nil
+	}
+	var errs [3]error
+	p.Silences, errs[0] = strconv.ParseUint(query.Get("silences"), 10, 64)
+	p.Notifications, errs[1] = strconv.ParseUint(query.Get("notifications"), 10, 64)
+	if !p.old {
+		p.Digests, errs[2] = strconv.ParseUint(query.Get("digests"), 10, 64)
+	}
+	return p, errors.Join(errs[:]...)
+}
+
 // Since implements cluster.State.
-func (s sharedState) Since(p cluster.Position) (changes cluster.Changes, now cluster.Position) {
+func (s sharedState) Since(p Position) (changes Changes, now Position) {
+	now.old = p.old
 	changes.Silences, now.Silences = s.service.silences.Since(p.Silences)
 	changes.Notifications, now.Notifications = s.service.dispatcher.Since(p.Notifications)
-	if s.service.digests != nil {
+	if s.service.digests != nil && !p.old {
 		changes.Digests, now.Digests = s.service.digests.Since(p.Digests)
 	}
 	return changes, now
 }
 
 // Merge implements cluster.State.
-func (s sharedState) Merge(c cluster.Changes) {
+func (s sharedState) Merge(c Changes) {
 	if merged := s.service.silences.Merge(c.Silences); len(merged) > 0 {
 		for _, one := range merged {
 			s.service.log.Info("silence received from the cluster", "id", logText(one.ID), "matchers", logText(one.Matchers.String()),

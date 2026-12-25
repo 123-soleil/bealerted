@@ -618,13 +618,13 @@ func TestClusterWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := m.list[0]
-	waitForLong(t, "warning", func() bool { return strings.Contains(r.logs.String(), "add this one to its --cluster-peer") })
+	waitForLong(t, "warning", func() bool { return strings.Contains(r.logs.String(), "add this one to its peers") })
 	r.stop()
 	m.changes = func(_ int, o *service.Options) { o.Peers = []*url.URL{other, lateURL} }
 	m.start(0)
 	waitForLong(t, "warnings", func() bool {
 		logs := r.logs.String()
-		return strings.Contains(logs, "the server is not a bealerted in a cluster") && strings.Contains(logs, "difference=1m0s")
+		return strings.Contains(logs, "the server is not an instance of a cluster") && strings.Contains(logs, "difference=1m0s")
 	})
 	if status, _ := alone.request("GET", "/api/cluster/v1/changes"); status != 404 {
 		t.Errorf("status %d without a cluster", status)

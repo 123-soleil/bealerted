@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/webconfig"
@@ -27,17 +27,8 @@ type Settings struct {
 	StoragePath       *string
 	HistoryRetention  *time.Duration
 	NotifierRetention *time.Duration
-	Cluster           Cluster
+	Cluster           cluster.Config
 	LogNotifications  bool
-}
-
-// Cluster has the settings about the other instances.
-type Cluster struct {
-	Peers     []*url.URL
-	TokenFile string
-	// PeerTimeout is zero to use the default value.
-	PeerTimeout time.Duration
-	TLS         httpclient.TLS
 }
 
 // RulePatterns returns the patterns of the rule files. Those of the command line, if any, are
@@ -126,72 +117,6 @@ func (p *parser) storage(n *yaml.Node) {
 	}
 }
 
-func (p *parser) cluster(n *yaml.Node) {
-	if document.IsNull(document.Resolve(n)) {
-		return
-	}
-	var (
-		peers, tls *yaml.Node
-		timeout    document.Duration
-	)
-	c := &p.result.Settings.Cluster
-	found := p.Fields(n, "cluster", map[string]any{"peers": &peers, "token_file": &c.TokenFile, "peer_timeout": &timeout, "tls": &tls})
-	for _, item := range p.Items(peers, "peers") {
-		var text string
-		if err := item.Decode(&text); err != nil {
-			p.FieldError(item, "peers", err)
-			continue
-		}
-		u, err := BaseAddress(text)
-		if err != nil {
-			// The address is not shown: it may hold a password.
-			p.Errorf(item, "invalid address in peers, want an address such as http://bealerted-2:8880")
-			continue
-		}
-		c.Peers = append(c.Peers, u)
-	}
-	c.TokenFile, c.PeerTimeout = p.path(c.TokenFile), time.Duration(timeout)
-	if found["peer_timeout"] != nil && c.PeerTimeout < time.Second {
-		p.Errorf(found["peer_timeout"], "peer_timeout must be at least 1s")
-	}
-	if !document.IsNull(document.Resolve(tls)) {
-		p.Fields(tls, "tls", map[string]any{"ca_file": &c.TLS.CAFile, "cert_file": &c.TLS.CertFile, "key_file": &c.TLS.KeyFile})
-		if (c.TLS.CertFile == "") != (c.TLS.KeyFile == "") {
-			p.Errorf(tls, "cert_file and key_file must be set together")
-		}
-		c.TLS.CAFile, c.TLS.CertFile, c.TLS.KeyFile = p.path(c.TLS.CAFile), p.path(c.TLS.CertFile), p.path(c.TLS.KeyFile)
-	}
-	if len(document.Resolve(n).Content) > 0 && document.IsNull(document.Resolve(peers)) {
-		p.Errorf(n, "peers is required in cluster")
-	}
-}
-
-// BaseAddress reads the address of a server, with an optional path. Its errors do not show
-// the address, which may hold a password.
-func BaseAddress(text string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimRight(text, "/"))
-	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("invalid address")
-	}
-	return u, nil
-}
-
-// PeerToken reads the secret of the cluster. It is empty if there is no file.
-func (c Cluster) PeerToken() (string, error) {
-	if c.TokenFile == "" {
-		return "", nil
-	}
-	data, err := os.ReadFile(c.TokenFile)
-	if err != nil {
-		return "", err
-	}
-	token := strings.TrimSpace(string(data))
-	if token == "" {
-		return "", errors.New(c.TokenFile + " is empty, it must have the token of the cluster")
-	}
-	return token, nil
-}
-
 // The defaults that several programs need.
 const (
 	DefaultListen           = "localhost:8880"
@@ -205,7 +130,7 @@ var ErrLoggingCluster = errors.New("a cluster cannot be used with --log-notifica
 // name of the machine with the port of the API, like in Alertmanager.
 func ExternalAddress(text, listen string) (*url.URL, error) {
 	if text != "" {
-		u, err := BaseAddress(text)
+		u, err := httpclient.BaseAddress(text)
 		if err != nil {
 			return nil, errors.New("invalid --external-url, want an address such as https://alerts.example.com/path")
 		}

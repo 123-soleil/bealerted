@@ -1,7 +1,9 @@
 package httpclient
 
 import (
+	"errors"
 	"net/url"
+	"strings"
 	"time"
 
 	"go.yaml.in/yaml/v3"
@@ -27,6 +29,16 @@ func ParseAddress(p *document.Parser, n *yaml.Node, found map[string]*yaml.Node,
 		return u
 	}
 	return nil
+}
+
+// BaseAddress reads the address of a server, with an optional path. Its errors do not show
+// the address, which may hold a password.
+func BaseAddress(text string) (*url.URL, error) {
+	u, err := url.Parse(strings.TrimRight(text, "/"))
+	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return nil, errors.New("invalid address")
+	}
+	return u, nil
 }
 
 // Settings reads how to connect to a server, whatever its address.
