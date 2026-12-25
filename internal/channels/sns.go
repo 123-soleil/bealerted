@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -100,11 +101,11 @@ func (c sns) prepare(m *message) (attempt, error) {
 		// The configuration is read again each time, as its files may change.
 		config, err := c.config(ctx)
 		if err != nil {
-			return snsError(ctx, err)
+			return &unsent{snsError(ctx, err)}
 		}
 		// Before the message, so that the errors below are only about the message.
 		if _, err := config.Credentials.Retrieve(ctx); err != nil {
-			return snsError(ctx, err)
+			return &unsent{snsError(ctx, err)}
 		}
 		_, err = amazonsns.NewFromConfig(config, func(o *amazonsns.Options) {
 			if to != "" {
@@ -204,8 +205,14 @@ func snsError(ctx context.Context, err error) error {
 		if errors.As(err, &response) {
 			f.permanent = !throttled && !delivery.Temporary(response.HTTPStatusCode())
 			f.after = retryAfter(response.Response.Header)
+			f.uncertain = !throttled && response.HTTPStatusCode()/100 == 5 && response.HTTPStatusCode() != http.StatusServiceUnavailable
 		}
 		return f
 	}
-	return poster{timeout: attemptTimeout}.explain(ctx, err)
+	var network *net.OpError
+	notReached := errors.As(err, &network) && network.Op == "dial"
+	if err = (poster{timeout: attemptTimeout}).explain(ctx, err); notReached {
+		return &unsent{err}
+	}
+	return err
 }

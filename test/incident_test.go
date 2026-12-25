@@ -251,6 +251,11 @@ func testIncident(t *testing.T, database string) {
 			t.Errorf("resolved: status %d: %s", status, answer)
 		}
 		second := b.must("POST", "incidents", incident.Change{Title: "Again_x", Status: "monitoring", Alerts: []string{keys["Disk2"]}})
+		// An alert is in one open incident at most.
+		if status, _, answer := b.call("POST", at+"/messages", incident.Change{Status: "monitoring", Text: "No"}); status != 409 || !strings.Contains(answer, fmt.Sprintf("the alert Disk is now in the open incident #%d", second.ID)) {
+			t.Errorf("opened again: status %d: %s", status, answer)
+		}
+		b.must("DELETE", fmt.Sprintf("incidents/%d/alerts/%d", second.ID, second.Alerts[0].ID), incident.Change{})
 		if i := b.must("POST", at+"/messages", incident.Change{Status: "monitoring", Text: "No"}); i.Status != "monitoring" || !i.ResolvedAt.IsZero() {
 			t.Errorf("incident = %+v", i)
 		}

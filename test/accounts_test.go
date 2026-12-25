@@ -106,6 +106,29 @@ func TestAccounts(t *testing.T) {
 		_, body := b.logged(cookie, "GET", accountsAPI+"session", "")
 		return body
 	}
+	// A proxy may send its own name and password: the person who logged in stays so.
+	for _, tt := range []struct {
+		cookie *http.Cookie
+		want   string
+	}{{one, `"user":"alice"`}, {&http.Cookie{Name: one.Name, Value: "x"}, `"login":true`}, {nil, `"login":true`}} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, b.url+accountsAPI+"session", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.SetBasicAuth("proxy", "other")
+		if tt.cookie != nil {
+			request.AddCookie(tt.cookie)
+		}
+		response, err := b.client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil || !strings.Contains(string(body), tt.want) {
+			t.Errorf("behind a proxy: %s, want %s", body, tt.want)
+		}
+	}
 	if got := session(one); got != `{"accounts":true,"canEdit":true,"user":"alice"}` {
 		t.Errorf("session = %s", got)
 	}

@@ -49,6 +49,8 @@ type Send struct {
 type Channel struct {
 	Channel string `json:"channel"`
 	Sent    bool   `json:"sent"`
+	// Unknown tells that the message may be sent despite the error.
+	Unknown bool   `json:"unknown,omitempty"`
 	Error   string `json:"error"`
 }
 
@@ -313,8 +315,13 @@ func (s *service) send(ctx context.Context, one job) (state, problem string, res
 	}
 	results = append(slices.Clone(one.done), answers...)
 	var problems []string
+	state = failed
 	for i := range results {
 		if results[i].Error = watch.OneLine(results[i].Error); !results[i].Sent {
+			if results[i].Unknown {
+				state = unknown
+				results[i].Error = "the message may be sent: " + results[i].Error
+			}
 			problems = append(problems, results[i].Channel+": "+results[i].Error)
 		}
 	}
@@ -322,7 +329,7 @@ func (s *service) send(ctx context.Context, one job) (state, problem string, res
 	case len(answers) == 0:
 		return failed, d.Server + " did not send it to any channel", keep()
 	case len(problems) > 0:
-		return failed, strings.Join(problems, "; "), results
+		return state, strings.Join(problems, "; "), results
 	}
 	return sent, "", results
 }

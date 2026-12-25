@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	commoncfg "github.com/prometheus/common/config"
@@ -147,9 +149,16 @@ func (p poster) send(ctx context.Context, r request, body []byte, contentType st
 	for name, value := range r.headers {
 		httpRequest.Header.Set(name, value)
 	}
+	var connected atomic.Bool
+	httpRequest = httpRequest.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	response, err := p.client.Do(httpRequest)
 	if err != nil {
-		return p.explain(ctx, err)
+		if err = p.explain(ctx, err); !connected.Load() {
+			return &unsent{err}
+		}
+		return err
 	}
 	defer func() { _ = response.Body.Close() }()
 	content, err := io.ReadAll(io.LimitReader(response.Body, maxReply))
@@ -190,7 +199,11 @@ func (p poster) explain(ctx context.Context, err error) error {
 // refusal returns the error of an answer whose status is not a success.
 func refusal(r reply) *failure {
 	err := (&httpclient.Response{Status: r.text, Body: r.body}).Error()
-	return &failure{error: err, permanent: !delivery.Temporary(r.status), after: retryAfter(r.header)}
+	return &failure{
+		error: err, permanent: !delivery.Temporary(r.status), after: retryAfter(r.header),
+		// A proxy, or a server that fails after it has done its work.
+		uncertain: r.status/100 == 5 && r.status != http.StatusServiceUnavailable,
+	}
 }
 
 // inOrder does several requests. After a failure, it goes on with the one that failed.

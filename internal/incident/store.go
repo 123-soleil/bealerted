@@ -288,8 +288,9 @@ func (s *store) get(ctx context.Context, id int64) (Incident, error) {
 			return err
 		}
 		return s.sends(ctx, q, func(entry int64, one Send) {
-			e := &i.Entries[places[entry]]
-			e.Sends = append(e.Sends, one)
+			if place, exists := places[entry]; exists { // Not one that was added since.
+				i.Entries[place].Sends = append(i.Entries[place].Sends, one)
+			}
 		}, "e.incident_id = ?", id)
 	})
 	return i, err
@@ -415,6 +416,11 @@ func (s *store) addMessage(ctx context.Context, id int64, c *Change) (jobs []job
 		if c.Text == "" && c.Status == "" {
 			return invalid("write a message, or choose another status")
 		}
+		if c.Status != "" && i.Status == resolved {
+			if err := s.checkReopen(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		if c.Status != "" {
 			resolvedAt := int64(0)
 			if c.Status == resolved {
@@ -428,6 +434,20 @@ func (s *store) addMessage(ctx context.Context, id int64, c *Change) (jobs []job
 		return err
 	})
 	return jobs, err
+}
+
+// checkReopen refuses to open an incident again if another open one has one of its alerts.
+func (s *store) checkReopen(ctx context.Context, q querier, id int64) error {
+	var name string
+	var other int64
+	err := q.QueryRowContext(ctx, s.db.query("SELECT a.name, o.incident_id FROM alerts a JOIN alerts o ON o.alert_key = a.alert_key AND o.incident_id <> a.incident_id JOIN incidents i ON i.id = o.incident_id WHERE a.incident_id = ? AND i.status <> ? ORDER BY o.incident_id DESC, a.id LIMIT 1"), id, resolved).Scan(&name, &other)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil
+	case err != nil:
+		return err
+	}
+	return refusal{409, fmt.Sprintf("the alert %s is now in the open incident #%d: remove it from one of the two first", name, other)}
 }
 
 // editMessage corrects the text of a message. Its date does not change.
@@ -553,29 +573,30 @@ func (s *store) countOpen(ctx context.Context) (n int, err error) {
 
 // follow notes which alerts of the incidents are over, or fire again. An alert is only over if
 // all its servers answer and none has it: an outage tells nothing.
-func (s *store) follow(ctx context.Context, state watch.State) error {
-	up := map[string]bool{}
-	all := true
-	for _, one := range state.Servers {
-		up[one.Name] = one.State == "up"
-		all = all && up[one.Name]
-	}
-	current := map[string]bool{} // Whether the alert fires, and not only did before an outage.
-	for _, a := range state.Alerts {
-		current[a.ID] = !a.Outdated
-	}
-	over := func(servers []string) bool {
-		known := false
-		for _, name := range servers {
-			answers, exists := up[name]
-			if exists && !answers {
-				return false
-			}
-			known = known || exists
-		}
-		return known || all // Its servers may have another name since a reload.
-	}
+func (s *store) follow(ctx context.Context, read func() watch.State) error {
 	return s.write(ctx, func(q querier) error {
+		state := read() // Now: an alert may have been added during the wait.
+		up := map[string]bool{}
+		all := true
+		for _, one := range state.Servers {
+			up[one.Name] = one.State == "up"
+			all = all && up[one.Name]
+		}
+		current := map[string]bool{} // Whether the alert fires, and not only did before an outage.
+		for _, a := range state.Alerts {
+			current[a.ID] = !a.Outdated
+		}
+		over := func(servers []string) bool {
+			known := false
+			for _, name := range servers {
+				answers, exists := up[name]
+				if exists && !answers {
+					return false
+				}
+				known = known || exists
+			}
+			return known || all // Its servers may have another name since a reload.
+		}
 		ends := map[int64]int64{}
 		now := millis(time.Now())
 		err := s.each(ctx, q, func(scan func(...any) error) error {

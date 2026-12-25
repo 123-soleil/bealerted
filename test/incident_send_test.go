@@ -221,6 +221,9 @@ public_receivers: [{receiver: customers}]
 		}},
 		{"customers failed (a: HTTP status 409", func(w http.ResponseWriter) { w.WriteHeader(409) }},
 		{"customers failed (a did not send it to any channel)", func(w http.ResponseWriter) { _, _ = io.WriteString(w, "[]") }},
+		{"customers unknown (webhook[1]: the message may be sent: EOF) webhook[0]:true webhook[1]:false", func(w http.ResponseWriter) {
+			_, _ = io.WriteString(w, `[{"channel":"webhook[0]","sent":true,"unknown":false,"error":""},{"channel":"webhook[1]","sent":false,"unknown":true,"error":"EOF"}]`)
+		}},
 		{"customers sent webhook[0]:true", func(w http.ResponseWriter) {
 			_, _ = io.WriteString(w, `[{"channel":"webhook[0]","sent":true,"error":"some did not get it"}]`)
 		}},
@@ -279,7 +282,7 @@ database: {path: "` + path + `"}
 	t.Run("first", func(t *testing.T) {
 		startProgram(t, incident.Run, configuration).must("POST", "incidents", incident.Change{Title: "old", Text: "message", Public: true})
 	})
-	change("DROP TABLE maintenance_silences; DROP TABLE maintenances; DROP TABLE sends; ALTER TABLE incidents DROP COLUMN public_title; DELETE FROM ba_incident_version WHERE version > 1")
+	change("DROP INDEX alerts_key; DROP TABLE maintenance_silences; DROP TABLE maintenances; DROP TABLE sends; ALTER TABLE incidents DROP COLUMN public_title; DELETE FROM ba_incident_version WHERE version > 1")
 	t.Run("upgraded", func(t *testing.T) {
 		if i := startProgram(t, incident.Run, configuration).incident(1); i.Title != "old" || i.PublicTitle != "" || len(i.Entries) != 2 || len(i.Entries[1].Sends) != 0 {
 			t.Errorf("incident = %+v", i)

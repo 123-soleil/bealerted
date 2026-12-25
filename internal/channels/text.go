@@ -54,13 +54,27 @@ type Text struct {
 	Details map[string]string `json:"details"`
 }
 
-// SendText sends a message to a channel, like SendDigest. If only some of the recipients have it,
-// this is not an error, as the others would get it again: missed tells why.
+// doubt is an error after which some people may have the message.
+type doubt struct{ error }
+
+func (d *doubt) Unwrap() error { return d.error }
+
+// MaybeSent tells whether the message may be sent, despite an error of SendText.
+func MaybeSent(err error) bool { return errors.As(err, new(*doubt)) }
+
+// SendText sends a message to a channel. Unlike a digest, it is only tried again if it is certain
+// that nobody has it. If only some of the recipients have it, this is not an error, as they would
+// get it again: missed tells why.
 func (s *Set) SendText(ctx context.Context, receiver string, channel alertmanager.Channel, m Text) (missed, err error) {
 	name := rand.Text()
+	body, page := m.Text, strings.ReplaceAll(html.EscapeString(m.Text), "\n", "<br>\n")
+	if m.URL != "" && !hasLink(channel.Config) {
+		body += "\n\n" + m.URL
+		page += `<br>\n<br>\n<a href="` + html.EscapeString(m.URL) + `">` + html.EscapeString(m.URL) + "</a>"
+	}
 	return s.sendText(ctx, receiver, channel, "message", text{
 		name:  name,
-		title: m.Title, text: m.Text, html: strings.ReplaceAll(html.EscapeString(m.Text), "\n", "<br>\n"), url: m.URL, topic: "Messages", tag: "speech_balloon",
+		title: m.Title, text: body, html: page, url: m.URL, once: true, topic: "Messages", tag: "speech_balloon",
 		key: "message/" + name,
 		content: struct {
 			Version string `json:"version"`
@@ -79,6 +93,18 @@ type text struct {
 	topic, tag, key string
 	// content is for the webhooks.
 	content any
+	// once tells that nobody must receive it twice.
+	once bool
+}
+
+// hasLink tells whether a channel has its own place for the address of a text: see withText.
+func hasLink(config any) bool {
+	switch config.(type) {
+	case alertmanager.Mattermost, alertmanager.Pushover, alertmanager.RocketChat, alertmanager.Slack,
+		alertmanager.Webhook, alertmanager.Gotify, alertmanager.Ntfy:
+		return true
+	}
+	return false
 }
 
 func (s *Set) sendText(ctx context.Context, receiver string, channel alertmanager.Channel, kind string, t text) (missed, err error) {
@@ -98,10 +124,13 @@ func (s *Set) sendText(ctx context.Context, receiver string, channel alertmanage
 		GroupLabels: model.LabelSet{}, RouteLabels: model.LabelSet{}, Memory: map[string]string{},
 	}, log)
 	m.data.CommonAnnotations = map[string]string{"title": t.title, "text": t.text, "html": t.html, "url": t.url}
-	m.content = t.content
-	_, problem, err := e.deliver(ctx, m)
+	m.content, m.once = t.content, t.once
+	attempts, problem, err := e.deliver(ctx, m)
 	if errors.As(problem, new(*partial)) {
 		return problem, err
+	}
+	if err != nil && t.once && attempts > 0 && (uncertain(err) || uncertain(m.refused)) {
+		err = &doubt{err}
 	}
 	return m.refused, err
 }

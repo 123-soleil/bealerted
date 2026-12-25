@@ -1,10 +1,14 @@
 package test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bealerted/bealerted/internal/service"
 )
@@ -40,8 +44,8 @@ receivers:
 		want string
 	}{
 		{`{"receiver":"ops","title":" Slow\npayments ","text":"We work on {{ it }}\n<b>","url":"https://example.com/","details":{"incident":"12"}}`, 200,
-			`[{"channel":"webhook[0]","sent":true,"error":""},{"channel":"webhook[1]","sent":false,"error":"HTTP status 403`},
-		{`{"receiver":"ops","channels":["webhook[0]"],"title":"a","text":"b"}`, 200, `[{"channel":"webhook[0]","sent":true,"error":""}]`},
+			`[{"channel":"webhook[0]","sent":true,"unknown":false,"error":""},{"channel":"webhook[1]","sent":false,"unknown":false,"error":"HTTP status 403`},
+		{`{"receiver":"ops","channels":["webhook[0]"],"title":"a","text":"b"}`, 200, `[{"channel":"webhook[0]","sent":true,"unknown":false,"error":""}]`},
 		{`{"receiver":"ops","channels":["webhook[0]","pagerduty[0]"],"title":"a","text":"b"}`, 400, `has no channel \"pagerduty[0]\" for a message, it has: webhook[0], webhook[1]`},
 		{`{"receiver":"x","title":"a","text":"b"}`, 400, `unknown receiver \"x\"`},
 		{`{"receiver":"calls","title":"a","text":"b"}`, 400, "has no channel for a message"},
@@ -102,7 +106,83 @@ func TestMessagePartial(t *testing.T) {
 	r.write("am.yml", "route: {receiver: ops}\nreceivers: [{name: ops, sms_configs: [{twilio: {account_sid: a, auth_token: b, from: c}, to: '+1, +2', "+server.viaProxy(t)+"}]}]\n")
 	startStored(t, r, func(o *service.Options) { o.Alertmanager = filepath.Join(r.dir, "am.yml") })
 	code, body := r.message(`{"receiver":"ops","title":"a","text":"b"}`)
-	if code != 200 || !strings.Contains(body, `"sent":true,"error":"`) || !strings.Contains(body, "no such number") || len(server.all()) != 2 {
+	if code != 200 || !strings.Contains(body, `"sent":true,"unknown":false,"error":"`) || !strings.Contains(body, "no such number") || len(server.all()) != 2 {
 		t.Errorf("%d: %s, %d requests", code, body, len(server.all()))
+	}
+}
+
+// Nobody must receive a message twice: it is only sent again if it certainly did not arrive.
+func TestMessageOnce(t *testing.T) {
+	lost := func(http.ResponseWriter) { panic(http.ErrAbortHandler) }
+	ok, busy := chatAnswer(200, "{}"), chatAnswer(503, "busy")
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	const sms = "sms_configs: [{twilio: {account_sid: a, auth_token: b, from: c}, to: '%s', PROXY}]"
+	for name, tt := range map[string]struct {
+		answers  []func(http.ResponseWriter)
+		config   string
+		requests int
+		want     []string
+	}{
+		"lost":               {[]func(http.ResponseWriter){lost, ok}, "webhook_configs: [{url: URL}]", 1, []string{`"sent":false,"unknown":true`, "EOF (attempts: 1)"}},
+		"behind a proxy":     {[]func(http.ResponseWriter){chatAnswer(502, "x"), ok}, "webhook_configs: [{url: URL}]", 1, []string{`"sent":false,"unknown":true`, "502"}},
+		"busy":               {[]func(http.ResponseWriter){busy, ok}, "webhook_configs: [{url: URL}]", 2, []string{`"sent":true,"unknown":false,"error":""`}},
+		"busy, then lost":    {[]func(http.ResponseWriter){busy, lost, ok}, "webhook_configs: [{url: URL}]", 2, []string{`"sent":false,"unknown":true`, "EOF (attempts: 2)"}},
+		"refused":            {[]func(http.ResponseWriter){chatAnswer(400, "x")}, "webhook_configs: [{url: URL}]", 1, []string{`"sent":false,"unknown":false`}},
+		"invalid":            {nil, "sms_configs: [{twilio: {account_sid: a, auth_token: b, from: c}, to: '{{ .CommonLabels.x }}', PROXY}]", 0, []string{`"sent":false,"unknown":false`, "no recipient"}},
+		"one of two":         {[]func(http.ResponseWriter){ok, lost, ok}, fmt.Sprintf(sms, "+1, +2"), 2, []string{`"sent":true,"unknown":false,"error":"EOF`}},
+		"two lost":           {[]func(http.ResponseWriter){lost, lost, ok}, fmt.Sprintf(sms, "+1, +2"), 2, []string{`"sent":false,"unknown":true`}},
+		"one lost, one busy": {[]func(http.ResponseWriter){lost, busy, ok, ok}, fmt.Sprintf(sms, "+1, +2"), 3, []string{`"sent":true,"unknown":false,"error":"EOF`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := newChatServer(t, tt.answers...)
+			r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}}
+			config := strings.NewReplacer("URL", `"`+server.URL+`"`, "PROXY", server.viaProxy(t)).Replace(tt.config)
+			r.write("am.yml", "route: {receiver: ops}\nreceivers: [{name: ops, "+config+"}]\n")
+			startStored(t, r)
+			code, body := r.message(`{"receiver":"ops","title":"a","text":"b"}`)
+			for _, want := range tt.want {
+				if code != 200 || !strings.Contains(body, want) {
+					t.Errorf("%d %s, want %s", code, body, want)
+				}
+			}
+			if n := len(server.all()); n != tt.requests {
+				t.Errorf("%d requests, want %d", n, tt.requests)
+			}
+		})
+	}
+	t.Run("never reached", func(t *testing.T) {
+		t.Parallel()
+		r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}}
+		r.write("am.yml", `{route: {receiver: ops}, receivers: [{name: ops, webhook_configs: [{url: "`+closed.URL+`", timeout: 1s}]}]}`)
+		startStored(t, r)
+		ctx, cancel := context.WithTimeout(t.Context(), 28*time.Second)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.url+"/api/bealerted/v1/messages", strings.NewReader(`{"receiver":"ops","title":"a","text":"b"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code, body := r.do(request); code != 200 || !strings.Contains(body, `"sent":false,"unknown":false`) || strings.Contains(body, "attempts: 1)") {
+			t.Errorf("%d %s", code, body)
+		}
+	})
+}
+
+// A channel without a place for the address has it after the text.
+func TestMessageURL(t *testing.T) {
+	server := newChatServer(t)
+	r := &running{t: t, dir: t.TempDir(), logs: &safeBuffer{}}
+	r.write("am.yml", `route: {receiver: ops}
+receivers: [{name: ops, discord_configs: [{webhook_url: "`+server.URL+`"}], slack_configs: [{api_url: "`+server.URL+`", channel: a}]}]
+`)
+	startStored(t, r)
+	for channel, want := range map[string]string{"discord[0]": `"b\n\nhttps://example.com/"`, "slack[0]": `"title_link":"https://example.com/"`} {
+		if code, body := r.message(`{"receiver":"ops","channels":["` + channel + `"],"title":"a","text":"b","url":"https://example.com/"}`); code != 200 {
+			t.Fatal(body)
+		}
+		if raw := server.all()[len(server.all())-1].raw; !strings.Contains(raw, want) || strings.Count(raw, "https://example.com/") != 1 {
+			t.Errorf("%s: %s", channel, raw)
+		}
 	}
 }

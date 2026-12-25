@@ -101,6 +101,8 @@ func (s *Service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	type result struct {
 		Channel string `json:"channel"`
 		Sent    bool   `json:"sent"`
+		// Unknown tells that it may be sent despite the error. It is not tried again.
+		Unknown bool `json:"unknown"`
 		// Error is why nobody has the message or, if it is sent, why some recipients do not.
 		Error string `json:"error"`
 	}
@@ -111,7 +113,7 @@ func (s *Service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	for i, channel := range list {
 		wg.Go(func() {
 			missed, err := set.SendText(ctx, receiver.Name, channel, posted.Text)
-			results[i] = result{Channel: channel.String(), Sent: err == nil}
+			results[i] = result{Channel: channel.String(), Sent: err == nil, Unknown: channels.MaybeSent(err)}
 			switch {
 			case err != nil:
 				results[i].Error = err.Error()

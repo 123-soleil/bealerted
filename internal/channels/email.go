@@ -53,6 +53,9 @@ func (c email) prepare(m *message) (attempt, error) {
 		if errors.As(err, &refused) && refused.Code >= 500 {
 			return permanent(err)
 		}
+		if refused != nil {
+			return &unsent{err}
+		}
 		return err
 	}, nil
 }
@@ -135,23 +138,23 @@ func headerValue(name, value string) string {
 func (c email) send(ctx context.Context, from string, to []*mail.Address, content []byte, log *slog.Logger) error {
 	client, err := c.connect(ctx)
 	if err != nil {
-		return err
+		return &unsent{err}
 	}
 	defer func() { _ = client.Close() }()
 	if err := client.Mail(from); err != nil {
-		return fmt.Errorf("sender refused: %w", err)
+		return &unsent{fmt.Errorf("sender refused: %w", err)}
 	}
 	for _, address := range to {
 		if err := client.Rcpt(address.Address); err != nil {
-			return fmt.Errorf("recipient %s refused: %w", address.Address, err)
+			return &unsent{fmt.Errorf("recipient %s refused: %w", address.Address, err)}
 		}
 	}
 	w, err := client.Data()
 	if err != nil {
-		return fmt.Errorf("message refused: %w", err)
+		return &unsent{fmt.Errorf("message refused: %w", err)}
 	}
-	if _, err := w.Write(content); err != nil {
-		return err
+	if _, err := w.Write(content); err != nil { // The server ignores a message without its end.
+		return &unsent{err}
 	}
 	if err := w.Close(); err != nil {
 		return fmt.Errorf("message refused: %w", err)

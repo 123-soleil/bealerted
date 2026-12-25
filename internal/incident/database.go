@@ -165,6 +165,8 @@ var migrations = [][]string{{
 		FOREIGN KEY (maintenance_id) REFERENCES maintenances (id)
 	){options}`,
 	`CREATE INDEX maintenance_silences_maintenance ON maintenance_silences (maintenance_id)`,
+}, {
+	`CREATE INDEX alerts_key ON alerts (alert_key)`,
 }}
 
 var words = map[string]*strings.Replacer{

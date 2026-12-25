@@ -28,6 +28,8 @@ type message struct {
 	err error
 	// refused is the error of a recipient that never gets the message, even if others have it.
 	refused error
+	// once is for a text that nobody must receive twice: it is not sent again if it may already be.
+	once bool
 }
 
 func newMessage(t *amtemplate.Template, n dispatch.Notification, log *slog.Logger) *message {

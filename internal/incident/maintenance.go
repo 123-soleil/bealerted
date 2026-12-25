@@ -461,10 +461,14 @@ func (s *service) followSilences(ctx context.Context) {
 // follow does what is needed for a silence, and returns its new state.
 func (s *service) follow(ctx context.Context, source *watch.Source, w *silenceWork, state watch.State, now time.Time) (string, error) {
 	before := w.silence.State
+	late := before == setting && !w.EndsAt.After(now)
+	if late && w.silenceEnd.After(now) {
+		before = removing // The server may have the silence of before a change, which ends later.
+	}
 	switch {
 	case before == removing && !w.silenceEnd.After(now):
 		return removed, nil // It is over by itself.
-	case before == setting && !w.EndsAt.After(now):
+	case late && before == setting:
 		return missed, nil
 	case source == nil && before == set:
 		return before, nil
@@ -496,6 +500,9 @@ func (s *service) follow(ctx context.Context, source *watch.Source, w *silenceWo
 	case removing:
 		if err := removeAll(ctx, source, own); err != nil {
 			return before, err
+		}
+		if late && len(own) == 0 {
+			return missed, nil
 		}
 		return removed, nil
 	}

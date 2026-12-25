@@ -257,7 +257,8 @@ func (m *message) toEach(list string, prepare func(to string) (attempt, error)) 
 		return nil, errors.New("there is no recipient")
 	}
 	sent := 0
-	var refused error
+	// doubt is the error of a recipient that may have the message, if it must not come twice.
+	var refused, doubt error
 	return func(ctx context.Context) error {
 		var (
 			again []attempt
@@ -272,11 +273,17 @@ func (m *message) toEach(list string, prepare func(to string) (attempt, error)) 
 			case errors.As(err, &f) && f.permanent:
 				refused, m.refused = err, err
 				m.log.Error("a recipient is refused", "error", err)
+			case m.once && uncertain(err):
+				doubt = err
+				m.log.Error("a recipient may not have the message", "error", err)
 			default:
 				again, last = append(again, send), err
 			}
 		}
 		waiting = again
+		if doubt != nil {
+			m.refused = doubt
+		}
 		if last != nil && sent > 0 {
 			return &partial{last}
 		}
@@ -284,6 +291,9 @@ func (m *message) toEach(list string, prepare func(to string) (attempt, error)) 
 			return last
 		}
 		if sent == 0 {
+			if doubt != nil {
+				return doubt
+			}
 			return refused
 		}
 		return nil
