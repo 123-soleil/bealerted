@@ -12,7 +12,8 @@ description: |
   rules, replays them in the past and tests the notification channels. It also
   manages the alerts and the silences of a server, and tells who is notified.
   ba-dashboard is a web page with the alerts of one or several bealerted.
-  ba-display shows them on screens, without scrolling nor clicks.
+  ba-display shows them on screens, without scrolling nor clicks, and in
+  widgets and images for other web pages.
 homepage: https://bealerted.github.io
 license: AGPL-3.0-or-later
 
@@ -33,6 +34,15 @@ contents:
     dst: /usr/lib/sysusers.d/ba-dashboard.conf
     file_info: { mode: 0644 }
   - dst: /etc/ba-dashboard
+    type: dir
+    file_info: { mode: 0755 }
+  - src: deploy/systemd/ba-display.service
+    dst: /usr/lib/systemd/system/ba-display.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/ba-display.conf
+    dst: /usr/lib/sysusers.d/ba-display.conf
+    file_info: { mode: 0644 }
+  - dst: /etc/ba-display
     type: dir
     file_info: { mode: 0755 }
   - src: LICENSE
