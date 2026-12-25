@@ -443,3 +443,23 @@ func Children(n *yaml.Node) map[string]*yaml.Node {
 	}
 	return found
 }
+
+// Required reports a field that is missing or empty. It returns false if the
+// value cannot be used, an invalid one being already reported.
+func (p *Parser) Required(parent *yaml.Node, found map[string]*yaml.Node, name, value string) bool {
+	n := Resolve(found[name])
+	switch {
+	case IsNull(n):
+		p.Errorf(Resolve(parent), "%s is required", name)
+	case n.Kind == yaml.ScalarNode && n.Value == "":
+		p.Errorf(n, "%s must not be empty", name)
+	}
+	return value != ""
+}
+
+// Exclusive reports two fields that are both set.
+func (p *Parser) Exclusive(found map[string]*yaml.Node, a, b string) {
+	if !IsNull(found[a]) && !IsNull(found[b]) {
+		p.Errorf(found[b], "%s cannot be used with %s", b, a)
+	}
+}

@@ -1,0 +1,274 @@
+package dashboard
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// levels are those of the label level of bealerted, from the most serious one. The other words
+// are common in the rules of Prometheus.
+var (
+	levels    = []string{"critical", "high", "medium", "low"}
+	sameLevel = map[string]string{"page": "critical", "error": "high", "warning": "medium", "info": "low"}
+)
+
+// levelOf reads the labels level, then severity. It is empty if neither has a known value.
+func levelOf(labels map[string]string) string {
+	for _, name := range []string{"level", "severity"} {
+		value := strings.ToLower(labels[name])
+		if value = cmp.Or(sameLevel[value], value); slices.Contains(levels, value) {
+			return value
+		}
+	}
+	return ""
+}
+
+// rank is the place of a value in a list, or its end.
+func rank(list []string, value string) int {
+	if i := slices.Index(list, value); i >= 0 {
+		return i
+	}
+	return len(list)
+}
+
+// Alert is an alert of one or several servers.
+type Alert struct {
+	ID          string            `json:"id"`
+	Labels      map[string]string `json:"labels"`
+	Annotations map[string]string `json:"annotations"`
+	// State is firing if one of the servers does not mute the alert.
+	State string `json:"state"`
+	// Level is empty if the alert has none.
+	Level    string    `json:"level"`
+	StartsAt time.Time `json:"startsAt"`
+	// Link shows the alert in the program that sent it. It may be empty.
+	Link string `json:"link"`
+	// Outdated tells that none of the servers with this alert answers now.
+	Outdated bool          `json:"outdated"`
+	Servers  []AlertServer `json:"servers"`
+}
+
+// AlertServer is what one server tells of an alert.
+type AlertServer struct {
+	Name        string    `json:"name"`
+	State       string    `json:"state"`
+	Receivers   []string  `json:"receivers"`
+	Silences    []Silence `json:"silences"`
+	InhibitedBy []string  `json:"inhibitedBy"`
+	MutedBy     []string  `json:"mutedBy"`
+}
+
+// ServerStatus tells whether a server answers.
+type ServerStatus struct {
+	Name        string `json:"name"`
+	ExternalURL string `json:"externalURL"`
+	Version     string `json:"version"`
+	// State is up, down, or unknown before the first answer.
+	State string `json:"state"`
+	Error string `json:"error"`
+	// ReadAt is when the alerts were read, if the server no longer answers. FailedAt is when
+	// it stopped to.
+	ReadAt   time.Time `json:"readAt,omitzero"`
+	FailedAt time.Time `json:"failedAt,omitzero"`
+	Alerts   int       `json:"alerts"`
+}
+
+// Page is what the page shows.
+type Page struct {
+	Version string         `json:"version"`
+	GroupBy []string       `json:"groupBy"`
+	Servers []ServerStatus `json:"servers"`
+	// Alerts are sorted: the most serious and the most recent ones first.
+	Alerts []*Alert `json:"alerts"`
+}
+
+// watcher reads the alerts of the servers again and again.
+type watcher struct {
+	version string
+	log     *slog.Logger
+
+	// loops has the goroutines of the current servers, which stop ends.
+	loops sync.WaitGroup
+	stop  context.CancelFunc
+
+	mu      sync.Mutex
+	config  *Config
+	sources []*source
+	// content is the page in JSON, and etag its hash.
+	content []byte
+	etag    string
+}
+
+// update watches the servers of a configuration, instead of the previous ones. What is known
+// of a server that does not change remains.
+func (w *watcher) update(ctx context.Context, c *Config) error {
+	sources := make([]*source, len(c.Servers))
+	for i, server := range c.Servers {
+		var err error
+		if sources[i], err = newSource(server); err != nil {
+			return err
+		}
+	}
+	if w.stop != nil {
+		w.stop()
+		w.loops.Wait()
+	}
+	w.mu.Lock()
+	for _, s := range sources {
+		for _, old := range w.sources {
+			if reflect.DeepEqual(old.server, s.server) {
+				s.result, s.used = old.result, old.used
+			}
+		}
+	}
+	w.config, w.sources = c, sources
+	w.render()
+	w.mu.Unlock()
+	ctx, w.stop = context.WithCancel(ctx)
+	for _, s := range sources {
+		w.loops.Go(func() { w.watch(ctx, s, c.Refresh) })
+	}
+	return nil
+}
+
+func (w *watcher) watch(ctx context.Context, s *source, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		version, alerts, err := s.read(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		w.store(s, version, alerts, err)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// store keeps the last alerts of a server that no longer answers: nothing tells that they are
+// over.
+func (w *watcher) store(s *source, version string, alerts []sourceAlert, err error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := &s.result
+	now := time.Now()
+	switch {
+	case err != nil:
+		r.failures++
+		if r.err == "" {
+			r.failedAt = now
+			w.log.Error("a server does not answer, its last alerts remain", "server", s.server.Name, "error", err)
+		}
+		r.err = err.Error()
+	default:
+		if r.err != "" {
+			w.log.Info("the server answers again", "server", s.server.Name)
+		}
+		r.version, r.alerts, r.readAt, r.err, r.failedAt = version, alerts, now, "", time.Time{}
+	}
+	w.render()
+}
+
+func (r *result) state() string {
+	switch {
+	case r.err != "":
+		return "down"
+	case r.readAt.IsZero():
+		return "unknown"
+	}
+	return "up"
+}
+
+// render writes the page once for everyone. The lock must be held.
+func (w *watcher) render() {
+	page := Page{Version: w.version, GroupBy: w.config.GroupBy, Servers: []ServerStatus{}, Alerts: merge(w.sources)}
+	for _, s := range w.sources {
+		r := &s.result
+		one := ServerStatus{Name: s.server.Name, ExternalURL: s.server.External, Version: r.version, State: r.state(), Error: r.err, FailedAt: r.failedAt, Alerts: len(r.alerts)}
+		if r.err != "" {
+			one.ReadAt = r.readAt
+		}
+		page.Servers = append(page.Servers, one)
+	}
+	content, err := json.Marshal(page)
+	if err != nil {
+		w.log.Error("the page cannot be written", "error", err)
+		return
+	}
+	sum := sha256.Sum256(content)
+	w.content, w.etag = content, `"`+hex.EncodeToString(sum[:8])+`"`
+}
+
+func (w *watcher) page() (content []byte, etag string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.content, w.etag
+}
+
+// merge gathers the alerts of the servers: those with the same labels are the same one. What
+// the servers that answer tell wins over what the others told.
+func merge(sources []*source) []*Alert {
+	type entry struct {
+		*Alert
+		key string
+	}
+	found := map[string]entry{}
+	for _, outdated := range []bool{false, true} {
+		for _, s := range sources {
+			if (s.result.err != "") != outdated {
+				continue
+			}
+			for i := range s.result.alerts {
+				a := &s.result.alerts[i]
+				data, _ := json.Marshal(a.labels) // Sorted by name. Texts have no error.
+				key := string(data)
+				e, exists := found[key]
+				if !exists {
+					sum := sha256.Sum256(data)
+					e = entry{&Alert{
+						ID: hex.EncodeToString(sum[:8]), Labels: a.labels, Annotations: a.annotations, State: a.state,
+						Level: levelOf(a.labels), StartsAt: a.startsAt, Outdated: outdated,
+					}, key}
+					if e.Annotations == nil {
+						e.Annotations = map[string]string{}
+					}
+					found[key] = e
+				}
+				if outdated == e.Outdated {
+					if rank(states, a.state) < rank(states, e.State) {
+						e.State = a.state
+					}
+					if a.startsAt.Before(e.StartsAt) {
+						e.StartsAt = a.startsAt
+					}
+				}
+				e.Link = cmp.Or(e.Link, a.link)
+				e.Servers = append(e.Servers, AlertServer{
+					Name: s.server.Name, State: a.state, Receivers: append([]string{}, a.receivers...), Silences: append([]Silence{}, a.silences...),
+					InhibitedBy: append([]string{}, a.inhibitors...), MutedBy: append([]string{}, a.intervals...),
+				})
+			}
+		}
+	}
+	entries := slices.SortedFunc(maps.Values(found), func(a, b entry) int {
+		return cmp.Or(cmp.Compare(rank(levels, a.Level), rank(levels, b.Level)), b.StartsAt.Compare(a.StartsAt), strings.Compare(a.key, b.key))
+	})
+	alerts := make([]*Alert, len(entries))
+	for i, e := range entries {
+		alerts[i] = e.Alert
+	}
+	return alerts
+}

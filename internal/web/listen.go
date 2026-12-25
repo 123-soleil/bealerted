@@ -1,6 +1,7 @@
-package cli
+package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,11 +12,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bealerted/bealerted/internal/config"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
-// listen opens the TCP address and the Unix socket of the API. Either can be empty.
-func listen(ctx context.Context, s config.Settings) ([]net.Listener, error) {
+// defaultSocketMode lets the group of the program use its socket.
+const defaultSocketMode = 0o660
+
+// Listen opens the TCP address and the Unix socket of a section. Either can be empty, but the
+// address must be set.
+func Listen(ctx context.Context, s webconfig.Section) ([]net.Listener, error) {
 	var listeners []net.Listener
 	if *s.Listen != "" {
 		l, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *s.Listen)
@@ -25,9 +30,9 @@ func listen(ctx context.Context, s config.Settings) ([]net.Listener, error) {
 		listeners = append(listeners, l)
 	}
 	if s.Socket != "" {
-		l, err := listenSocket(ctx, s.Socket, s.SocketMode)
+		l, err := listenSocket(ctx, s.Socket, cmp.Or(s.SocketMode, defaultSocketMode))
 		if err != nil {
-			closeAll(listeners)
+			CloseAll(listeners)
 			return nil, fmt.Errorf("socket %s: %w", s.Socket, err)
 		}
 		listeners = append(listeners, l)
@@ -35,7 +40,8 @@ func listen(ctx context.Context, s config.Settings) ([]net.Listener, error) {
 	return listeners, nil
 }
 
-func closeAll(listeners []net.Listener) {
+// CloseAll closes listeners that no server uses.
+func CloseAll(listeners []net.Listener) {
 	for _, l := range listeners {
 		_ = l.Close()
 	}

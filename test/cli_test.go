@@ -87,7 +87,7 @@ func TestCLIBuild(t *testing.T) {
 		"no version": {[]string{"-buildvcs=false"}, `dev`},
 		"commit":     {[]string{"-buildvcs=auto"}, `(dev|\d+\.\d+\.\d+.*)`}, // The code may be without git.
 	} {
-		for _, program := range []string{"bealerted", "ba-tool"} {
+		for _, program := range []string{"bealerted", "ba-tool", "ba-dashboard"} {
 			t.Run(name+" "+program, func(t *testing.T) {
 				file := filepath.Join(t.TempDir(), program)
 				if output, err := exec.Command("go", append(append([]string{"build", "-o", file}, tt.flags...), "../cmd/"+program)...).CombinedOutput(); err != nil { //nolint:gosec // Fixed arguments.

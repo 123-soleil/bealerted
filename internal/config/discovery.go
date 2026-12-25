@@ -10,6 +10,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/relabel"
 )
 
@@ -35,7 +36,7 @@ func (p *parser) discovery(n *yaml.Node, found map[string]*yaml.Node, f *discove
 	used := false
 	for _, name := range mechanisms {
 		if !document.IsNull(found[name]) {
-			p.exclusive(found, "url", name)
+			p.Exclusive(found, "url", name)
 			used = true
 		}
 	}
@@ -134,13 +135,13 @@ func (p *parser) httpDiscovery(n *yaml.Node) discovery.HTTP {
 		h       discovery.HTTP
 		address string
 	)
-	settings := newConnection(&h.Config, defaultNotifyTimeout)
+	settings := httpclient.NewSettings(&h.Config, defaultNotifyTimeout)
 	refresh := document.Duration(discovery.DefaultRefresh)
 	targets := map[string]any{"url": &address, "refresh_interval": &refresh}
-	maps.Copy(targets, settings.fields())
+	maps.Copy(targets, settings.Fields())
 	found := p.Fields(n, "http_sd_configs", targets)
-	p.address(n, found, "url", address, &h.Config)
-	p.connection(found, settings, false)
+	h.URL = httpclient.ParseAddress(p.Parser, n, found, "url", address)
+	settings.Check(p.Parser, found, false)
 	h.Refresh = p.refresh(found, refresh)
 	return h
 }
@@ -178,7 +179,7 @@ func (p *parser) consulDiscovery(n *yaml.Node) discovery.Consul {
 	)
 	server := "localhost:8500"
 	c.AllowStale, c.TagSeparator = true, ","
-	settings := newConnection(&c.Config, defaultNotifyTimeout)
+	settings := httpclient.NewSettings(&c.Config, defaultNotifyTimeout)
 	refresh := document.Duration(discovery.DefaultRefresh)
 	targets := map[string]any{
 		"server": &server, "scheme": &scheme, "path_prefix": &prefix, "token": &token, "username": &username, "password": &password,
@@ -186,7 +187,7 @@ func (p *parser) consulDiscovery(n *yaml.Node) discovery.Consul {
 		"services": &c.Services, "tags": &c.Tags, "node_meta": &nodeMeta, "filter": &c.Filter, "health_filter": &c.HealthFilter,
 		"tag_separator": &c.TagSeparator, "allow_stale": &c.AllowStale, "refresh_interval": &refresh,
 	}
-	maps.Copy(targets, settings.fields())
+	maps.Copy(targets, settings.Fields())
 	found := p.Fields(n, "consul_sd_configs", targets)
 	address := url.URL{Scheme: "http"}
 	p.scheme(found["scheme"], scheme, &address.Scheme)
@@ -200,15 +201,15 @@ func (p *parser) consulDiscovery(n *yaml.Node) discovery.Consul {
 		address.Path = "/" + prefix
 	}
 	c.URL = &address
-	p.connection(found, settings, false)
+	settings.Check(p.Parser, found, false)
 	if username != "" || password != "" {
-		p.exclusive(found, "basic_auth", "username")
+		p.Exclusive(found, "basic_auth", "username")
 		c.Username, c.Password = username, password
-		p.required(n, found, "username", username)
+		p.Required(n, found, "username", username)
 	}
 	if token != "" {
-		p.exclusive(found, "bearer_token", "token")
-		p.exclusive(found, "bearer_token_file", "token")
+		p.Exclusive(found, "bearer_token", "token")
+		p.Exclusive(found, "bearer_token_file", "token")
 		c.Headers = append(c.Headers, document.Header{Name: "X-Consul-Token", Value: token})
 	}
 	for name, list := range map[string][]string{"services": c.Services, "tags": c.Tags} {

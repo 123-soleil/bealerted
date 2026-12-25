@@ -2,16 +2,13 @@ package config
 
 import (
 	"errors"
-	"io/fs"
 	"maps"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,24 +16,13 @@ import (
 
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 // Settings are what the options of the command line also set. An option wins over the
 // configuration. A nil pointer means that the default value is used.
 type Settings struct {
-	// Listen is the address of the API. It is empty to disable it.
-	Listen *string
-	// Socket is the path of a Unix socket for the API, in addition to Listen.
-	Socket string
-	// SocketMode has the permissions of the socket. It is zero to use the default value.
-	SocketMode fs.FileMode
-	// AllowedHosts are the names, in lower case, that a request may use to reach the API. Without
-	// any, all of them are accepted.
-	AllowedHosts []string
-	// WebFile is the file that protects the API. WebInline tells that the configuration itself
-	// has these settings.
-	WebFile   string
-	WebInline bool
+	webconfig.Section
 	// StoragePath is the directory of the state. It is empty to keep it in memory.
 	StoragePath       *string
 	HistoryRetention  *time.Duration
@@ -53,10 +39,6 @@ type Cluster struct {
 	PeerTimeout time.Duration
 	TLS         httpclient.TLS
 }
-
-// WebFields are the settings of the section web that protect the API, in the format of the
-// --web.config.file of Prometheus.
-var WebFields = []string{"tls_server_config", "http_server_config", "rate_limit", "basic_auth_users"}
 
 // RulePatterns returns the patterns of the rule files. Those of the command line, if any, are
 // used instead of the configuration, which may be nil.
@@ -83,11 +65,12 @@ func (c *Config) Changed(next *Config) []string {
 			c = &Config{}
 		}
 		s := c.Settings
-		return map[string]any{
-			"web.listen": s.Listen, "web.socket": s.Socket, "web.socket_mode": s.SocketMode, "web.config_file": s.WebFile, "web": s.WebInline,
+		all := map[string]any{
 			"storage.path": s.StoragePath, "storage.history_retention": s.HistoryRetention, "storage.notifier_retention": s.NotifierRetention,
 			"cluster": s.Cluster, "log_notifications": s.LogNotifications,
 		}
+		maps.Copy(all, s.Values())
+		return all
 	}
 	var changed []string
 	before, after := values(c), values(next)
@@ -122,54 +105,6 @@ func (p *parser) paths(n *yaml.Node, what string) []string {
 		list = append(list, p.path(text))
 	}
 	return list
-}
-
-var hostName = regexp.MustCompile(`^[0-9A-Za-z_-]+(\.[0-9A-Za-z_-]+)*\.?$`)
-
-func (p *parser) web(n *yaml.Node) {
-	if document.IsNull(document.Resolve(n)) {
-		return
-	}
-	s := &p.result.Settings
-	var mode string
-	var hosts *yaml.Node
-	targets := map[string]any{"allowed_hosts": &hosts, "listen": &s.Listen, "socket": &s.Socket, "socket_mode": &mode, "config_file": &s.WebFile}
-	for _, name := range WebFields {
-		targets[name] = new(*yaml.Node) // The package webconfig reads them.
-	}
-	found := p.Fields(n, "web", targets)
-	for _, name := range WebFields {
-		if document.IsNull(document.Resolve(found[name])) {
-			continue
-		}
-		s.WebInline = true
-		p.exclusive(found, "config_file", name)
-	}
-	for _, item := range p.Items(hosts, "allowed_hosts") {
-		var host string
-		if err := item.Decode(&host); err != nil {
-			p.FieldError(item, "allowed_hosts", err)
-			continue
-		}
-		if !hostName.MatchString(host) {
-			p.Errorf(item, "invalid host %q in allowed_hosts, want a name such as alerts.example.com, without scheme or port", host)
-			continue
-		}
-		s.AllowedHosts = append(s.AllowedHosts, strings.ToLower(strings.TrimSuffix(host, ".")))
-	}
-	s.WebFile, s.Socket = p.path(s.WebFile), p.path(s.Socket)
-	if found["socket_mode"] != nil {
-		value, err := strconv.ParseUint(mode, 8, 32)
-		if err != nil || value == 0 || value > 0o777 {
-			p.Errorf(found["socket_mode"], "invalid socket_mode, want permissions such as \"0660\"")
-		}
-		if s.SocketMode = fs.FileMode(value); s.Socket == "" {
-			p.Errorf(found["socket_mode"], "socket_mode needs socket")
-		}
-	}
-	if s.Listen != nil && *s.Listen == "" && s.Socket == "" && (s.WebInline || s.WebFile != "") {
-		p.Errorf(found["listen"], "an empty listen disables the API: there is nothing to protect")
-	}
 }
 
 func (p *parser) storage(n *yaml.Node) {

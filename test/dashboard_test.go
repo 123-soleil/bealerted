@@ -1,0 +1,554 @@
+package test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/dashboard"
+)
+
+func baDashboard(ctx context.Context, stderr io.Writer, args ...string) (code int, stdout string) {
+	var out bytes.Buffer
+	code = dashboard.Run(ctx, args, "1.2.3", &out, stderr)
+	return code, out.String()
+}
+
+// board is a ba-dashboard that runs.
+type board struct {
+	t            *testing.T
+	config, url  string
+	logs         *safeBuffer
+	client       *http.Client
+	user, passwd string
+}
+
+func startBoard(t *testing.T, servers string, more ...string) *board {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	_ = l.Close()
+	b := &board{t: t, config: filepath.Join(t.TempDir(), "board.yml"), url: "http://" + address, logs: &safeBuffer{}, client: &http.Client{Timeout: 5 * time.Second}}
+	b.configure(servers, more...)
+	stop := runInBackground(func(ctx context.Context) {
+		if code, _ := baDashboard(ctx, b.logs, "run", "--config", b.config); code != 0 {
+			t.Errorf("code %d: %s", code, b.logs)
+		}
+	})
+	t.Cleanup(stop)
+	waitFor(t, "start", func() bool { return strings.Contains(b.logs.String(), "msg=started") })
+	return b
+}
+
+// configure writes the configuration. The servers are a list in YAML.
+func (b *board) configure(servers string, more ...string) {
+	b.t.Helper()
+	web := `web: {listen: "` + strings.TrimPrefix(b.url, "http://") + `"` + strings.Join(more, "") + "}\n"
+	if err := os.WriteFile(b.config, []byte("refresh_interval: 1s\n"+web+servers), 0o600); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+func (b *board) ask(method, path string, headers ...string) (*http.Response, string) {
+	b.t.Helper()
+	request, err := http.NewRequestWithContext(b.t.Context(), method, b.url+path, nil)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	for i := 0; i < len(headers); i += 2 {
+		request.Header.Set(headers[i], headers[i+1])
+		if headers[i] == "Host" {
+			request.Host = headers[i+1]
+		}
+	}
+	if b.user != "" {
+		request.SetBasicAuth(b.user, b.passwd)
+	}
+	response, err := b.client.Do(request)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return response, string(body)
+}
+
+func (b *board) page() dashboard.Page {
+	b.t.Helper()
+	response, body := b.ask("GET", "/api/ba-dashboard/v1/alerts")
+	var page dashboard.Page
+	if err := json.Unmarshal([]byte(body), &page); err != nil || response.StatusCode != 200 {
+		b.t.Fatalf("status %d, %v: %s", response.StatusCode, err, body)
+	}
+	return page
+}
+
+// summary writes an alert on a line, such as "A firing critical: paris=firing lyon=silenced".
+func summary(page dashboard.Page) string {
+	lines := make([]string, len(page.Alerts))
+	for i, a := range page.Alerts {
+		line := a.Labels["alertname"] + " " + a.State
+		if a.Level != "" {
+			line += " " + a.Level
+		}
+		if a.Outdated {
+			line += " outdated"
+		}
+		line += ":"
+		for _, s := range a.Servers {
+			line += " " + s.Name + "=" + s.State
+		}
+		lines[i] = line
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (b *board) wait(want ...string) {
+	b.t.Helper()
+	got := ""
+	defer func() {
+		if b.t.Failed() {
+			b.t.Logf("alerts:\n%s\nlogs: %s", got, b.logs)
+		}
+	}()
+	waitFor(b.t, strings.Join(want, "; "), func() bool { got = summary(b.page()); return got == strings.Join(want, "\n") })
+}
+
+func (b *board) states() string {
+	b.t.Helper()
+	list := []string{}
+	for _, s := range b.page().Servers {
+		list = append(list, s.Name+"="+s.State)
+	}
+	return strings.Join(list, " ")
+}
+
+// fakeServer answers like an Alertmanager. Its answers can change.
+type fakeServer struct {
+	*httptest.Server
+	groups, silences atomic.Pointer[string]
+	status           atomic.Int32
+	asked            atomic.Int32
+	login            string
+}
+
+func newFakeServer(t *testing.T, groups string) *fakeServer {
+	t.Helper()
+	f := &fakeServer{}
+	none := "[]"
+	f.groups.Store(&groups)
+	f.silences.Store(&none)
+	f.status.Store(200)
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.login != "" && r.Header.Get("Authorization") != f.login {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if status := int(f.status.Load()); status != 200 {
+			w.Header().Set("Location", "/elsewhere")
+			w.WriteHeader(status)
+			return
+		}
+		switch r.URL.Path {
+		case "/prefix/api/v2/status":
+			_, _ = io.WriteString(w, `{"versionInfo":{"version":"0.35.1","revision":"abc"}}`)
+		case "/prefix/api/v2/alerts/groups":
+			f.asked.Add(1)
+			_, _ = io.WriteString(w, *f.groups.Load())
+		case "/prefix/api/v2/silences":
+			_, _ = io.WriteString(w, *f.silences.Load())
+		case "/prefix/api/bealerted/v1/status":
+			w.WriteHeader(http.StatusNotImplemented) // Like Alertmanager 0.35.
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(f.Close)
+	return f
+}
+
+// group writes a group with alerts such as `{"alertname":"A"}`, with what mutes each one.
+func fakeGroup(receiver string, alerts ...string) string {
+	return `{"receiver":{"name":"` + receiver + `"},"labels":{},"alerts":[` + strings.Join(alerts, ",") + `]}`
+}
+
+func fakeAlert(labels, startsAt, status string) string {
+	sum := strings.NewReplacer(`"`, "", "{", "", "}", "").Replace(labels)
+	return `{"labels":` + labels + `,"annotations":{},"startsAt":"` + startsAt + `","fingerprint":"` + sum + `","receivers":[{"name":"ops"}],"status":{"state":"x",` + status + `}}`
+}
+
+const (
+	free        = `"silencedBy":[],"inhibitedBy":[],"mutedBy":[]`
+	oneSilence  = `"silencedBy":["s1"],"inhibitedBy":[],"mutedBy":[]`
+	byAnother   = `"silencedBy":[],"inhibitedBy":["alertname:Down,severity:page"],"mutedBy":[]`
+	byAnInteval = `"silencedBy":[],"inhibitedBy":[],"mutedBy":["night"]`
+)
+
+func TestDashboardMerge(t *testing.T) {
+	paris := newFakeServer(t, "["+fakeGroup("ops",
+		fakeAlert(`{"alertname":"Both","level":"HIGH"}`, "2026-01-01T10:00:00Z", oneSilence),
+		fakeAlert(`{"alertname":"Down","severity":"page"}`, "2026-01-01T08:00:00Z", free),
+		fakeAlert(`{"alertname":"Hidden","severity":"info"}`, "2026-01-01T08:00:00Z", byAnother),
+		fakeAlert(`{"alertname":"Night"}`, "2026-01-01T08:00:00Z", byAnInteval),
+		fakeAlert(`{"alertname":"Half"}`, "2026-01-01T07:00:00Z", byAnInteval),
+		fakeAlert(`{"alertname":"New","severity":"critical"}`, "2026-01-01T09:00:00Z", free),
+	)+","+fakeGroup("dba", fakeAlert(`{"alertname":"Half"}`, "2026-01-01T07:00:00Z", free))+"]")
+	silences := `[{"id":"s1","createdBy":"alex","comment":"known","endsAt":"2030-01-01T00:00:00Z"},{"id":"other","createdBy":"x"}]`
+	paris.silences.Store(&silences)
+	lyon := newFakeServer(t, "["+fakeGroup("team", fakeAlert(`{"level":"HIGH","alertname":"Both"}`, "2026-01-01T09:30:00Z", free))+"]")
+	b := startBoard(t, `servers:
+  - {name: paris, url: "`+paris.URL+`/prefix", external_url: "https://alerts.example.com/paris/"}
+  - {name: lyon, url: "`+lyon.URL+`/prefix/"}
+group_by: [team, alertname]
+`)
+	b.wait(
+		"New firing critical: paris=firing",
+		"Down firing critical: paris=firing",
+		"Both firing high: paris=silenced lyon=firing",
+		"Hidden inhibited low: paris=inhibited",
+		"Night muted: paris=muted",
+		"Half firing: paris=firing",
+	)
+	page := b.page()
+	both := page.Alerts[2]
+	if got := both.StartsAt.Format(time.RFC3339); got != "2026-01-01T09:30:00Z" {
+		t.Errorf("start = %s", got)
+	}
+	if s := both.Servers[0].Silences; len(s) != 1 || s[0].CreatedBy != "alex" || s[0].Comment != "known" || s[0].EndsAt.Year() != 2030 {
+		t.Errorf("silences = %+v", s)
+	}
+	if got := page.Alerts[3].Servers[0].InhibitedBy; !slices.Equal(got, []string{"Down"}) {
+		t.Errorf("inhibited by %v", got)
+	}
+	if got := page.Alerts[4].Servers[0].MutedBy; !slices.Equal(got, []string{"night"}) {
+		t.Errorf("muted by %v", got)
+	}
+	if s := page.Servers[0]; s.Version != "Alertmanager 0.35.1" || s.ExternalURL != "https://alerts.example.com/paris/" || s.Alerts != 6 || page.Version != "1.2.3" || !slices.Equal(page.GroupBy, []string{"team", "alertname"}) {
+		t.Errorf("page = %+v", page)
+	}
+	ids := map[string]bool{}
+	for _, a := range page.Alerts {
+		ids[a.ID] = true
+	}
+	if len(ids) != 6 {
+		t.Errorf("identifiers = %v", ids)
+	}
+}
+
+// A server that fails never means that its alerts are over.
+func TestDashboardOutage(t *testing.T) {
+	paris := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Both"}`, "2026-01-01T10:00:00Z", free), fakeAlert(`{"alertname":"Paris"}`, "2026-01-01T09:00:00Z", free))+"]")
+	lyon := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Both"}`, "2026-01-01T10:00:00Z", oneSilence))+"]")
+	never := newFakeServer(t, "[]")
+	never.status.Store(500)
+	b := startBoard(t, `servers: [{name: paris, url: "`+paris.URL+`/prefix"}, {name: lyon, url: "`+lyon.URL+`/prefix"}, {name: never, url: "`+never.URL+`/prefix"}]`)
+	b.wait("Both firing: paris=firing lyon=silenced", "Paris firing: paris=firing")
+	if got := b.states(); got != "paris=up lyon=up never=down" {
+		t.Errorf("states = %s", got)
+	}
+	if s := b.page().Servers[2]; !s.ReadAt.IsZero() || s.FailedAt.IsZero() || !strings.Contains(s.Error, "500") {
+		t.Errorf("never = %+v", s)
+	}
+	for _, status := range []int32{302, 404} {
+		paris.status.Store(status)
+		// What lyon tells now wins over what paris told.
+		b.wait("Both silenced: lyon=silenced paris=firing", "Paris firing outdated: paris=firing")
+		s := b.page().Servers[0]
+		if s.State != "down" || s.Error == "" || s.ReadAt.IsZero() || s.FailedAt.IsZero() {
+			t.Errorf("%d: paris = %+v", status, s)
+		}
+		paris.status.Store(200)
+		b.wait("Both firing: paris=firing lyon=silenced", "Paris firing: paris=firing")
+	}
+	broken := "<html>a login page</html>"
+	paris.groups.Store(&broken)
+	b.wait("Both silenced: lyon=silenced paris=firing", "Paris firing outdated: paris=firing")
+	if s := b.page().Servers[0]; !strings.Contains(s.Error, "does not answer like bealerted") {
+		t.Errorf("paris = %+v", s)
+	}
+	empty := "[]"
+	paris.groups.Store(&empty)
+	b.wait("Both silenced: lyon=silenced")
+	if n := strings.Count(b.logs.String(), "server=paris"); n != 6 { // One line for each outage, one for each return.
+		t.Errorf("%d lines about paris: %s", n, b.logs)
+	}
+}
+
+func TestDashboardRealServers(t *testing.T) {
+	m := newMetrics(t, map[string][]string{"up": {"a", "b"}})
+	rulesOnly := startService(t, source(m.URL), map[string]string{"r.yml": ruleGroup("g", "alert: Rule, expr: up, labels: {level: low}", "alert: Waits, expr: up, for: 1h")})
+	routing := filepath.Join(t.TempDir(), "am.yml")
+	if err := os.WriteFile(routing, []byte("route: {receiver: ops}\nreceivers: [{name: ops}]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(socketDir(t), "b.sock")
+	logs := &safeBuffer{}
+	defer runUntil(t, logs, "--alertmanager-config", routing, "--listen", "", "--socket", socket)()
+	request, err := http.NewRequestWithContext(t.Context(), "POST", "http://localhost/api/v2/alerts", strings.NewReader(`[{"labels":{"alertname":"Sent"},"generatorURL":"http://source/"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := overSocket(socket).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	b := startBoard(t, `servers: [{name: rules, url: "`+rulesOnly.url+`"}, {name: socket, url: "unix://`+socket+`"}]`)
+	b.wait("Rule firing low: rules=firing", "Rule firing low: rules=firing", "Sent firing: socket=firing")
+	page := b.page()
+	if page.Servers[0].Version != "bealerted v1.2.3" || !strings.HasPrefix(page.Servers[1].Version, "bealerted ") {
+		t.Errorf("servers = %+v", page.Servers)
+	}
+	if sent := page.Alerts[2]; sent.Link != "http://source/" || !slices.Equal(sent.Servers[0].Receivers, []string{"ops"}) {
+		t.Errorf("sent = %+v", sent)
+	}
+}
+
+// The instances of a cluster have the same alerts: one that stops changes nothing.
+func TestDashboardCluster(t *testing.T) {
+	groups := "[" + fakeGroup("ops", fakeAlert(`{"alertname":"A"}`, "2026-01-01T10:00:00Z", free)) + "]"
+	first, second := newFakeServer(t, groups), newFakeServer(t, groups)
+	first.login = "Bearer hidden-token"
+	second.login = first.login
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte("hidden-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := startBoard(t, `servers: [{name: ha, urls: ["`+first.URL+`/prefix", "`+second.URL+`/prefix"], bearer_token_file: "`+file+`"}]`)
+	b.wait("A firing: ha=firing")
+	if second.asked.Load() != 0 {
+		t.Error("the second instance is asked while the first one answers")
+	}
+	first.status.Store(503)
+	waitFor(t, "the second instance", func() bool { return second.asked.Load() > 1 })
+	if got := b.states(); got != "ha=up" {
+		t.Errorf("states = %s", got)
+	}
+	second.status.Store(503)
+	b.wait("A firing outdated: ha=firing")
+	if e := b.page().Servers[0].Error; !strings.Contains(e, "address 1: ") || !strings.Contains(e, "address 2: ") {
+		t.Errorf("error = %s", e)
+	}
+	if err := os.WriteFile(file, []byte("wrong-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "a refused token", func() bool { return strings.Contains(b.page().Servers[0].Error, "refuses the password") })
+	_, body := b.ask("GET", "/api/ba-dashboard/v1/alerts")
+	if text := body + b.logs.String(); strings.Contains(text, "-token") || strings.Contains(text, "/prefix") {
+		t.Errorf("a secret is shown: %s", text)
+	}
+}
+
+func TestDashboardReload(t *testing.T) {
+	paris := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Paris"}`, "2026-01-01T10:00:00Z", free))+"]")
+	lyon := newFakeServer(t, "["+fakeGroup("ops", fakeAlert(`{"alertname":"Lyon"}`, "2026-01-01T09:00:00Z", free))+"]")
+	one := `servers: [{name: paris, url: "` + paris.URL + `/prefix"}`
+	b := startBoard(t, one+"]")
+	b.wait("Paris firing: paris=firing")
+	paris.status.Store(500)
+	b.wait("Paris firing outdated: paris=firing")
+	hup := func(want string) {
+		t.Helper()
+		before := strings.Count(b.logs.String(), want)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, want, func() bool { return strings.Count(b.logs.String(), want) > before })
+	}
+	// What is known of paris remains, although it does not answer.
+	b.configure(one + `, {name: lyon, url: "` + lyon.URL + `/prefix"}]`)
+	hup("configuration reloaded")
+	b.wait("Paris firing outdated: paris=firing", "Lyon firing: lyon=firing")
+	metric := func(line string) bool {
+		_, body := b.ask("GET", "/metrics")
+		return strings.Contains(body, "\n"+line+"\n")
+	}
+	for _, line := range []string{
+		`ba_dashboard_server_up{server="paris"} 0`, `ba_dashboard_server_up{server="lyon"} 1`, `ba_dashboard_server_alerts{server="lyon"} 1`,
+		"ba_dashboard_config_last_reload_successful 1",
+	} {
+		if !metric(line) {
+			t.Errorf("no metric %s", line)
+		}
+	}
+	b.configure(one + ", {name: x}]")
+	hup("reload failed")
+	if !metric("ba_dashboard_config_last_reload_successful 0") {
+		t.Error("the metric does not tell that the reload failed")
+	}
+	b.configure(one+"]", `, socket: "/tmp/x.sock"`)
+	hup("a restart is needed to change web.socket")
+	b.wait("Paris firing outdated: paris=firing", "Lyon firing: lyon=firing")
+	b.configure(one + "]")
+	hup("configuration reloaded")
+	b.wait("Paris firing outdated: paris=firing")
+	asked := lyon.asked.Load()
+	time.Sleep(1200 * time.Millisecond)
+	if lyon.asked.Load() != asked {
+		t.Error("a removed server is still asked")
+	}
+}
+
+func TestDashboardWeb(t *testing.T) {
+	server := newFakeServer(t, "[]")
+	b := startBoard(t, `servers: [{name: a, url: "`+server.URL+`/prefix"}]`, `, allowed_hosts: [board.example.com], `+`basic_auth_users: {alex: "`+hashed(t, "hello")+`"}`)
+	for path, want := range map[string]int{"/-/healthy": 200, "/-/ready": 200, "/": 401, "/ba-dashboard/": 401, "/api/ba-dashboard/v1/alerts": 401, "/metrics": 401} {
+		if response, _ := b.ask("GET", path); response.StatusCode != want {
+			t.Errorf("%s without a password: status %d", path, response.StatusCode)
+		}
+	}
+	b.user, b.passwd = "alex", "hello"
+	waitFor(t, "the first answer", func() bool { return b.states() == "a=up" })
+	response, body := b.ask("GET", "/")
+	if response.StatusCode != 200 || !strings.Contains(body, "<title>ba-dashboard</title>") || response.Request.URL.Path != dashboard.Path {
+		t.Errorf("page: status %d at %s", response.StatusCode, response.Request.URL)
+	}
+	const api = "/api/ba-dashboard/v1/alerts"
+	response, _ = b.ask("GET", api)
+	if again, body := b.ask("GET", api, "If-None-Match", response.Header.Get("ETag")); again.StatusCode != http.StatusNotModified || body != "" {
+		t.Errorf("same content: status %d", again.StatusCode)
+	}
+	for host, want := range map[string]int{"board.example.com": 200, "BOARD.example.com:80": 200, "evil.example.com": 403} {
+		if response, _ := b.ask("GET", api, "Host", host); response.StatusCode != want {
+			t.Errorf("%s: status %d", host, response.StatusCode)
+		}
+	}
+	// It only reads.
+	for _, method := range []string{"POST", "PUT", "DELETE"} {
+		if response, _ := b.ask(method, api); response.StatusCode != http.StatusMethodNotAllowed {
+			t.Errorf("%s: status %d", method, response.StatusCode)
+		}
+	}
+	if response, _ := b.ask("GET", "/other"); response.StatusCode != 404 {
+		t.Errorf("other: status %d", response.StatusCode)
+	}
+	// All the files that the page needs.
+	quoted := regexp.MustCompile(`(?:src|href|from|import)[ =(]*["'](?:\./)?([\w.-]+\.\w+)["']`)
+	seen := map[string]bool{}
+	for todo := []string{""}; len(todo) > 0; todo = todo[1:] {
+		if seen[todo[0]] {
+			continue
+		}
+		seen[todo[0]] = true
+		response, body := b.ask("GET", dashboard.Path+todo[0])
+		if response.StatusCode != 200 || strings.Contains(body, "innerHTML") || !strings.Contains(response.Header.Get("Content-Security-Policy"), "default-src 'none'") {
+			t.Errorf("%q: status %d, %v", todo[0], response.StatusCode, response.Header)
+		}
+		for _, found := range quoted.FindAllStringSubmatch(body, -1) {
+			todo = append(todo, found[1])
+		}
+	}
+	if len(seen) != 6 {
+		t.Errorf("files = %v", seen)
+	}
+}
+
+func TestDashboardCheck(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "board.yml")
+	check := func(content string) (code int, stdout, stderr string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		logs := &safeBuffer{}
+		code, stdout = baDashboard(t.Context(), logs, "check", "--config", path)
+		return code, stdout, logs.String()
+	}
+	valid := `
+servers:
+  - {name: a, url: "http://a:8880"}
+  - {name: b, urls: ["https://b1:8880/x", "unix:///run/b.sock"], external_url: "https://b.example.com", basic_auth: {username: u, password: hidden}, tls: {insecure_skip_verify: true}, timeout: 5s, headers: ["X-A: b"]}
+  - {name: c, url: "http://c", bearer_token_file: token}
+`
+	if code, stdout, stderr := check(valid); code != 0 || stdout != path+": valid, servers: 3, HTTPS: false, users: 0\n" || stderr != "" {
+		t.Errorf("code %d: %s%s", code, stdout, stderr)
+	}
+	c, err := dashboard.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *c.Web.Listen != "localhost:8881" || c.Refresh != 15*time.Second || !slices.Equal(c.GroupBy, []string{"alertname"}) ||
+		c.Servers[0].Connection.Timeout != 10*time.Second || c.Servers[1].Connection.Timeout != 5*time.Second || c.Servers[2].Connection.BearerTokenFile != filepath.Join(dir, "token") {
+		t.Errorf("configuration = %+v", c)
+	}
+	if addresses := c.Servers[1].Addresses; len(addresses) != 2 || *addresses[1] != (url.URL{Scheme: "unix", Path: "/run/b.sock"}) {
+		t.Errorf("addresses = %v", addresses)
+	}
+	if code, _, stderr := check(valid + "group_by: []\n"); code != 0 {
+		t.Errorf("one card for all: code %d: %s", code, stderr)
+	} else if c, err := dashboard.Load(path); err != nil || len(c.GroupBy) != 0 {
+		t.Errorf("group_by = %v, %v", c.GroupBy, err)
+	}
+
+	one := "servers: [{name: a, url: 'http://a'}]\n"
+	for content, want := range map[string]string{
+		"":                                "servers must have at least one server",
+		"servers: []":                     "servers must have at least one server",
+		"group_by: [a]\n---\nservers: []": "single YAML document",
+		"servers: [{url: 'http://a'}]":    "1:11: name is required",
+		"servers: [{name: a}]":            `server "a": url is required`,
+		"servers: [{name: a, urls: []}]":  "urls must have at least one address",
+		"servers: [{name: a, url: 'http://a', urls: ['http://b']}]":                   "urls cannot be used with url",
+		"servers: [{name: a, url: 'http://u:hidden@a'}]":                              "the url must not hold credentials, use basic_auth",
+		"servers: [{name: a, urls: ['http://a', 'ftp://hidden']}]":                    "invalid urls, want http://host:port",
+		"servers: [{name: a, url: 'unix://run/hidden'}]":                              "want the path of a Unix socket",
+		"servers: [{name: a, url: 'http://a', external_url: 'javascript:hidden'}]":    "invalid external_url",
+		"servers: [{name: a, url: 'http://a', tls: {ca_file: x}}]":                    "tls requires an https url",
+		"servers: [{name: a, url: 'https://a', tls: {ca_file: missing}}]":             `server "a": open ` + filepath.Join(dir, "missing"),
+		"servers: [{name: a, url: 'http://a'}, {name: a, url: 'http://b'}]":           `server "a" is defined twice`,
+		"servers: [{name: a, url: 'http://a', bearer_token: hidden, basic_auth: {}}]": "basic_auth",
+		"servers: [{name: a, url: 'http://a', color: red}]":                           `unknown field "color" in server`,
+		"servers: [a]":                                  "server must be a mapping",
+		one + "refresh_interval: 100ms":                 "refresh_interval must be at least 1s",
+		one + "group_by: [a, a]":                        "group_by must have different names",
+		one + "web: {listen: ''}":                       "web needs listen or socket",
+		one + "web: {allowed_hosts: ['*']}":             "invalid host",
+		one + "web: {basic_auth_users: {alex: hidden}}": "must be a bcrypt hash",
+		one + "rules: []":                               `unknown field "rules"`,
+	} {
+		code, stdout, stderr := check(content)
+		if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "hidden") {
+			t.Errorf("%s: code %d, %s%s", content, code, stdout, stderr)
+		}
+	}
+}
+
+func TestDashboardCommandLine(t *testing.T) {
+	logs := &safeBuffer{}
+	if code, stdout := baDashboard(t.Context(), logs, "--version"); code != 0 || stdout != "ba-dashboard 1.2.3\n" {
+		t.Errorf("version: code %d: %s", code, stdout)
+	}
+	for _, args := range [][]string{{}, {"other"}, {"run"}, {"check"}, {"run", "--config", "x", "y"}, {"run", "--other"}} {
+		logs := &safeBuffer{}
+		if code, _ := baDashboard(t.Context(), logs, args...); code != 2 || !strings.Contains(logs.String(), "Usage: ba-dashboard <command>") {
+			t.Errorf("%q: code %d: %s", args, code, logs)
+		}
+	}
+	for _, command := range []string{"run", "check"} {
+		logs := &safeBuffer{}
+		if code, _ := baDashboard(t.Context(), logs, command, "--config", filepath.Join(t.TempDir(), "missing.yml")); code != 1 || !strings.Contains(logs.String(), "missing.yml") {
+			t.Errorf("%s: code %d: %s", command, code, logs)
+		}
+	}
+}
