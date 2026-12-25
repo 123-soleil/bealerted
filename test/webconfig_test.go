@@ -687,3 +687,51 @@ func TestWebExternalURL(t *testing.T) {
 		_ = server.Close()
 	}
 }
+
+// A page of another site can make a browser use its name for the address of bealerted.
+func TestAllowedHosts(t *testing.T) {
+	m := newMetrics(t, map[string][]string{"up": {"a"}})
+	base := source(m.URL) + "external_url: https://public.example.com/alerts\n"
+	r := startService(t, base, map[string]string{"r.yml": ruleGroup("g", "alert: A, expr: up")})
+	status := func(method, path, host string) int {
+		t.Helper()
+		request, err := http.NewRequest(method, r.url+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Host = host
+		code, body := r.do(request)
+		if code == 403 && !strings.Contains(body, "allowed_hosts") {
+			t.Errorf("%s: %s", host, body)
+		}
+		return code
+	}
+	if code := status("GET", "/api/v1/rules", "any.example.org"); code != 200 {
+		t.Errorf("without the setting: status %d", code)
+	}
+	// A reload is enough.
+	r.write("bealerted.conf", base+"web: {allowed_hosts: [Alerts.example.com, bealerted]}\n")
+	r.reload()
+	for host, want := range map[string]int{
+		"alerts.example.com": 200, "ALERTS.example.com.:8880": 200, "bealerted:8880": 200, "public.example.com": 200,
+		"localhost:8880": 200, "127.0.0.1": 200, "192.0.2.1:8880": 200, "[::1]:8880": 200, "[::1]": 200,
+		"evil.example.org": 403, "evil.example.org:8880": 403, "alerts.example.com.evil.org": 403, "x.alerts.example.com": 403, "localhost.evil.org": 403,
+	} {
+		for _, path := range []string{"/api/v1/rules", "/metrics", "/ba-ui/", "/api/v2/status"} {
+			if code := status("GET", path, host); (code == 403) != (want == 403) {
+				t.Errorf("%s%s: status %d, want %d", host, path, code, want)
+			}
+		}
+	}
+	if code := status("POST", "/-/reload", "evil.example.org"); code != 403 {
+		t.Errorf("reload: status %d", code)
+	}
+	if code := status("GET", "/-/ready", "evil.example.org"); code != 200 { // It tells nothing else.
+		t.Errorf("health: status %d", code)
+	}
+	r.write("bealerted.conf", base)
+	r.reload()
+	if code := status("GET", "/api/v1/rules", "evil.example.org"); code != 200 {
+		t.Errorf("once removed: status %d", code)
+	}
+}

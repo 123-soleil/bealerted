@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,9 @@ type Settings struct {
 	Socket string
 	// SocketMode has the permissions of the socket. It is zero to use the default value.
 	SocketMode fs.FileMode
+	// AllowedHosts are the names, in lower case, that a request may use to reach the API. Without
+	// any, all of them are accepted.
+	AllowedHosts []string
 	// WebFile is the file that protects the API. WebInline tells that the configuration itself
 	// has these settings.
 	WebFile   string
@@ -119,13 +123,16 @@ func (p *parser) paths(n *yaml.Node, what string) []string {
 	return list
 }
 
+var hostName = regexp.MustCompile(`^[0-9A-Za-z_-]+(\.[0-9A-Za-z_-]+)*\.?$`)
+
 func (p *parser) web(n *yaml.Node) {
 	if document.IsNull(document.Resolve(n)) {
 		return
 	}
 	s := &p.result.Settings
 	var mode string
-	targets := map[string]any{"listen": &s.Listen, "socket": &s.Socket, "socket_mode": &mode, "config_file": &s.WebFile}
+	var hosts *yaml.Node
+	targets := map[string]any{"allowed_hosts": &hosts, "listen": &s.Listen, "socket": &s.Socket, "socket_mode": &mode, "config_file": &s.WebFile}
 	for _, name := range WebFields {
 		targets[name] = new(*yaml.Node) // The package webconfig reads them.
 	}
@@ -136,6 +143,18 @@ func (p *parser) web(n *yaml.Node) {
 		}
 		s.WebInline = true
 		p.exclusive(found, "config_file", name)
+	}
+	for _, item := range p.Items(hosts, "allowed_hosts") {
+		var host string
+		if err := item.Decode(&host); err != nil {
+			p.FieldError(item, "allowed_hosts", err)
+			continue
+		}
+		if !hostName.MatchString(host) {
+			p.Errorf(item, "invalid host %q in allowed_hosts, want a name such as alerts.example.com, without scheme or port", host)
+			continue
+		}
+		s.AllowedHosts = append(s.AllowedHosts, strings.ToLower(strings.TrimSuffix(host, ".")))
 	}
 	s.WebFile, s.Socket = p.path(s.WebFile), p.path(s.Socket)
 	if found["socket_mode"] != nil {

@@ -16,6 +16,9 @@ New:
 
 - The page Digests of ba-ui has **Send a test**: it sends a digest to one channel or all of them,
   with a title that starts with `[TEST]`.
+- `allowed_hosts` in the section `web` only accepts the requests for the names that you give. It
+  protects an instance without a password from the pages of other sites (DNS rebinding). Without
+  it, nothing changes.
 
 Fixed:
 
