@@ -28,6 +28,10 @@ import (
 const (
 	defaultListen = "localhost:8883"
 	defaultPath   = "ba-incident.db"
+	// packageConfig is where the service reads its configuration, which it cannot write, and
+	// packageState where it has its database.
+	packageConfig = "/etc/ba-incident"
+	packageState  = "/var/lib/ba-incident"
 	// maxDestination is the size of a column of the database.
 	maxDestination = 100
 )
@@ -266,12 +270,19 @@ func parseS3(p *document.Parser, base string, n *yaml.Node) *S3 {
 
 var defaultPorts = map[string]string{"mysql": "3306", "postgresql": "5432"}
 
+// defaultDatabase is next to the configuration, except for the one of the service.
+func defaultDatabase(directory string) string {
+	if full, err := filepath.Abs(directory); err == nil && full == packageConfig {
+		directory = packageState
+	}
+	return filepath.Join(directory, defaultPath)
+}
+
 func parseDatabase(p *document.Parser, directory string, n *yaml.Node) Database {
 	d := Database{Type: "sqlite"}
 	path := func(file *string) { *file = from(directory, *file) }
 	if document.IsNull(document.Resolve(n)) {
-		d.Path = defaultPath
-		path(&d.Path)
+		d.Path = defaultDatabase(directory)
 		return d
 	}
 	var tls *yaml.Node
@@ -287,7 +298,7 @@ func parseDatabase(p *document.Parser, directory string, n *yaml.Node) Database 
 			}
 		}
 		if d.Path == "" {
-			d.Path = defaultPath
+			d.Path = defaultDatabase(directory)
 		}
 	case "mysql", "postgresql":
 		if found["path"] != nil {

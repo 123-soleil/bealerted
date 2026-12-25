@@ -9,9 +9,9 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted -u ba-dashboard -u ba-display --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
@@ -19,7 +19,7 @@ fi
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
-for service in ba-dashboard ba-display; do
+for service in ba-dashboard ba-display ba-incident; do
 	id "$service"
 	if systemctl is-active --quiet "$service"; then fail "$service starts without a configuration"; fi
 done
@@ -88,6 +88,29 @@ systemctl reload ba-display
 wait_for "new configuration of ba-display" screen_shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-display)" = "$display" ] || fail "ba-display restarted"
 
+step "ba-incident"
+INCIDENT_SOCKET=/run/ba-incident/ba-incident.sock
+install -d -o ba-incident -g ba-incident -m 0700 /var/backups/ba-incident
+incident_configuration here "unix://$SOCKET" /var/backups/ba-incident >"$WORK/ba-incident.yml"
+install -m 0640 -g ba-incident "$WORK/ba-incident.yml" /etc/ba-incident/ba-incident.yml
+usermod -aG bealerted ba-incident # For the socket of bealerted.
+systemctl enable --now ba-incident
+wait_for "ba-incident has the alert" incident_shows alerts '"alertname":"Muted"'
+incident_api incidents '{"title":"First","author":"test"}' >/dev/null
+incident=$(systemctl show -p MainPID --value ba-incident)
+[ "$(ps -o user= -p "$incident")" = ba-incident ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$incident/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$INCIDENT_SOCKET" http://localhost/-/healthy
+[ "$(stat -c '%a %U:%G' /var/lib/ba-incident /var/lib/ba-incident/ba-incident.db | tr '\n' ' ')" = "700 ba-incident:ba-incident 600 ba-incident:ba-incident " ] || fail "wrong permissions of the database"
+sleep 1 # Another name for the second backup.
+incident_api backups '{"author":"test"}' >/dev/null
+wait_for "two backups" sh -c '[ "$(ls /var/backups/ba-incident | wc -l)" = 2 ]'
+systemd-analyze security ba-incident --no-pager | tail -1
+sed -i 's/name: here/name: renamed/' /etc/ba-incident/ba-incident.yml
+systemctl reload ba-incident
+wait_for "new configuration of ba-incident" incident_shows alerts '"renamed"'
+[ "$(systemctl show -p MainPID --value ba-incident)" = "$incident" ] || fail "ba-incident restarted"
+
 step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
@@ -98,12 +121,22 @@ wait_for "ba-dashboard still answers" shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-dashboard)" != "$dashboard" ] || fail "the old version of ba-dashboard still runs"
 wait_for "ba-display still answers" screen_shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-display)" != "$display" ] || fail "the old version of ba-display still runs"
+wait_for "ba-incident keeps its incidents" incident_shows incidents '"title":"First"'
+[ "$(systemctl show -p MainPID --value ba-incident)" != "$incident" ] || fail "the old version of ba-incident still runs"
 sleep 3
 notifications 1
 
+step "Restore a backup of ba-incident, as in the documentation"
+systemctl stop ba-incident
+rm /var/lib/ba-incident/ba-incident.db*
+backup=$(sudo -u ba-incident ba-incident backups --config /etc/ba-incident/ba-incident.yml | awk 'NR == 1 { print $2 }')
+sudo -u ba-incident ba-incident restore --config /etc/ba-incident/ba-incident.yml "$backup"
+systemctl start ba-incident
+wait_for "the incident is back" incident_shows incidents '"title":"First"'
+
 step "Remove"
 apt-get remove -y ba-utils
-for service in ba-dashboard ba-display; do
+for service in ba-dashboard ba-display ba-incident; do
 	if systemctl is-active --quiet "$service"; then fail "$service still runs"; fi
 	if systemctl is-enabled --quiet "$service" 2>/dev/null; then fail "$service is still enabled"; fi
 	[ -e "/etc/$service/$service.yml" ] || fail "the configuration of $service is lost"
@@ -111,5 +144,5 @@ done
 healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
-[ -e /var/lib/bealerted/data/silences.json ] || fail "the state is lost"
+[ -e /var/lib/bealerted/data/silences.json ] && [ -e /var/lib/ba-incident/ba-incident.db ] || fail "the state is lost"
 echo "ok: the packages work"

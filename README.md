@@ -193,7 +193,7 @@ To use a widget and an image in another page:
 ### ba-incident
 
 The log of the response to incidents. It is in development, and is not in a release yet: the package
-has it, but no service nor Docker image.
+has it with a service, but there is no Docker image.
 
 ```yaml
 # ba-incident.yml
@@ -274,6 +274,23 @@ ba-incident backups --config ba-incident.yml # lists them
 # Into a new database, of any type, with ba-incident stopped: a file, or a name of the list
 ba-incident restore --config ba-incident.yml ba-incident-20261225T030000Z.jsonl.gz
 ```
+
+The service of the package reads `/etc/ba-incident/ba-incident.yml`, which its user must be able to
+read. With a configuration in this directory, the SQLite database is
+`/var/lib/ba-incident/ba-incident.db` by default.
+
+```sh
+sudo install -m 0640 -g ba-incident ba-incident.yml /etc/ba-incident/
+sudo install -d -o ba-incident -g ba-incident -m 0700 /var/backups/ba-incident # only for backups there
+sudo systemctl enable --now ba-incident
+sudo usermod -aG bealerted ba-incident # only to use the Unix socket of bealerted, then restart
+```
+
+- The service can only write in `/var/lib/ba-incident` and `/var/backups/ba-incident`. For backups in
+  another directory, run `sudo systemctl edit ba-incident` and add `[Service]` and
+  `ReadWritePaths=/mnt/backups`, then restart it.
+- Run the commands `backups` and `restore` as its user, so that the service can use the database:
+  `sudo -u ba-incident ba-incident restore --config /etc/ba-incident/ba-incident.yml <backup>`.
 - Only one ba-incident at a time can use a database.
 
 ## Fully open source
