@@ -57,8 +57,9 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 		}
 	}
 	c.web(*configFile, *webFile, configuration, configErr)
+	var routing *alertmanager.Config
 	if sections != nil || *alertmanagerFile != "" {
-		c.routing(sections, *configFile, *alertmanagerFile)
+		routing = c.routing(sections, *configFile, *alertmanagerFile)
 	}
 	if configErr != nil {
 		c.problem(configErr) // Rules cannot be checked without their data sources.
@@ -67,6 +68,9 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 			c.valid("%s: valid, data sources: %d, Alertmanagers: %d", *configFile, len(configuration.Datasources), len(configuration.Alertmanagers))
 		}
 		c.rules(configuration, *templates, flags.Args())
+		if routing != nil || sections == nil && *alertmanagerFile == "" { // Otherwise the problem is already told.
+			c.digests(*configFile, configuration, routing)
+		}
 	}
 	if c.failed {
 		return 1, true
@@ -96,11 +100,11 @@ func (c *checker) web(configFile, webFile string, configuration *config.Config, 
 	}
 }
 
-func (c *checker) routing(sections *alertmanager.Sections, configFile, alertmanagerFile string) {
+func (c *checker) routing(sections *alertmanager.Sections, configFile, alertmanagerFile string) *alertmanager.Config {
 	routing, err := alertmanager.Merge(sections, alertmanagerFile)
 	if err != nil {
 		c.problem(err)
-		return
+		return nil
 	}
 	name := alertmanagerFile
 	switch {
@@ -113,6 +117,22 @@ func (c *checker) routing(sections *alertmanager.Sections, configFile, alertmana
 	for _, replaced := range routing.Replaced {
 		c.valid("%s: %s is not used, %s replaces it", alertmanagerFile, replaced, configFile)
 	}
+	return routing
+}
+
+func (c *checker) digests(configFile string, configuration *config.Config, routing *alertmanager.Config) {
+	if configuration == nil || len(configuration.Digests) == 0 {
+		return
+	}
+	retention := defaultHistoryRetention
+	if set := configuration.Settings.HistoryRetention; set != nil {
+		retention = *set
+	}
+	if err := configuration.CheckDigests(routing, retention); err != nil {
+		c.problem(err)
+		return
+	}
+	c.valid("%s: valid, digests: %d", configFile, len(configuration.Digests))
 }
 
 func (c *checker) rules(configuration *config.Config, templatePatterns, patterns []string) {

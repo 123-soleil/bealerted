@@ -16,6 +16,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/discovery"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
@@ -54,6 +55,8 @@ type Config struct {
 	// Sections has the routes, the receivers and what else notifies the alerts. It is nil if
 	// there is none.
 	Sections *alertmanager.Sections
+	// Digests are the summaries of the history to send. Names are unique.
+	Digests []digest.Digest
 	// Settings are what the command line can also set.
 	Settings Settings
 
@@ -160,7 +163,7 @@ var ruleFields = []string{
 func (p *parser) config(root *yaml.Node) {
 	var (
 		sources, alertmanagers, remoteWrite, externalLabels, relabeling, features *yaml.Node
-		ruleFiles, ruleTemplates, web, storage, cluster                           *yaml.Node
+		ruleFiles, ruleTemplates, web, storage, cluster, digests                  *yaml.Node
 		externalURL                                                               string
 	)
 	interval := document.Duration(defaultInterval)
@@ -182,6 +185,7 @@ func (p *parser) config(root *yaml.Node) {
 		"web":                   &web,
 		"storage":               &storage,
 		"cluster":               &cluster,
+		"digests":               &digests,
 		"log_notifications":     &p.result.Settings.LogNotifications,
 	}
 	for _, name := range alertmanager.SectionNames {
@@ -193,6 +197,7 @@ func (p *parser) config(root *yaml.Node) {
 	p.web(web)
 	p.storage(storage)
 	p.cluster(cluster)
+	p.digests(digests)
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
 	}

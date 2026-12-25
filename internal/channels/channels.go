@@ -41,6 +41,7 @@ type Options struct {
 type Set struct {
 	template *amtemplate.Template
 	log      *slog.Logger
+	agent    string
 	order    []id
 	channels map[id]*entry
 	// changes counts those of the failures, and notifications all of them, even across the
@@ -74,7 +75,7 @@ type sender interface {
 func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 	template := *c.Template
 	template.ExternalURL = options.ExternalURL
-	s := &Set{template: &template, log: options.Log, channels: map[id]*entry{}, changes: &atomic.Uint64{}, notifications: &atomic.Uint64{}, retention: options.Retention}
+	s := &Set{template: &template, log: options.Log, agent: "bealerted/" + options.Version, channels: map[id]*entry{}, changes: &atomic.Uint64{}, notifications: &atomic.Uint64{}, retention: options.Retention}
 	if previous != nil {
 		s.changes, s.notifications = previous.changes, previous.notifications
 	}
@@ -82,7 +83,7 @@ func New(c *alertmanager.Config, options Options, previous *Set) (*Set, error) {
 	for _, receiver := range c.Receivers {
 		for _, channel := range receiver.Channels() {
 			key := id{receiver.Name, channel.String()}
-			sender, err := newSender(channel, "bealerted/"+options.Version)
+			sender, err := newSender(channel, s.agent)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("receiver %q: %s: %w", key.receiver, key.channel, err))
 				continue
@@ -170,6 +171,9 @@ func newSender(channel alertmanager.Channel, agent string) (sender, error) {
 	}
 	return nil, fmt.Errorf("the channel %s is not supported", channel.Type)
 }
+
+// ExternalURL returns the address of bealerted in the messages.
+func (s *Set) ExternalURL() *url.URL { return s.template.ExternalURL }
 
 // Send sends a notification, and tries again until the context is done or the server
 // refuses it.

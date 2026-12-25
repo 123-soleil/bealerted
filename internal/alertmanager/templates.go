@@ -53,7 +53,24 @@ const ownDefaults = `
 {{ . }}{{ end }}{{ end }}{{ end }}
 {{- define "zulip.default.topic" }}{{ range $i, $value := .GroupLabels.SortedPairs.Values }}{{ if $i }} {{ end }}{{ $value }}{{ else }}Alerts{{ end }}{{ end }}
 {{- define "zulip.default.message" }}**{{ template "__subject" . }}**
-{{ template "__bealerted_text" . }}{{ end }}`
+{{ template "__bealerted_text" . }}{{ end }}` + digestDefaults
+
+// digestDefaults are the default texts of the digests, which have their own data.
+const digestDefaults = `
+{{- define "digest.default.title" }}{{ .Name }}: {{ if .Total }}{{ .Total }} alert{{ if ne .Total 1 }}s{{ end }}
+{{- if .Firing }}, {{ .Firing }} still firing{{ end }}{{ else }}nothing to report{{ end }}{{ end }}
+{{- define "__digest_period" }}From {{ .From.Format "2 Jan 2006 15:04" }} to {{ .To.Format "2 Jan 2006 15:04 MST" }}{{ end }}
+{{- define "digest.default.text" }}{{ template "__digest_period" . }}
+{{ if .Total }}{{ range .Top 20 }}
+- {{ .Name }}: {{ .Count }}{{ if .Firing }} ({{ .Firing }} still firing){{ end }}{{ end }}{{ with .Others 20 }}
+- and {{ . }} more{{ end }}{{ else }}
+No alert fired.{{ end }}
+
+{{ .URL }}{{ end }}
+{{- define "digest.default.html" }}<p>{{ template "__digest_period" . }}</p>
+{{ if .Total }}<ul>{{ range .Top 20 }}<li><b>{{ .Name }}</b>: {{ .Count }}{{ if .Firing }} ({{ .Firing }} still firing){{ end }}</li>
+{{ end }}{{ with .Others 20 }}<li>and {{ . }} more</li>{{ end }}</ul>{{ else }}<p>No alert fired.</p>{{ end }}
+<p><a href="{{ .URL }}">History of the alerts</a></p>{{ end }}`
 
 // NewTemplate reads the default templates, then those of the files.
 func NewTemplate(patterns []string) (*amtemplate.Template, error) {

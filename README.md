@@ -38,6 +38,7 @@ files you already have.
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
 | [Web interface](https://bealerted.github.io/docs/web-interface.html), ba-ui: overview, alerts and their history, rules, silences, data sources and notifiers | Available |
+| [Digests](https://bealerted.github.io/docs/digests.html): the alerts of the last days, sent to a receiver at the times of a cron expression | Available |
 
 bealerted also aims to go beyond what vmalert and Alertmanager offer. The list
 is still open: [share your ideas](https://github.com/bealerted/bealerted/issues).
