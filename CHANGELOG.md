@@ -17,7 +17,8 @@ New:
   The public ones are sent by the receivers of bealerted. The incidents with similar alerts are
   suggested, with the reason and their last message. A planned maintenance mutes its alerts: it creates
   the silences in bealerted or Alertmanager, changes them and removes them. All is in SQLite, MySQL, MariaDB or
-  PostgreSQL.
+  PostgreSQL, with scheduled backups to a directory or to S3, an alert if they fail, and a command to
+  restore one into any of these databases.
 
 ## 0.9.0 - 2026-12-25
 

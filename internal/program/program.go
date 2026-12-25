@@ -70,6 +70,15 @@ type Program[C Config] struct {
 	Name, Usage string
 	Load        func(path string) (C, error)
 	New         func(Host) Service[C]
+	// Commands are those that only this program has, by name.
+	Commands map[string]Command[C]
+}
+
+// Command does something with a valid configuration, then stops.
+type Command[C Config] struct {
+	// Arguments is how many it needs, after the options.
+	Arguments int
+	Run       func(ctx context.Context, c C, args []string, stdout io.Writer) error
 }
 
 // Run is a command.Runner.
@@ -84,7 +93,11 @@ func (p Program[C]) Run(ctx context.Context, args []string, version string, stdo
 		_, _ = fmt.Fprintln(stderr, p.Usage)
 		return 2
 	}
-	if len(args) == 0 || args[0] != "run" && args[0] != "check" {
+	if len(args) == 0 {
+		return wrong(nil)
+	}
+	own, exists := p.Commands[args[0]]
+	if !exists && args[0] != "run" && args[0] != "check" {
 		return wrong(nil)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -93,14 +106,20 @@ func (p Program[C]) Run(ctx context.Context, args []string, version string, stdo
 	if err := flags.Parse(args[1:]); err != nil {
 		return wrong(err)
 	}
-	if *path == "" || flags.NArg() > 0 {
+	if *path == "" || flags.NArg() != own.Arguments {
 		return wrong(nil)
 	}
 	var err error
-	if args[0] == "check" {
+	switch args[0] {
+	case "check":
 		err = p.check(*path, stdout)
-	} else {
+	case "run":
 		err = p.run(ctx, *path, version, slog.New(slog.NewTextHandler(stderr, nil)))
+	default:
+		var c C
+		if c, _, err = p.prepare(*path, slog.New(slog.DiscardHandler)); err == nil {
+			err = own.Run(ctx, c, flags.Args(), stdout)
+		}
 	}
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)

@@ -51,6 +51,8 @@ database: {path: ${port}.db}
 public_receivers: [{receiver: customers, name: Customers}, {receiver: partners, name: Partners}]
 web: {listen: "127.0.0.1:${port}"}
 ${more}`
+const copies = path.join(directory, 'copies')
+fs.mkdirSync(copies)
 const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' // Of the password: secret.
 
 const disks = [1, 2, 3].map(i => alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', host: `db-${i}` }, `The disk of db-${i} is full at ${95 + i}%`, 40 + i))
@@ -80,7 +82,7 @@ try {
   const startServer = () => start('server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '')
   await startServer()
   await post([...disks, ...others])
-  await start('own', 'ba-incident', own, '--config', file('own.yml', config(own)))
+  await start('own', 'ba-incident', own, '--config', file('own.yml', config(own, `backups: {directory: "${copies}"}`)))
 
   const steps = {
     async 'alerts: choose some, and create an incident'() {
@@ -304,6 +306,38 @@ try {
       assert.equal((await silences()).length, 0)
       await fill('State', '')
     },
+    async 'backups: done, failing, done again'() {
+      await click('Backups', '#nav')
+      await has('Next backup:')
+      await has('Ok')
+      const again = async () => {
+        await click('Back up now', '.toolbar')
+        await page.until('document.querySelector("dialog")')
+        await click('Back up now', 'dialog')
+        await page.until('!document.querySelector("dialog")')
+      }
+      await again()
+      await has('2 backups')
+      await page.js('document.querySelector("summary").click()')
+      await page.until('document.querySelector("details").open')
+      await has(fs.readdirSync(copies)[0])
+      await shot('backups')
+      await narrow('backups')
+      fs.renameSync(copies, copies + '-gone')
+      await again()
+      await has('The backups fail. directory: no such file or directory')
+      await has('Failing')
+      assert.equal(await page.js('document.querySelector("details").open'), true)
+      await shot('backups-failing')
+      await click('Alerts', '#nav')
+      await has('The backups fail.')
+      fs.renameSync(copies + '-gone', copies)
+      await click('Backups', '#nav')
+      await has('Failing')
+      await again()
+      await hasNot('The backups fail.')
+      await has('Ok')
+    },
     async 'incidents: open, resolved, search, pages'() {
       await click('Incidents', '#nav')
       await has('No open incident.')
@@ -353,6 +387,7 @@ try {
       await click('Maintenances', '#nav')
       await has('No planned maintenance.')
       await hasNot('Plan a maintenance')
+      assert.equal(await page.js(`document.querySelector('#nav').innerText.includes('Backups')`), false)
       await click('Alerts', '#nav')
       await has('The checkout takes')
       assert.equal(await page.js('document.querySelectorAll("main input[type=checkbox]").length'), 0)

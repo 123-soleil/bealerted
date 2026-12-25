@@ -33,6 +33,10 @@ Commands:
            default. SIGHUP reloads the file.
   check --config <file>
            Check the configuration, without connecting to anything
+  backups --config <file>
+           List the backups of its destinations
+  restore --config <file> <backup>
+           Read a backup, a file or one of the list, into a new database
   version, --version
            Show the version`
 
@@ -48,7 +52,10 @@ const (
 var embedded embed.FS
 
 // Run is a command.Runner.
-var Run = program.Program[*Config]{Name: "ba-incident", Usage: usage, Load: Load, New: newService}.Run
+var Run = program.Program[*Config]{Name: "ba-incident", Usage: usage, Load: Load, New: newService, Commands: map[string]program.Command[*Config]{
+	"backups": {Run: listCommand},
+	"restore": {Arguments: 1, Run: restoreCommand},
+}}.Run
 
 type service struct {
 	program.Host
@@ -72,10 +79,16 @@ type service struct {
 	problems map[string]string
 	// checks wakes the check of these receivers.
 	checks chan struct{}
+
+	// backups wakes the loop of the backups, and backupAsked tells it to do one now.
+	backups     chan struct{}
+	backupAsked bool
+	// backupState is nil without backups, or before the first look at them.
+	backupState *BackupState
 }
 
 func newService(host program.Host) program.Service[*Config] {
-	s := &service{Host: host, states: make(chan struct{}, 1), silences: make(chan struct{}, 1), checks: make(chan struct{}, 1), config: &Config{}}
+	s := &service{Host: host, states: make(chan struct{}, 1), silences: make(chan struct{}, 1), checks: make(chan struct{}, 1), backups: make(chan struct{}, 1), config: &Config{}}
 	s.watcher = watch.New(host.Log, func(state watch.State) {
 		s.mu.Lock()
 		s.state = state
@@ -96,7 +109,7 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 		}
 		return s.configure(ctx, c)
 	}
-	db, err := openDatabase(ctx, c.Database)
+	db, err := openDatabase(ctx, c.Database, len(migrations))
 	if err != nil {
 		return err
 	}
@@ -119,6 +132,7 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 			}
 		}
 	})
+	s.loop.Go(func() { s.backupLoop(ctx) })
 	s.loop.Go(func() {
 		ticker := time.NewTicker(silenceInterval)
 		defer ticker.Stop()
@@ -155,6 +169,7 @@ func (s *service) configure(ctx context.Context, c *Config) error {
 		s.config = c
 	})
 	if err == nil {
+		s.wakeBackups()
 		select {
 		case s.checks <- struct{}{}:
 		default:
@@ -229,6 +244,8 @@ func (s *service) Handle(mux *http.ServeMux) {
 		}
 		return id, err
 	}))
+	mux.HandleFunc("GET "+apiPath+"backups", s.read(s.readBackups))
+	mux.HandleFunc("POST "+apiPath+"backups", s.change("backup asked", s.askBackup))
 	mux.HandleFunc("GET "+apiPath+"maintenances", s.read(s.maintenances))
 	mux.HandleFunc("POST "+apiPath+"maintenances", s.writeMaintenance(func(ctx context.Context, _ int64, c *Change) (*Maintenance, error) { return s.store.plan(ctx, c) }))
 	mux.HandleFunc("PUT "+apiPath+"maintenances/{id}", s.writeMaintenance(func(ctx context.Context, id int64, c *Change) (*Maintenance, error) {
@@ -400,6 +417,8 @@ type Page struct {
 	Alerts  []PageAlert          `json:"alerts"`
 	// Receivers are where the public messages can be sent.
 	Receivers []PublicReceiver `json:"receivers"`
+	// FailingBackups is why the backups fail, or empty. It is null without backups.
+	FailingBackups *string `json:"failingBackups"`
 }
 
 // PageAlert is an alert, and the open incident that has it, or 0.
@@ -414,7 +433,7 @@ func (s *service) alerts(ctx context.Context, _ *http.Request) (any, error) {
 		return nil, err
 	}
 	state := s.current()
-	page := Page{Version: s.Version, Servers: state.Servers, Alerts: []PageAlert{}, Receivers: s.publicReceivers()}
+	page := Page{Version: s.Version, Servers: state.Servers, Alerts: []PageAlert{}, Receivers: s.publicReceivers(), FailingBackups: s.failingBackups()}
 	for _, a := range state.Alerts {
 		page.Alerts = append(page.Alerts, PageAlert{a, opened[a.ID]})
 	}
@@ -450,16 +469,19 @@ func (s *service) list(ctx context.Context, r *http.Request) (any, error) {
 func (s *service) Metrics(prefix string) prometheus.Collector {
 	return metrics{
 		Collector: s.watcher.Metrics(prefix), service: s,
-		up:      prometheus.NewDesc(prefix+"database_up", "Whether the database answers.", nil, nil),
-		open:    prometheus.NewDesc(prefix+"open_incidents", "Incidents that are not resolved.", nil, nil),
-		failing: prometheus.NewDesc(prefix+"failing_maintenance_silences", "Silences of the maintenances that could not be created or removed, and are tried again.", nil, nil),
+		up:            prometheus.NewDesc(prefix+"database_up", "Whether the database answers.", nil, nil),
+		open:          prometheus.NewDesc(prefix+"open_incidents", "Incidents that are not resolved.", nil, nil),
+		failing:       prometheus.NewDesc(prefix+"failing_maintenance_silences", "Silences of the maintenances that could not be created or removed, and are tried again.", nil, nil),
+		backupFailing: prometheus.NewDesc(prefix+"backup_failing", "Whether the last backup failed.", []string{"destination"}, nil),
+		backupSuccess: prometheus.NewDesc(prefix+"backup_last_success_timestamp_seconds", "When the last backup that succeeded was done, or 0.", []string{"destination"}, nil),
 	}
 }
 
 type metrics struct {
 	prometheus.Collector
-	service           *service
-	up, open, failing *prometheus.Desc
+	service                      *service
+	up, open, failing            *prometheus.Desc
+	backupFailing, backupSuccess *prometheus.Desc
 }
 
 // Describe implements prometheus.Collector.
@@ -468,6 +490,8 @@ func (m metrics) Describe(descs chan<- *prometheus.Desc) {
 	descs <- m.up
 	descs <- m.open
 	descs <- m.failing
+	descs <- m.backupFailing
+	descs <- m.backupSuccess
 }
 
 // Collect implements prometheus.Collector.
@@ -488,4 +512,21 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		values <- prometheus.MustNewConstMetric(m.failing, prometheus.GaugeValue, float64(silences))
 	}
 	values <- prometheus.MustNewConstMetric(m.up, prometheus.GaugeValue, up)
+	m.service.mu.Lock()
+	backups := m.service.backupState
+	m.service.mu.Unlock()
+	if backups == nil {
+		return
+	}
+	for _, p := range backups.Places {
+		failing, last := 0.0, 0.0
+		if p.Error != "" {
+			failing = 1
+		}
+		if !p.LastSuccess.IsZero() {
+			last = float64(p.LastSuccess.Unix())
+		}
+		values <- prometheus.MustNewConstMetric(m.backupFailing, prometheus.GaugeValue, failing, p.Name)
+		values <- prometheus.MustNewConstMetric(m.backupSuccess, prometheus.GaugeValue, last, p.Name)
+	}
 }

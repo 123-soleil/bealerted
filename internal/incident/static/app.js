@@ -395,6 +395,31 @@ function askMaintenance(m) {
   title.focus()
 }
 
+// The backups
+
+const placeNames = { directory: 'Directory', s3: 'S3' }
+const size = bytes => bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} kB` : bytes < 1e9 ? `${(bytes / 1e6).toFixed(1)} MB` : `${(bytes / 1e9).toFixed(1)} GB`
+const backupsView = {
+  title: 'Backups', path: '#/backups', load: () => api(root + 'backups'),
+  toolbar: () => [
+    canEdit() && button('Back up now', () => ask('Back up now?', [h('p', {}, 'The database is copied to all the destinations.')], 'Back up now', async author => {
+      await send('POST', 'backups', { author })
+      return refresh
+    }), 'filled'),
+  ],
+  draw: () => [
+    h('p', { class: 'block backup-next' }, data.running ? 'A backup is in progress…' : `Next backup: ${time(data.next)}.`),
+    data.places.map(p => h('section', { class: 'block backup' + (p.error ? ' failing' : '') },
+      h('div', { class: 'card-head' }, h('h2', {}, placeNames[p.name] ?? p.name), badge(p.error ? 'Failing' : p.lastSuccess ? 'Ok' : 'No backup yet', p.error ? 'firing' : p.lastSuccess ? 'ok' : 'pending')),
+      p.error && h('p', { class: 'failure' }, `Since ${time(p.failedAt)}: ${p.error}`),
+      p.lastSuccess && h('p', {}, `Last backup ${since(p.lastSuccess)} ago.`),
+      p.warning && h('p', { class: 'notice' }, sentence(p.warning)),
+      p.backups?.length > 0 && h('details', { ontoggle: e => { e.target.open ? page.opened.add('place ' + p.name) : page.opened.delete('place ' + p.name) }, open: page.opened.has('place ' + p.name) },
+        h('summary', { 'data-key': 'place ' + p.name }, count(p.backups.length, 'backup')),
+        h('ul', { class: 'files' }, p.backups.map(b => h('li', {}, h('code', {}, b.name), ` ${size(b.size)}`)))))),
+  ],
+}
+
 // An incident
 
 const incidentView = {
@@ -546,16 +571,23 @@ function readAddress() {
   const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
   params = new URLSearchParams(query ?? '')
   const one = path.match(/^incidents\/(\d+)$/)
-  view = one ? incidentView : path === 'alerts' ? alertsView : path === 'maintenances' ? maintenancesView : incidentsView
+  view = one ? incidentView : path === 'alerts' ? alertsView : path === 'maintenances' ? maintenancesView : path === 'backups' ? backupsView : incidentsView
   id = one ? Number(one[1]) : undefined
   incidentView.path = '#/incidents/' + id
-  nav.replaceChildren(...[incidentsView, alertsView, maintenancesView].map(v => h('a', { href: v.path, 'aria-current': v === view || v === incidentsView && one ? 'page' : undefined }, v.title)))
+  drawNav()
   ;[data, text] = [undefined, undefined]
   for (const one of suggestions.values()) one.at = 0 // Read them again, and show the known ones until then.
   document.querySelector('dialog')?.close()
   content.replaceChildren(h('p', { class: 'empty' }, 'Loading…'))
   drawToolbar()
   refresh()
+}
+
+// The backups are only there if the configuration has some.
+function drawNav() {
+  const views = [incidentsView, alertsView, maintenancesView, typeof state?.failingBackups === 'string' && backupsView].filter(Boolean)
+  if (nav.children.length !== views.length) nav.replaceChildren(...views.map(v => h('a', { href: v.path }, v.title)))
+  views.forEach((v, i) => v === view || v === incidentsView && view === incidentView ? nav.children[i].setAttribute('aria-current', 'page') : nav.children[i].removeAttribute('aria-current'))
 }
 
 function drawToolbar() {
@@ -595,12 +627,14 @@ function drawNotices() {
       list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
     }
   }
+  if (state?.failingBackups) list.push(h('p', { class: 'notice error' }, h('b', {}, 'The backups fail. '), h('span', { class: 'cause' }, state.failingBackups)))
   const next = h('div', {}, list)
   if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
 }
 
 function draw() {
   drawNotices()
+  drawNav()
   if (!state || view !== alertsView && !data) return
   document.getElementById('version').textContent = 'ba-incident ' + state.version
   document.title = (view === incidentView ? `#${data.id} ${data.title}` : view.title) + ' - ba-incident'
