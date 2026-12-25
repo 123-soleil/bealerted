@@ -1,7 +1,7 @@
 // The server writes the whole page. This keeps it up to date, and tells when it no longer is.
 const interval = 30000
 const lost = document.getElementById('lost')
-const parts = ['summary', 'products']
+const parts = ['summary', 'incidents', 'products', 'planned', 'history']
 let updatedAt = new Date()
 
 // The times are those of the customer.
@@ -19,6 +19,9 @@ async function refresh() {
     localize(next)
     for (const id of parts) {
       const [now, then] = [document.getElementById(id), next.getElementById(id)]
+      // What the customer opened stays open.
+      const opened = new Set([...now.querySelectorAll('details[open]')].map(e => e.dataset.id))
+      then.querySelectorAll('details').forEach(e => { e.open = opened.has(e.dataset.id) })
       if (now.innerHTML !== then.innerHTML) now.replaceChildren(...then.childNodes)
     }
     document.title = next.title

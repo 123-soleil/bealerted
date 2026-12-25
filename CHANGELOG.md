@@ -8,7 +8,12 @@ change the configuration or the behavior: read its notes before an upgrade.
 - `ba-status`, in development: a page for your customers with the state of each product, operational,
   degraded or unavailable, that the alerts of one or several bealerted give. It never shows the alerts,
   waits for a delay before it changes, says when the state is unknown, and can be translated.
-  Your team can correct it by hand, with accounts.
+  Your team can correct it by hand, with accounts. With `ba-incident`, it also shows its public messages
+  and its maintenances.
+- `ba-incident`: a maintenance can have a title and a text for the customers, and
+  `/api/ba-incident/v1/public` gives all that is written for them, for `ba-status`. The page now always
+  asks for the public title of a public message, even one that is not sent anywhere. The database is
+  updated at the first start: an older version can no longer use it.
 
 ## 0.10.0 - 2026-12-25
 

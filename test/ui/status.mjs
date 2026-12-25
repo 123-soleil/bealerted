@@ -129,6 +129,48 @@ try {
     },
   }
   Object.assign(steps, {
+    async 'the incidents and the maintenances of ba-incident'() {
+      const incidents = await freePort()
+      await start('incident', 'ba-incident', incidents, '--config', file('ba-incident.yml', `servers: [{name: paris, url: "http://127.0.0.1:${server}"}]
+web: {listen: "127.0.0.1:${incidents}"}
+`))
+      const send = async (path, body) => {
+        const answer = await fetch(`http://127.0.0.1:${incidents}/api/ba-incident/v1/${path}`, { method: 'POST', body: JSON.stringify({ author: 'alex', ...body }) })
+        assert(answer.ok, await answer.text())
+      }
+      const say = { public: true, publicTitle: 'Slow payments ' + attack }
+      await send('incidents', { title: 'internal', text: 'Some payments take more than a minute.\nWe look for the cause.', ...say })
+      await send('incidents/1/messages', { text: 'The database was full. We make room.', status: 'identified', ...say })
+      const on = hours => new Date(Date.now() + hours * 3600000).toISOString()
+      const plan = { title: 'internal', servers: ['paris'], matchers: [{ name: 'a', value: 'b', isEqual: true }] }
+      await send('maintenances', { ...plan, publicTitle: 'New version of the shop', publicText: 'Orders stop for 10 minutes.', startsAt: on(0), endsAt: on(1) })
+      await send('maintenances', { ...plan, publicTitle: 'Move to another site', startsAt: on(48), endsAt: on(50) })
+      children.status.kill()
+      await sleep(300)
+      file('ba-status.yml', configuration('  title: Example status') + `incidents: {url: "http://127.0.0.1:${incidents}"}\n`)
+      await start('status', 'ba-status', port, '--config', config)
+      await page.go(`http://127.0.0.1:${port}/ba-status/`)
+      await becomes('The database was full')
+      await has('In progress')
+      await has('Move to another site')
+      await hasNot('internal')
+      assert.equal(await page.js('document.querySelectorAll("img").length'), 0)
+      await page.size(1000, 1100)
+      await shot('incidents')
+      await page.size(320, 760)
+      assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), 'cut')
+      await page.size(1000, 760)
+      await send('incidents/1/messages', { text: 'All is well again.', status: 'resolved', ...say })
+      await becomes('Resolved incidents')
+      await hasNot('All is well again.')
+      await page.js(`void (document.querySelector('details').open = true)`)
+      await has('All is well again.')
+      // What is opened stays so when the page changes.
+      await send('incidents', { title: 'internal', text: 'Again.', status: 'resolved', ...say, publicTitle: 'Another one' })
+      await becomes('Another one')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('details')].map(e => e.open)`), [false, true])
+      await shot('history')
+    },
     async 'the team corrects the page'() {
       children.status.kill()
       await sleep(300)

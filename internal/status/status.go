@@ -11,6 +11,7 @@ import (
 	"errors"
 	"html/template"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -50,7 +51,7 @@ var (
 	//go:embed page.html
 	pageText string
 	// The page is complete without JavaScript, which only keeps it up to date.
-	pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{"around": around}).Parse(pageText))
+	pageTemplate = template.Must(template.New("page").Funcs(template.FuncMap{"around": around, "dict": dict}).Parse(pageText))
 )
 
 // Run is a command.Runner.
@@ -67,10 +68,18 @@ type status struct {
 	storage     *storage.Directory
 	storagePath string
 
+	// loop reads ba-incident, until stop.
+	loop sync.WaitGroup
+	stop context.CancelFunc
+
 	mu      sync.Mutex
 	current *Config
 	// known is what the servers tell.
 	known watch.State
+	// published is what ba-incident told last, or nil. It does not answer since silentSince,
+	// which is zero if it does.
+	published   *published
+	silentSince time.Time
 	// corrections are found by the name of the product. Some may be over.
 	corrections map[string]Correction
 	// states are the last ones, by the name of the product.
@@ -88,14 +97,32 @@ func newStatus(host program.Host) program.Service[*Config] {
 
 // Update implements program.Service.
 func (s *status) Update(ctx context.Context, c *Config) error {
+	client, err := c.Incidents.client()
+	if err != nil {
+		return err
+	}
 	if err := s.open(c); err != nil {
 		return err
 	}
-	return s.watcher.Update(ctx, c.Config, func() {
+	if err := s.watcher.Update(ctx, c.Config, func() {
+		if s.stop != nil {
+			s.stop()
+			s.loop.Wait()
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if s.current == nil || !reflect.DeepEqual(s.current.Incidents, c.Incidents) {
+			s.published, s.silentSince = nil, time.Time{}
+		}
 		s.current = c
-	})
+	}); err != nil {
+		return err
+	}
+	if client != nil {
+		ctx, s.stop = context.WithCancel(ctx)
+		s.loop.Go(func() { s.follow(ctx, c.Incidents, client, c.Refresh) })
+	}
+	return nil
 }
 
 // open reads the corrections at the start, if someone can log in to change them.
@@ -120,6 +147,7 @@ func (s *status) open(c *Config) error {
 // Wait implements program.Service.
 func (s *status) Wait() {
 	s.watcher.Wait()
+	s.loop.Wait()
 	if s.storage != nil {
 		if err := s.storage.Close(); err != nil {
 			s.Log.Error("the storage is not closed", "error", err)
@@ -128,7 +156,9 @@ func (s *status) Wait() {
 }
 
 // Metrics implements program.Service.
-func (s *status) Metrics(prefix string) prometheus.Collector { return s.watcher.Metrics(prefix) }
+func (s *status) Metrics(prefix string) prometheus.Collector {
+	return metrics{s.watcher.Metrics(prefix), s, prometheus.NewDesc(prefix+"incidents_up", "Whether ba-incident answered to the last request.", nil, nil)}
+}
 
 // View is what the customers can know.
 type View struct {
@@ -136,6 +166,11 @@ type View struct {
 	// State is the worst one of the products.
 	State    string        `json:"state"`
 	Products []ProductView `json:"products"`
+	// Incidents and Maintenances come from ba-incident, and are empty without it.
+	Incidents    []IncidentView    `json:"incidents"`
+	Maintenances []MaintenanceView `json:"maintenances"`
+	// IncidentsUnknown tells that ba-incident does not answer.
+	IncidentsUnknown bool `json:"incidentsUnknown"`
 }
 
 // ProductView is a product for the customers.
@@ -184,15 +219,16 @@ func (s *status) write() {
 		}
 	}
 	s.states, s.team = states, team
+	s.addIncidents(&view, now)
 	data, err := json.Marshal(view)
 	var page bytes.Buffer
 	if err == nil {
 		err = pageTemplate.Execute(&page, struct {
-			View
+			*View
 			Page
 			Summary string
 			Names   map[string]string
-		}{view, c.Page, c.Page.Texts.summary(view.State), c.Page.Texts.names()})
+		}{&view, c.Page, c.Page.Texts.summary(view.State), c.Page.Texts.names()})
 	}
 	if err != nil {
 		s.Log.Error("the page cannot be written", "error", err)
@@ -202,7 +238,10 @@ func (s *status) write() {
 }
 
 func (t *Texts) names() map[string]string {
-	return map[string]string{Operational: t.Operational, Degraded: t.Degraded, Unavailable: t.Unavailable, Unknown: t.Unknown}
+	return map[string]string{
+		Operational: t.Operational, Degraded: t.Degraded, Unavailable: t.Unavailable, Unknown: t.Unknown,
+		"investigating": t.Investigating, "identified": t.Identified, "monitoring": t.Monitoring, "resolved": t.Resolved,
+	}
 }
 
 func (t *Texts) summary(state string) string {
@@ -213,6 +252,15 @@ func (t *Texts) summary(state string) string {
 func around(text string) []string {
 	before, after, _ := strings.Cut(text, timeMark)
 	return []string{before, after}
+}
+
+// dict gives several values to a part of the page.
+func dict(values ...any) map[string]any {
+	all := map[string]any{}
+	for i := 0; i+1 < len(values); i += 2 {
+		all[values[i].(string)] = values[i+1] //nolint:forcetypeassert // The names are in page.html.
+	}
+	return all
 }
 
 // Public implements program.Service: a password may still protect the metrics and the page of the

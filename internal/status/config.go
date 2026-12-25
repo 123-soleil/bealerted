@@ -1,6 +1,7 @@
 package status
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
@@ -37,7 +38,9 @@ type Config struct {
 	Users *accounts.Config
 	// StoragePath is a directory for the corrections.
 	StoragePath string
-	Web         webconfig.Section
+	// Incidents is nil without a ba-incident.
+	Incidents *Incidents
+	Web       webconfig.Section
 }
 
 // Product is something that the customers use.
@@ -80,7 +83,15 @@ type Texts struct {
 	SomeUnknown     string
 	Since           string
 	Outdated        string
+
+	// The others are only used with ba-incident.
+	Incidents, Maintenances, History                string
+	Investigating, Identified, Monitoring, Resolved string
+	InProgress, IncidentsUnknown                    string
 }
+
+// incidentTexts are the names of those that are only used with ba-incident.
+var incidentTexts = []string{"incidents", "maintenances", "history", "investigating", "identified", "monitoring", "resolved", "in_progress", "incidents_unknown"}
 
 func defaultTexts() Texts {
 	return Texts{
@@ -91,6 +102,10 @@ func defaultTexts() Texts {
 		SomeUnknown:     "The state of some products is unknown",
 		Since:           "since {time}",
 		Outdated:        "This page is not up to date since {time}.",
+
+		Incidents: "Incidents", Maintenances: "Planned maintenances", History: "Resolved incidents",
+		Investigating: "Investigating", Identified: "Identified", Monitoring: "Monitoring", Resolved: "Resolved",
+		InProgress: "In progress", IncidentsUnknown: "The incidents and the maintenances cannot be shown now.",
 	}
 }
 
@@ -102,6 +117,9 @@ func (t *Texts) fields() map[string]*string {
 		"operational": &t.Operational, "degraded": &t.Degraded, "unavailable": &t.Unavailable, "unknown": &t.Unknown,
 		"all_operational": &t.AllOperational, "some_degraded": &t.SomeDegraded, "some_unavailable": &t.SomeUnavailable, "some_unknown": &t.SomeUnknown,
 		"since": &t.Since, "outdated": &t.Outdated,
+		"incidents": &t.Incidents, "maintenances": &t.Maintenances, "history": &t.History,
+		"investigating": &t.Investigating, "identified": &t.Identified, "monitoring": &t.Monitoring, "resolved": &t.Resolved,
+		"in_progress": &t.InProgress, "incidents_unknown": &t.IncidentsUnknown,
 	}
 }
 
@@ -110,6 +128,12 @@ func (c *Config) Section() webconfig.Section { return c.Web }
 
 // Accounts implements program.Config. They are for the team: the customers do not log in.
 func (c *Config) Accounts() *accounts.Config { return c.Users }
+
+// Check implements program.Config.
+func (c *Config) Check() error {
+	_, err := c.Incidents.client()
+	return errors.Join(c.Config.Check(), err)
+}
 
 // Summary implements program.Config.
 func (c *Config) Summary() string {
@@ -124,14 +148,15 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var products, page, users, section *yaml.Node
+		var products, page, users, incidents, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "storage_path": &c.StoragePath, "web": &section}
+		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "incidents": &incidents, "storage_path": &c.StoragePath, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
-		c.Page = parsePage(p, page)
+		c.Incidents = parseIncidents(p, directory, incidents)
+		c.Page = parsePage(p, page, c.Incidents != nil)
 		c.Users = accounts.Parse(p, users)
 		if c.StoragePath == "" {
 			c.StoragePath = defaultStorage
@@ -229,7 +254,7 @@ func parseConditions(p *document.Parser, n *yaml.Node, what string) []labels.Mat
 	return all
 }
 
-func parsePage(p *document.Parser, n *yaml.Node) Page {
+func parsePage(p *document.Parser, n *yaml.Node, incidents bool) Page {
 	page := Page{Title: "Status", Language: "en", Texts: defaultTexts(), Public: true}
 	if document.IsNull(document.Resolve(n)) {
 		return page
@@ -266,7 +291,11 @@ func parsePage(p *document.Parser, n *yaml.Node) Page {
 		}
 	}
 	if base, _, _ := strings.Cut(strings.ToLower(page.Language), "-"); base != "en" {
-		page.untranslated = len(all) - len(given)
+		for name := range all {
+			if given[name] == nil && (incidents || !slices.Contains(incidentTexts, name)) {
+				page.untranslated++
+			}
+		}
 	}
 	return page
 }

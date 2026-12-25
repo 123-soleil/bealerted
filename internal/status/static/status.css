@@ -28,6 +28,20 @@ svg path { fill: none; stroke: var(--on-state); stroke-width: 2.5; stroke-lineca
 #summary p { display: flex; align-items: center; gap: 0.75rem; padding: 1rem 1.25rem; border-radius: 0.5rem; background: var(--state); color: var(--on-state); font-size: 1.25rem; font-weight: 600; }
 #summary svg path { stroke: var(--state); }
 .lost #summary, .lost main { opacity: 0.45; }
+main h2 { margin: 1.5rem 0 0.75rem; font-size: 1.25rem; }
+#products h2 { margin: 0; font-size: 1.05rem; }
+h3 { margin: 0; font-size: 1.05rem; }
+article, details { margin-bottom: 0.75rem; padding: 1rem 1.25rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--block); }
+.active { border-left: 0.35rem solid var(--degraded); }
+article ol, details ol { margin: 0; padding: 0; list-style: none; }
+ol li { display: block; padding: 0.75rem 0 0; }
+ol li + li { margin-top: 0.75rem; border-top: 1px solid var(--border); }
+.when { font-size: 0.875rem; }
+.when, .note { color: var(--text-2); }
+main .text { margin-top: 0.25rem; color: var(--text); white-space: pre-line; }
+.note { margin-top: 1rem; }
+summary { cursor: pointer; }
+summary .when { display: block; }
 ul { margin: 1.5rem 0; padding: 0; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--block); list-style: none; }
 li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem 1.5rem; padding: 1rem 1.25rem; }
 li + li { border-top: 1px solid var(--border); }

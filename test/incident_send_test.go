@@ -12,10 +12,12 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ncruces/go-sqlite3/driver"
 
 	"github.com/bealerted/bealerted/internal/incident"
+	"github.com/bealerted/bealerted/internal/watch"
 )
 
 // sendState writes the sends of the last message of an incident.
@@ -297,6 +299,17 @@ database: {path: "` + path + `"}
 		b.must("POST", "incidents/1/messages/2/send", incident.Change{Destinations: []string{"customers"}, PublicTitle: "a"})
 		if got := b.sent(1); !strings.HasPrefix(got, "customers failed (a cannot send messages") {
 			t.Errorf("sends = %s", got)
+		}
+		b.maintain("POST", "maintenances", incident.Change{
+			Title: "kept", PublicTitle: "a", Servers: []string{"a"}, Matchers: []watch.Matcher{{Name: "a", Value: "b"}}, StartsAt: time.Now().Add(time.Hour), EndsAt: time.Now().Add(2 * time.Hour),
+		})
+	})
+	// The one of 0.10.0.
+	change("ALTER TABLE maintenances DROP COLUMN public_title; ALTER TABLE maintenances DROP COLUMN public_text; DELETE FROM ba_incident_version WHERE version > 4")
+	t.Run("maintenances", func(t *testing.T) {
+		b := startProgram(t, incident.Run, configuration)
+		if list := b.maintenances("").Maintenances; len(list) != 1 || list[0].Title != "kept" || list[0].PublicTitle != "" || list[0].PublicText != "" {
+			t.Errorf("maintenances = %+v", list)
 		}
 	})
 }

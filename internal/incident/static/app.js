@@ -133,7 +133,7 @@ function publicFields(changed = () => {}) {
   const boxes = () => [...list.querySelectorAll('input')]
   const chosen = () => who.value === 'public' ? boxes().filter(box => box.checked).map(box => box.value) : []
   function choose() {
-    title.required = chosen().length > 0
+    title.required = who.value === 'public'
     changed(chosen().length)
   }
   function update() {
@@ -141,7 +141,7 @@ function publicFields(changed = () => {}) {
     const text = JSON.stringify(receivers())
     if (text !== shown) { // Nobody loses a choice because a server stops.
       const unchecked = new Set(boxes().filter(box => !box.checked).map(box => box.value))
-      list.replaceChildren(h('b', {}, receivers().length ? 'Send to' : 'The configuration has no public_receivers: the message is not sent.'), ...receivers().map(r => {
+      list.replaceChildren(h('b', {}, receivers().length ? 'Send to' : 'The configuration has no public_receivers: the message is not sent. ba-status shows it, if it reads this ba-incident.'), ...receivers().map(r => {
         const box = h('input', { type: 'checkbox', value: r.name, onchange: choose })
         box.checked = !unchecked.has(r.name)
         return h('label', {}, box, h('span', {}, r.name, r.problem && h('small', { class: 'failure' }, ' ' + r.problem)))
@@ -345,6 +345,7 @@ function maintenanceLine(m) {
       problems.filter(s => s.error).map(s => h('p', { class: 'failure' }, `${s.server}: ${s.error}`)),
       facts([
         m.text && ['Description', h('span', { class: 'description' }, annotated(m.text))],
+        m.publicTitle && ['For the customers', h('span', { class: 'description' }, [m.publicTitle, m.publicText].filter(Boolean).join('\n'))],
         ['Muted alerts', matcherChips(m.matchers.map(fromAPI))],
         ['On', m.silences.map(s => s.server).join(', ')],
         ['Planned by', `${m.createdBy}, ${time(m.createdAt)}`],
@@ -375,9 +376,13 @@ function askMaintenance(m) {
   // A server that is no longer in the configuration cannot be asked anything.
   const names = state.servers.filter(s => s.canSilence || s.state !== 'up' || known.includes(s.name)).map(s => s.name)
   const boxes = names.map(name => h('input', { type: 'checkbox', value: name, checked: !m || known.includes(name) }))
+  const publicTitle = h('input', { value: m?.publicTitle ?? '', maxlength: 200, autocomplete: 'off', placeholder: 'Nothing: they do not see it', oninput: () => { publicField.hidden = !publicTitle.value.trim() } })
+  const publicText = h('textarea', { maxlength: 20000 }, m?.publicText), publicField = field('Text for the customers (optional)', publicText)
+  publicField.hidden = !m?.publicTitle
   silenceForm(m ? { id: m.id, startsAt: m.startsAt, endsAt: m.endsAt, comment: m.text, matchers: m.matchers.map(fromAPI) } : {}, {
     author: session.user, preview: previewAlerts, before: field('Title', title),
-    extra: h('fieldset', {}, h('legend', {}, 'Servers'), h('div', { class: 'targets' }, boxes.map(box => h('label', {}, box, box.value)))),
+    extra: [h('fieldset', {}, h('legend', {}, 'Servers'), h('div', { class: 'targets' }, boxes.map(box => h('label', {}, box, box.value)))),
+      h('fieldset', {}, h('legend', {}, 'On ba-status'), h('div', { class: 'form public-fields' }, field('Title for the customers (optional)', publicTitle), publicField))],
     texts: {
       create: 'Plan a maintenance', edit: 'Edit the maintenance', comment: 'Description (optional)', author: 'Your name',
       created: 'The maintenance is planned.', changed: 'The maintenance is changed.',
@@ -385,7 +390,7 @@ function askMaintenance(m) {
     async save({ matchers, startsAt, endsAt, createdBy, comment }) {
       const servers = boxes.filter(box => box.checked).map(box => box.value)
       try {
-        await send(m ? 'PUT' : 'POST', 'maintenances' + (m ? '/' + m.id : ''), { title: title.value, text: comment, matchers, startsAt, endsAt, servers, author: createdBy })
+        await send(m ? 'PUT' : 'POST', 'maintenances' + (m ? '/' + m.id : ''), { title: title.value, text: comment, publicTitle: publicTitle.value, publicText: publicField.hidden ? '' : publicText.value, matchers, startsAt, endsAt, servers, author: createdBy })
       } catch (e) {
         throw new Error(sentence(e.message))
       }

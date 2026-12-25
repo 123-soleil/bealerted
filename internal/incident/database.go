@@ -167,12 +167,15 @@ var migrations = [][]string{{
 	`CREATE INDEX maintenance_silences_maintenance ON maintenance_silences (maintenance_id)`,
 }, {
 	`CREATE INDEX alerts_key ON alerts (alert_key)`,
+}, {
+	`ALTER TABLE maintenances ADD COLUMN public_title VARCHAR(200) NOT NULL DEFAULT ''`,
+	`ALTER TABLE maintenances ADD COLUMN public_text {text} NOT NULL DEFAULT {empty}`,
 }}
 
 var words = map[string]*strings.Replacer{
-	"sqlite":     strings.NewReplacer("{id}", "INTEGER PRIMARY KEY AUTOINCREMENT", "{text}", "TEXT", "{options}", ""),
-	"mysql":      strings.NewReplacer("{id}", "BIGINT AUTO_INCREMENT PRIMARY KEY", "{text}", "MEDIUMTEXT", "{options}", " ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"),
-	"postgresql": strings.NewReplacer("{id}", "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "{text}", "TEXT", "{options}", ""),
+	"sqlite":     strings.NewReplacer("{id}", "INTEGER PRIMARY KEY AUTOINCREMENT", "{text}", "TEXT", "{empty}", "''", "{options}", ""),
+	"mysql":      strings.NewReplacer("{id}", "BIGINT AUTO_INCREMENT PRIMARY KEY", "{text}", "MEDIUMTEXT", "{empty}", "('')", "{options}", " ENGINE=InnoDB CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"),
+	"postgresql": strings.NewReplacer("{id}", "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "{text}", "TEXT", "{empty}", "''", "{options}", ""),
 }
 
 // migrate creates the tables, or updates them, up to a version.
