@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -167,6 +168,17 @@ func TestSeveralRecipients(t *testing.T) {
 	to, _, err = send(settings, chatAnswer(400, `{"message": "not a number"}`))
 	if err == nil || !strings.Contains(err.Error(), "not a number") || len(to) != 3 {
 		t.Errorf("recipients = %v, error = %v", to, err)
+	}
+	// The others do not receive the message again because of one that never works.
+	to, n, err = send(settings, ok, chatAnswer(500, ""), ok, chatAnswer(500, ""))
+	if err != nil || len(to) < 4 || slices.Contains(to[3:], "+1") || !strings.Contains(n.logs.String(), "some recipients did not receive") {
+		t.Errorf("recipients = %v, error = %v\n%s", to, err, n.logs)
+	}
+	if s := n.set.Status()[0]; s.Sent != 1 || s.Failed != 0 {
+		t.Errorf("status = %+v", s)
+	}
+	if _, _, err = send(settings, chatAnswer(500, "")); err == nil {
+		t.Error("no error although nobody received the message")
 	}
 	// The key of LINE is the same for each attempt, and different for each recipient.
 	to, _, err = send("line_configs: [{access_token: a, to: 'U1,C2', PROXY}]", chatAnswer(500, ""), ok, ok)

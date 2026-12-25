@@ -418,6 +418,10 @@ func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ..
 		// The first count reads all the files: it is done before someone opens the home page.
 		wg.Go(func() { _, _ = s.history.Activity(ctx, time.Now()) })
 	}
+	if s.digests != nil {
+		// Before any reload: it would wait for the engine, which starts later.
+		s.startDigests()
+	}
 	wg.Go(func() {
 		for {
 			select {
@@ -429,7 +433,6 @@ func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ..
 		}
 	})
 	if s.digests != nil {
-		s.startDigests()
 		wg.Go(func() { s.digests.Run(ctx) })
 	}
 	if s.cluster != nil {

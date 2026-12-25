@@ -823,3 +823,35 @@ func TestDigestService(t *testing.T) {
 		t.Error("the digests are not disabled")
 	}
 }
+
+// Each instance has its own history: one without alerts does not cancel the digest.
+func TestDigestIncompleteHistory(t *testing.T) {
+	for first, name := range []string{"empty first", "empty last"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newDigestTest(t)
+				full := openHistory(t, "")
+				full.add("A", time.Hour, 2*time.Hour)
+				list := make([]*digest.Runner, 2)
+				for i := range list {
+					list[i] = r.runner(func(o *digest.Options) {
+						if i != first {
+							o.History = full
+						}
+						o.Turn = func(context.Context) error { time.Sleep(time.Duration(i) * 15 * time.Second); return nil }
+						o.Changed = func() { runs, _ := list[i].Since(0); list[1-i].Merge(runs) }
+					})
+					list[i].Update(r.target("digests: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h, send_empty: false}]"))
+					defer runInBackground(list[i].Run)()
+				}
+				time.Sleep(9 * time.Hour)
+				r.want("01T08:00 ops webhook[0]: daily: 1 alert", "01T08:00 ops webhook[1]: daily: 1 alert")
+				for i, runner := range list {
+					if run := runner.Status()[0].Run; run.Skipped || run.Alerts != 1 || !run.Finished || run.Failed() || len(run.Channels) != 2 {
+						t.Errorf("instance %d: %+v", i, run)
+					}
+				}
+			})
+		})
+	}
+}

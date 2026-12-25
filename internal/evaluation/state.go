@@ -3,6 +3,7 @@ package evaluation
 import (
 	"fmt"
 	"maps"
+	"sync"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/datasource"
@@ -44,7 +45,7 @@ func (r *AlertingRule) Restore(samples []datasource.Sample) {
 }
 
 // FiredFunc returns when an alert started to fire in a previous run, if it is still
-// firing. The labels are those sent to Alertmanager.
+// firing. The labels are those of the alert, with the external ones.
 type FiredFunc func(labels map[string]string) (time.Time, bool)
 
 // previousFiring returns when an alert that was firing became active, at the latest. It
@@ -82,15 +83,81 @@ func (r *AlertingRule) withExternal(labels map[string]string) map[string]string 
 	return all
 }
 
-// endRestore is called once the alerts are up to date: the previous ones that are
-// not active anymore have ended, which must be written.
+// family are the rules with the same alert name, in groups with the same name: nothing in
+// the series of the previous state tells which of them wrote it.
+type family struct {
+	mu      sync.Mutex
+	members []*member
+}
+
+// member is what the family knows about a rule.
+type member struct {
+	rule *AlertingRule
+	// evaluated tells that the alerts of the rule are known.
+	evaluated bool
+	// previous are the alerts of the previous state, until all the members are evaluated.
+	previous map[string]restored
+}
+
+func newFamily(rules ...*AlertingRule) {
+	f := &family{}
+	for _, r := range rules {
+		m := &member{rule: r}
+		if r.family != nil {
+			old := r.family.member(r)
+			m.evaluated, m.previous = old.evaluated, old.previous
+		}
+		f.members = append(f.members, m)
+	}
+	for _, r := range rules {
+		r.family = f
+	}
+}
+
+func (f *family) member(r *AlertingRule) *member {
+	for _, m := range f.members {
+		if m.rule == r {
+			return m
+		}
+	}
+	return nil // Never, as a rule is in its family.
+}
+
+// endRestore is called once the alerts are up to date. When this is true for the whole
+// family, the previous alerts that are not active anymore have ended, which must be written.
 func (r *AlertingRule) endRestore() {
-	for _, previous := range r.restored {
+	f := r.family
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	self := f.member(r)
+	self.evaluated = true
+	if r.restored != nil {
+		self.previous = r.restored
+		r.toRestore, r.restored = false, nil
+	}
+	ended := map[string]restored{}
+	for _, m := range f.members {
+		if !m.evaluated {
+			return
+		}
+		maps.Copy(ended, m.previous)
+	}
+	if len(ended) == 0 {
+		return
+	}
+	for _, m := range f.members {
+		m.previous = nil
+		for _, alert := range m.rule.Alerts() {
+			if alert.State != Resolved {
+				delete(ended, labelsKey(m.rule.withExternal(alert.Labels)))
+			}
+		}
+	}
+	for _, previous := range ended {
 		labels := maps.Clone(previous.labels)
 		labels["__name__"] = stateSeries
 		r.written[labelsKey(labels)] = labels
 	}
-	r.toRestore, r.restored = false, nil
 }
 
 // Series returns the state of the alerts, to be written at the given time. It must

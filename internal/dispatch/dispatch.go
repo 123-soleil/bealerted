@@ -24,6 +24,9 @@ import (
 // if this one is longer.
 const minTimeout = 10 * time.Second
 
+// cleanInterval is how often the old notifications are forgotten: this reads all of them.
+const cleanInterval = time.Minute
+
 // Notification is what a channel has to send about a group.
 type Notification struct {
 	Receiver string
@@ -67,8 +70,11 @@ type Dispatcher struct {
 	mu      sync.Mutex
 	current *generation
 	sent    sentLog
-	// changes counts those of sent.
+	// changes counts those of sent, and cleaned is when what expired was removed from it.
 	changes uint64
+	cleaned time.Time
+	// waiting has the alerts of a previous run without news yet.
+	waiting fingerprints
 	closed  bool
 }
 
@@ -143,7 +149,19 @@ func (d *Dispatcher) Add(alerts []*alert.Alert) {
 		return
 	}
 	for _, a := range alerts {
+		delete(d.waiting, a.Fingerprint())
 		d.add(a)
+	}
+}
+
+// Await tells which alerts of a previous run have no news yet. Until Add receives them, they
+// are not notified, but the end of their group is not either. It must be called before Add.
+func (d *Dispatcher) Await(alerts []*alert.Alert) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.waiting = fingerprints{}
+	for _, a := range alerts {
+		d.waiting[a.Fingerprint()] = struct{}{}
 	}
 }
 
@@ -390,12 +408,19 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 		channels    = gen.config.Receiver(route.Receiver).Channels()
 		errs        = make([]error, len(channels))
 		routeLabels = sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, all) })
-		state       = newSentState(alerts, now, 2*route.RepeatInterval)
+		// The next look at the group must find it, even after a failure.
+		common = newSentState(alerts, now, 2*(route.RepeatInterval+route.GroupInterval))
 	)
 	for i, channel := range channels {
 		wg.Go(func() {
 			id := sentID{g.key, route.Receiver, channel.Type, channel.Index}
 			d.mu.Lock()
+			state, known := d.sent.await(id, common, d.waiting)
+			if !known {
+				d.mu.Unlock()
+				errs[i] = errLater
+				return
+			}
 			reason := d.sent.reason(id, state, channel.SendResolved, route.RepeatInterval)
 			waits := reason != "" && decided != nil && d.sent.reason(id, *decided, channel.SendResolved, route.RepeatInterval) == ""
 			memory := map[string]string{}
@@ -430,6 +455,10 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 			}
 			d.mu.Lock()
 			d.changes++
+			if now := time.Now(); now.Sub(d.cleaned).Abs() >= cleanInterval {
+				d.sent.clean(now)
+				d.cleaned = now
+			}
 			d.sent.record(id, state, memory, d.changes)
 			d.mu.Unlock()
 			if d.cluster != nil {

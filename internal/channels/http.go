@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,8 @@ import (
 
 // maxReply limits the memory used by an answer.
 const maxReply = 1 << 20
+
+const maxRedirects = 10
 
 var errAddress = errors.New("invalid address of the server") // The address may hold a secret.
 
@@ -40,7 +43,25 @@ func withClient(config *commoncfg.HTTPClientConfig, agent string, timeout time.D
 	if err != nil {
 		return nil, err
 	}
+	if client.CheckRedirect == nil { // Otherwise, the redirects are disabled.
+		client.CheckRedirect = checkRedirect()
+	}
 	return build(poster{client, agent, cmp.Or(timeout, attemptTimeout)}), nil
+}
+
+// checkRedirect follows the redirects that keep the content of the request. After the others,
+// it becomes a GET without content: the message would be lost, and an ordinary page would look
+// like a success. These are only followed for the given statuses.
+func checkRedirect(followed ...int) func(r *http.Request, via []*http.Request) error {
+	return func(r *http.Request, via []*http.Request) error {
+		if len(via) >= maxRedirects {
+			return errors.New("too many redirects")
+		}
+		if status := r.Response.StatusCode; r.Method != via[0].Method && !slices.Contains(followed, status) {
+			return permanent(fmt.Errorf("the server redirects to another address (status %d), which would not receive the message: use the final address, for example with https", status))
+		}
+		return nil
+	}
 }
 
 type reply struct {

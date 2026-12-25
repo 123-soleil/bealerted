@@ -969,3 +969,42 @@ func TestNotificationsCLI(t *testing.T) {
 		t.Errorf("address = %v", got)
 	}
 }
+
+// After some redirects, the message would be replaced by an empty request.
+func TestChannelRedirects(t *testing.T) {
+	for name, test := range map[string]struct {
+		settings string
+		// lost and kept are the statuses.
+		lost, kept []int
+	}{
+		"ntfy":     {"ntfy_configs: [{topic: a, url: SERVER}]", []int{301, 302, 303}, []int{307, 308}},
+		"gotify":   {"gotify_configs: [{token: a, url: SERVER}]", []int{301, 302, 303}, []int{307, 308}},
+		"webhook":  {"webhook_configs: [{url: 'SERVER/secret'}]", []int{301}, []int{302, 303, 307, 308}},
+		"disabled": {"webhook_configs: [{url: 'SERVER/secret', http_config: {follow_redirects: false}}]", []int{302, 307}, nil},
+	} {
+		send := func(status int) (*chatServer, error) {
+			final := newChatServer(t)
+			server := newChatServer(t, chatAnswer(status, "", "Location", final.URL+"/final"))
+			err := newChatNotifier(t, strings.ReplaceAll(test.settings, "SERVER", server.URL)).send(5 * time.Second)
+			if len(server.all()) != 1 {
+				t.Errorf("%s, %d: %d requests", name, status, len(server.all()))
+			}
+			return final, err
+		}
+		for _, status := range test.lost {
+			final, err := send(status)
+			if err == nil || !strings.Contains(err.Error(), fmt.Sprint(status)) || strings.Contains(err.Error(), "127.0.0.1") || len(final.all()) != 0 {
+				t.Errorf("%s, %d: error = %v, %d requests", name, status, err, len(final.all()))
+			}
+		}
+		for _, status := range test.kept {
+			if final, err := send(status); err != nil || len(final.all()) != 1 {
+				t.Errorf("%s, %d: error = %v, %d requests", name, status, err, len(final.all()))
+			}
+		}
+	}
+	loop := newChatServer(t, chatAnswer(307, "", "Location", "/again"))
+	if err := newChatNotifier(t, "webhook_configs: [{url: '"+loop.URL+"'}]").send(time.Second); err == nil || !strings.Contains(err.Error(), "too many redirects") {
+		t.Errorf("error = %v", err)
+	}
+}

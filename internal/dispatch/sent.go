@@ -87,8 +87,33 @@ func (l sentLog) reason(id sentID, state sentState, sendResolved bool, repeat ti
 	return ""
 }
 
+// await adds to a state the alerts already notified that are waiting for news: they are still
+// firing for the channel. It tells whether the state can be notified: without another firing
+// alert, the notification would tell that everything is over.
+func (l sentLog) await(id sentID, state sentState, waiting fingerprints) (sentState, bool) {
+	last, exists := l[id]
+	if len(waiting) == 0 || !exists || !state.at.Before(last.expires) {
+		return state, true
+	}
+	firing := maps.Clone(state.firing)
+	for fingerprint := range last.firing {
+		if _, waits := waiting[fingerprint]; waits {
+			firing[fingerprint] = struct{}{}
+		}
+	}
+	if len(state.firing) == 0 && len(firing) > 0 {
+		return state, false
+	}
+	state.firing = firing
+	return state, true
+}
+
+// clean forgets the notifications that expired.
+func (l sentLog) clean(now time.Time) {
+	maps.DeleteFunc(l, func(_ sentID, s sentState) bool { return !now.Before(s.expires) })
+}
+
 func (l sentLog) record(id sentID, state sentState, memory map[string]string, version uint64) {
-	maps.DeleteFunc(l, func(_ sentID, s sentState) bool { return !state.at.Before(s.expires) })
 	if last, exists := l[id]; exists && !state.at.After(last.at) {
 		state.at = last.at.Add(time.Nanosecond) // The clock of another instance is in advance.
 	}

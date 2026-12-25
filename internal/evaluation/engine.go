@@ -111,6 +111,7 @@ func New(c *config.Config, files []rules.File, log *slog.Logger, local ...notify
 	if len(e.groups) == 0 {
 		return nil, errors.New("no rule to evaluate")
 	}
+	joinFamilies(e.groups)
 	return e, nil
 }
 
@@ -139,12 +140,34 @@ func (e *Engine) Groups() []*Group {
 }
 
 // KeepFiring gives the alerts that fired in a previous run: they fire at the first
-// evaluation, without waiting again. It must be called before Run.
+// evaluation, without waiting again. It must be called before Run. The function is given
+// the labels that the alerts have once they are sent.
 func (e *Engine) KeepFiring(fired FiredFunc) {
+	notifier := e.notifier
 	for _, group := range e.groups {
 		for _, rule := range group.rules {
-			rule.fired = fired
+			rule.fired = func(labels map[string]string) (time.Time, bool) {
+				if labels = notifier.Labels(labels); labels == nil {
+					return time.Time{}, false
+				}
+				return fired(labels)
+			}
 		}
+	}
+}
+
+// joinFamilies finds the rules that share their previous state, even in several files.
+func joinFamilies(groups []*Group) {
+	type name struct{ group, alert string }
+	families := map[name][]*AlertingRule{}
+	for _, group := range groups {
+		for _, rule := range group.rules {
+			key := name{rule.group, rule.rule.Alert}
+			families[key] = append(families[key], rule)
+		}
+	}
+	for _, rules := range families {
+		newFamily(rules...)
 	}
 }
 

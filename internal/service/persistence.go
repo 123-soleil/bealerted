@@ -148,6 +148,7 @@ func (p *persistence) restore() {
 	}
 	s.dispatcher.Restore(p.read.alerts.Notifications)
 	s.recordSent(p.read.alerts.Notifications)
+	s.dispatcher.Await(waiting)
 	s.dispatcher.Add(known)
 	if s.engine != nil {
 		s.engine.KeepFiring(func(labels map[string]string) (time.Time, bool) { return s.store.StartedAt(labelSet(labels)) })

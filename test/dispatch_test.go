@@ -473,3 +473,47 @@ receivers: [{name: all}, {name: db}, {name: pager, webhook_configs: [{url: "http
 		return strings.Contains(r.logs.String(), `msg="notification not sent, only logged" receiver=pager channel=webhook[0] group="{}/{severity=\"page\"}:{team=\"db\"}" reason="first notification" firing=1 resolved=0`)
 	})
 }
+
+// A group is only looked at after each group_interval: a short repeat_interval must not make
+// it forget what was notified.
+func TestDispatchShortRepeat(t *testing.T) {
+	for _, repeat := range []string{"10s", "1m", "2m30s"} {
+		t.Run(repeat, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				g := newGrouping(t, strings.Replace(routing(""), "repeat_interval: 1h", "repeat_interval: "+repeat, 1))
+				g.fire("A:team=db")
+				g.want(6*time.Minute, "30s ops A: first notification", "5m30s ops A: repeat interval elapsed")
+				// Even if a notification fails.
+				g.mu.Lock()
+				g.send = func(context.Context, dispatch.Notification) error { return errors.New("down") }
+				g.mu.Unlock()
+				g.want(5*time.Minute, "10m30s ops A: repeat interval elapsed")
+				g.mu.Lock()
+				g.send = nil
+				g.mu.Unlock()
+				g.fire("A!:team=db")
+				g.want(time.Hour, "15m30s ops A!: all alerts resolved")
+			})
+		})
+	}
+}
+
+// Many notifications at once must not each read all the others.
+func TestDispatchManyGroups(t *testing.T) {
+	const count = 30000
+	c := parseRouting(t, strings.NewReplacer("group_by: [team]", "group_by: ['...']", "group_wait: 30s", "group_wait: 0s").Replace(routing("")))
+	d := dispatch.New(c, func(context.Context, dispatch.Notification) error { return nil }, func(*alert.Alert) bool { return false }, slog.New(slog.DiscardHandler))
+	defer d.Close()
+	now := time.Now()
+	alerts := make([]*alert.Alert, count)
+	for i := range alerts {
+		alerts[i] = alert.New(model.Alert{Labels: model.LabelSet{"alertname": model.LabelValue(fmt.Sprint(i))}, StartsAt: now, EndsAt: now.Add(time.Hour)}, now, false)
+	}
+	d.Add(alerts)
+	for d.Changes() < count {
+		if time.Since(now) > 5*time.Second { // It takes less than a second, and took ten.
+			t.Fatalf("%d notifications in 5 seconds, want %d", d.Changes(), count)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -79,6 +79,8 @@ type AlertingRule struct {
 	// These fields are only used between evaluations and by them.
 	toRestore bool
 	restored  map[string]restored
+	// family has the rules whose previous state is the same query.
+	family *family
 	// fired gives the start of the alerts that fired in a previous run. It is nil after
 	// the first evaluation.
 	fired FiredFunc
@@ -111,6 +113,7 @@ func NewAlertingRule(group *rules.Group, rule rules.Rule, external template.Exte
 		sent:        map[string]sending{},
 		written:     map[string]map[string]string{},
 	}
+	newFamily(r)
 	for _, labels := range []map[string]string{group.Labels, rule.Labels} {
 		for name, text := range labels {
 			parsed, err := group.Templates.ParseLabel(text)
@@ -263,9 +266,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 	r.mu.Unlock()
 	if !result.Partial {
 		r.fired = nil
-		if r.restored != nil {
-			r.endRestore()
-		}
+		r.endRestore()
 	}
 	slices.SortFunc(changes, func(a, b Change) int {
 		return cmp.Compare(labelsKey(a.Alert.Labels), labelsKey(b.Alert.Labels))
