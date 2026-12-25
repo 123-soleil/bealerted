@@ -290,6 +290,9 @@ func testIncident(t *testing.T, database string) {
 		if response, body := b.ask("GET", "/metrics"); response.StatusCode != 200 || !strings.Contains(body, "ba_incident_open_incidents 2\n") || !strings.Contains(body, "ba_incident_database_up 1\n") || !strings.Contains(body, `ba_incident_server_up{server="a"} 1`) {
 			t.Errorf("metrics = %s", body)
 		}
+		if logs := b.logs.String(); !strings.Contains(logs, `request="POST /api/ba-incident/v1/incidents/{id}/messages" by=robin`) {
+			t.Errorf("logs = %s", logs)
+		}
 		if logs := b.logs.String(); strings.Contains(logs, "does not answer\"") && strings.Contains(logs, "the database") {
 			t.Errorf("logs = %s", logs)
 		}

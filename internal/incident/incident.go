@@ -272,7 +272,7 @@ func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change)
 			fail(w, err)
 			return
 		}
-		s.Log.Info("incident changed", "id", i.ID, "request", r.Method+" "+strings.TrimPrefix(r.Pattern, r.Method+" "), "by", c.Author)
+		s.Log.Info("incident changed", "id", i.ID, "request", r.Pattern, "by", c.Author)
 		reply(w, http.StatusOK, i)
 	}
 }
