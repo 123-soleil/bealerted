@@ -135,7 +135,8 @@ export function parseFilter(text) {
     matchers.push({ name: unquote(name), op, value: unquote(value) })
     return ' '
   })
-  return { matchers, words: rest.toLowerCase().split(/[\s,{}]+/).filter(Boolean) }
+  const plain = rest.split(/[\s,{}]+/).filter(Boolean)
+  return { matchers, plain, words: plain.map(word => word.toLowerCase()) }
 }
 // labelFilter returns a function that tells whether labels match, and throws if a regular
 // expression is invalid.

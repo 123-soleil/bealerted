@@ -66,7 +66,8 @@ func TestCLI(t *testing.T) {
 
 // runProgram runs bealerted, or ba-tool if the command is one of its own.
 func runProgram(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && slices.Contains([]string{"check", "replay", "test-rules", "test-receiver"}, args[0]) {
+	if len(args) > 0 && slices.Contains([]string{"check", "replay", "test-rules", "test-receiver", "alerts", "send-alert", "silences", "add-silence", "update-silence",
+		"end-silence", "import-silences", "route", "status"}, args[0]) {
 		return tool.Run(ctx, args, version, stdout, stderr)
 	}
 	return cli.Run(ctx, args, version, stdout, stderr)

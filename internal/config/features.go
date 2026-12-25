@@ -22,9 +22,10 @@ const (
 	HTTPReload       Feature = "http_reload"
 	NotifierHistory  Feature = "notifier_history"
 	Digests          Feature = "digests"
+	RouteSimulator   Feature = "route_simulator"
 )
 
-var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Digests}
+var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Digests, RouteSimulator}
 
 // Enabled tells whether a feature is enabled. It accepts a nil configuration.
 func (c *Config) Enabled(f Feature) bool { return c == nil || !c.disabled[f] }

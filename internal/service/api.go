@@ -27,6 +27,7 @@ func (s *Service) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/alerts", s.alerts)
 	s.alertmanagerAPI(mux)
 	s.webInterface(mux)
+	s.ownAPI(mux)
 	mux.Handle("GET /metrics", s.feature(config.Metrics, http.StatusNotFound, s.metrics()))
 	for _, path := range healthPaths {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })

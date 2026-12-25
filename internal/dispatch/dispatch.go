@@ -168,7 +168,7 @@ func (d *Dispatcher) Await(alerts []*alert.Alert) {
 func (d *Dispatcher) add(a *alert.Alert) {
 	gen := d.current
 	for _, route := range gen.config.Route.Match(a.Labels) {
-		labels := groupLabels(route, a.Labels)
+		labels := route.GroupLabels(a.Labels)
 		id := groupID{route, labels.Fingerprint()}
 		if g := gen.groups[id]; g != nil {
 			g.alerts[a.Fingerprint()] = a
@@ -185,19 +185,6 @@ func (d *Dispatcher) add(a *alert.Alert) {
 		}
 		gen.running.Go(func() { d.run(gen, g, wait) })
 	}
-}
-
-func groupLabels(route *alertmanager.Route, all model.LabelSet) model.LabelSet {
-	if route.GroupByAll {
-		return maps.Clone(all)
-	}
-	set := model.LabelSet{}
-	for _, name := range route.GroupBy {
-		if value, exists := all[model.LabelName(name)]; exists {
-			set[model.LabelName(name)] = value
-		}
-	}
-	return set
 }
 
 // Update replaces the configuration. The alerts are grouped again, and what was already
@@ -320,7 +307,7 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 	var decided *sentState
 	if d.cluster != nil {
 		state := sentState{}
-		if unmuted := slices.DeleteFunc(slices.Clone(alerts), d.mutes); len(unmuted) > 0 && len(gen.mutedBy(g.id.route, now)) == 0 {
+		if unmuted := slices.DeleteFunc(slices.Clone(alerts), d.mutes); len(unmuted) > 0 && len(g.id.route.MutedBy(gen.intervals, now)) == 0 {
 			state = newSentState(unmuted, now, 0)
 		}
 		decided = &state
@@ -335,7 +322,7 @@ func (d *Dispatcher) flush(gen *generation, g *group, now time.Time) bool {
 	}
 
 	// Like in Alertmanager, alerts resolved while they are muted are forgotten.
-	if len(gen.mutedBy(g.id.route, now)) == 0 && !d.notify(gen, g, alerts, now, decided) {
+	if len(g.id.route.MutedBy(gen.intervals, now)) == 0 && !d.notify(gen, g, alerts, now, decided) {
 		return false
 	}
 
@@ -495,19 +482,6 @@ func (d *Dispatcher) routeLabels(gen *generation, g *group, alerts []*alert.Aler
 	return set
 }
 
-// mutedBy returns the names of the time intervals that mute a route.
-func (g *generation) mutedBy(route *alertmanager.Route, now time.Time) []string {
-	// The names are checked when the configuration is read.
-	var names []string
-	if len(route.ActiveTimeIntervals) > 0 {
-		if active, _ := g.intervals.ContainsTime(route.ActiveTimeIntervals, now); !active {
-			names = slices.Clone(route.ActiveTimeIntervals)
-		}
-	}
-	_, muted, _ := g.intervals.Mutes(route.MuteTimeIntervals, now)
-	return append(names, muted...)
-}
-
 // Group is the state of a group of alerts.
 type Group struct {
 	Receiver    string
@@ -549,7 +523,7 @@ func (d *Dispatcher) Groups(receiver func(name string) bool, accept func(a *aler
 		route := item.group.id.route
 		groups = append(groups, Group{
 			Receiver: route.Receiver, Labels: item.group.labels, RouteLabels: d.routeLabels(gen, item.group, all),
-			MutedBy: gen.mutedBy(route, now), Alerts: selected,
+			MutedBy: route.MutedBy(gen.intervals, now), Alerts: selected,
 		})
 	}
 	slices.SortFunc(groups, func(a, b Group) int {

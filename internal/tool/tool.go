@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 
 	"github.com/bealerted/bealerted/internal/command"
 )
@@ -39,20 +40,68 @@ Commands:
            Send a test alert to the channels of a receiver, then its end, and
            show the result of each one. --channel only tests one, such as
            'slack[0]'. --label and --annotation, repeated, change the alert.
+  alerts [--state <state>] [--receiver <name>] [--output text|json]
+         [<matcher>...]
+           List the current alerts. The state is firing, silenced, inhibited or
+           muted.
+  send-alert [--annotation <name>=<value>] [--start <time>] [--end <time>]
+             [--generator-url <address>] <label>...
+           Send an alert to the server, or its end with --end now.
+  silences [--state <state>] [--output text|json|id] [<matcher>...]
+           List the silences that have these matchers. The state is active,
+           pending, expired or all: the first two by default.
+  add-silence --comment <text> [--author <name>] [--start <time>]
+              [--for <duration> | --end <time>] <matcher>...
+           Mute the alerts that match, for 1h by default, and show the
+           identifier of the silence.
+  update-silence [--comment <text>] [--author <name>] [--start <time>]
+                 [--for <duration> | --end <time>] <id> [<matcher>...]
+           Change a silence. --for counts from now, or from its start if it is
+           later.
+  end-silence <id>...
+           End silences now.
+  import-silences <file>
+           Create the silences of a file made by "silences --output json", or by
+           amtool, unless they are already there. The file - is the standard
+           input.
+  route [--config <file>] [--alertmanager-config <file>] [--at <time>]
+        [--expect <receiver>,...] [--output text|json] <label>...
+           Tell who would be notified of an alert, without sending it. With a
+           file, the server is not used, so the silences and the inhibition do
+           not count. --expect fails if others would be notified.
+  status [--output text|json]
+           Show the state of bealerted, and fail if something is wrong.
   version, --version
-           Show the version`
+           Show the version
+
+The commands from alerts to status call a server, with these options:
+  --url <address>
+           Its address, such as http://localhost:8880, the default, or
+           unix:///run/bealerted.sock. The variable BEALERTED_URL replaces the
+           default. alerts, send-alert and the commands of the silences also
+           work with an Alertmanager.
+  --http-config-file <file>
+           The passwords and certificates, like http_config of Prometheus.
+
+A matcher is like team="db" or severity=~"page|high", a label like team=db. The
+first one can be the name of the alert alone. A time is like
+2026-01-31T08:00:00Z, or now.`
 
 // Run is a command.Runner.
 func Run(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
 	if command.IsVersion(args) {
 		return command.PrintVersion(stdout, "ba-tool", version)
 	}
-	commands := map[string]func(args []string) (int, bool){
+	commands := map[string]func(args []string) (int, bool){}
+	for name, run := range serverCommands {
+		commands[name] = func(args []string) (int, bool) { return run(ctx, newCall(name, args, version, stdout, stderr)) }
+	}
+	maps.Copy(commands, map[string]func(args []string) (int, bool){
 		"check":         func(args []string) (int, bool) { return checkCommand(args, stdout, stderr) },
 		"replay":        func(args []string) (int, bool) { return replay(ctx, args, stderr) },
 		"test-rules":    func(args []string) (int, bool) { return testRules(ctx, args, stdout, stderr) },
 		"test-receiver": func(args []string) (int, bool) { return testReceiver(ctx, args, version, stdout, stderr) },
-	}
+	})
 	if len(args) > 0 && commands[args[0]] != nil {
 		if code, ok := commands[args[0]](args[1:]); ok {
 			return code

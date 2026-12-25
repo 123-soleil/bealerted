@@ -33,7 +33,7 @@ files you already have.
 | Routing, grouping, time intervals and deduplication, like Alertmanager | Available |
 | [Notifications](https://bealerted.github.io/docs/channels.html): all the channels of Alertmanager, such as email, Slack, Microsoft Teams, PagerDuty or Jira, and twelve more, such as Matrix, SMS, Signal, Google Chat or ntfy | Available |
 | [Test of a receiver](https://bealerted.github.io/docs/channels.html#test), with a command or in ba-ui | Available |
-| Silences, with `amtool` or the API, and inhibition | Available |
+| Silences, with `ba-tool`, `amtool` or the API, and inhibition | Available |
 | Silences, alerts and notifications kept across restarts | Available |
 | [Debian and RPM packages, Docker image](https://bealerted.github.io/docs/installation.html) | Available |
 | [High availability](https://bealerted.github.io/docs/high-availability.html): instances that share silences and notify once | Available |
@@ -135,6 +135,16 @@ curl http://localhost:8880/api/v2/alerts/groups
 `ba-tool check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
+
+`ba-tool` also manages the alerts and the silences while it runs, and tells who would be
+notified of an alert, without sending it:
+
+```sh
+ba-tool alerts
+ba-tool add-silence team=db --for 2h --comment "Maintenance"
+ba-tool route HighLatency severity=page
+ba-tool status
+```
 
 While it runs, open <http://localhost:8880> to see ba-ui, its web interface.
 <http://localhost:8880/metrics> has the metrics of bealerted. After a change of the

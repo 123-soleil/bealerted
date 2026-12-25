@@ -56,14 +56,15 @@ func TestFeaturesHTTP(t *testing.T) {
 	r.signals = make(chan os.Signal)
 	startStored(t, r, withHistory, func(o *service.Options) { o.Config = filepath.Join(r.dir, "features.yml") })
 	paths := map[string][]string{
-		"web_interface":  {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test", "GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
-		"digests":        {"GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
-		"home_page":      {"GET /api/ui/v1/home"},
-		"receiver_tests": {"POST /api/ui/v1/receivers/test"},
-		"metrics":        {"GET /metrics"},
-		"http_reload":    {"POST /-/reload"},
+		"web_interface":   {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test", "GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
+		"digests":         {"GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
+		"home_page":       {"GET /api/ui/v1/home"},
+		"route_simulator": {"GET /api/bealerted/v1/route"},
+		"receiver_tests":  {"POST /api/ui/v1/receivers/test"},
+		"metrics":         {"GET /metrics"},
+		"http_reload":     {"POST /-/reload"},
 	}
-	others := []string{"GET /api/v2/alerts", "GET /api/v2/silences", "GET /api/v1/rules", "GET /-/healthy", "GET /health"}
+	others := []string{"GET /api/v2/alerts", "GET /api/v2/silences", "GET /api/v1/rules", "GET /-/healthy", "GET /health", "GET /api/bealerted/v1/status", "GET /api/bealerted/v1/datasources"}
 	var all []string
 	for _, list := range paths {
 		all = append(all, list...)

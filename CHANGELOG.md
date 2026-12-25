@@ -13,6 +13,16 @@ scripts. The Docker image has both: add `--entrypoint ba-tool`.
 New:
 
 - `ba-tool`, the first of the [programs that go with bealerted](https://bealerted.github.io/docs/programs.html).
+- `ba-tool` lists and sends alerts (`alerts`, `send-alert`), and manages the silences: `silences`,
+  `add-silence`, `update-silence`, `end-silence`, and `import-silences` to restore them or copy them
+  to another server. These commands also work with an Alertmanager.
+- `ba-tool route` and the page **Routes** of ba-ui tell who would be notified of an alert, and what
+  mutes it: a silence, another alert or a time interval. Nothing is sent. With `--config`, the
+  command reads the files instead of asking a server, and `--expect` makes it a test for a CI
+  pipeline. The feature `route_simulator` disables it.
+- `ba-tool status` shows the state of bealerted, and fails if a data source, a channel or another
+  instance has a problem.
+- API: `/api/bealerted/v1/route`, `/api/bealerted/v1/status` and `/api/bealerted/v1/datasources`.
 
 ## 0.6.1 - 2026-12-25
 

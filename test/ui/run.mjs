@@ -169,6 +169,7 @@ try {
       assert.equal(await page.js('document.activeElement.innerText.trim()'), 'Silence')
       await new Promise(resolve => setTimeout(resolve, 3000))
       await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
+      await hasNot('again: yes') // The slow answer would replace what is clicked next.
       await click('web2 is slow')
       await click('alertname: New')
       await page.js('[...document.querySelectorAll(".item .fold")].slice(-2).map(e => e.dataset.key).forEach(key => [...document.querySelectorAll(".fold")].find(e => e.dataset.key === key).click())')
@@ -422,7 +423,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
     },
     async 'disabled features'() {
       const features = (name, ...list) => file(name, `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nfeatures: {${list.map(f => f + ': false')}}\n`)
-      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'digests', 'history', 'receiver_tests', 'datasource_checks', 'http_reload'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'digests', 'history', 'receiver_tests', 'datasource_checks', 'http_reload', 'route_simulator'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
       await page.go(less + '/ba-ui/')
       await has('Alerts/groups') // The next page is the first one.
       assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Silences', 'Data sources', 'Notifiers', 'Status'])
@@ -437,7 +438,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await has('webhook[0]')
       await hasNot('Send a test')
       await visit(less, 'status')
-      await has('datasource_checks, digests, history, home_page, http_reload, receiver_tests')
+      await has('datasource_checks, digests, history, home_page, http_reload, receiver_tests, route_simulator')
       await hasNot('Reload the configuration')
     },
     async 'notifiers: channels in error'() {
@@ -509,6 +510,37 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       await has('Nothing changed: ')
       fs.writeFileSync(rules, content)
       await shot('status')
+    },
+    async 'routes: who is notified, nothing sent'() {
+      await visit(base, 'routes')
+      await has('Nothing is sent')
+      await fill('Labels of the alert', 'HighLatency, team="db"')
+      await has('Notified: team')
+      await has('alertname: HighLatency')
+      await has('after 1h, then at most every 5m, repeated every 4h')
+      await shot('routes')
+      await fill('Labels of the alert', 'a b')
+      await has('Write the labels like')
+      await fill('Labels of the alert', 'team=~"db"')
+      await has('is not a label')
+      // From an alert, whose labels may be anything.
+      await visit(base, 'alerts?filter=' + encodeURIComponent('alertname="Attack"'))
+      await has('alertname: Attack')
+      await click('alertname: Attack', 'main')
+      await click('Attack', '.items')
+      await click('Who is notified', 'main')
+      await has('Notified: team')
+      assert.ok((await page.js('document.querySelector("main input[type=search]").value')).includes(JSON.stringify(attack)))
+      assert.equal(await page.js('document.title'), 'Routes - ba-ui')
+      const silence = { matchers: [{ name: 'host', value: attack, isRegex: false }], startsAt: new Date(), endsAt: new Date(Date.now() + 60000), createdBy: 'tester', comment: attack }
+      const { silenceID } = await (await fetch(base + '/api/v2/silences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(silence) })).json()
+      await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
+      await has('Notified: nobody')
+      await has('tester: ' + attack)
+      await shot('routes-muted')
+      await fetch(base + '/api/v2/silence/' + silenceID, { method: 'DELETE' })
+      await visit(alone, 'routes')
+      await page.until(`!document.querySelector('#nav').innerText.includes('Routes') && document.querySelector('#nav').children.length > 0`)
     },
     async 'digests'() {
       const digests = await start('--storage-path', 'digests', '--alertmanager-config', routing, '--config', file('digests.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}]

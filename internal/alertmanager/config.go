@@ -413,6 +413,28 @@ func (p *parser) http(n *yaml.Node) *commoncfg.HTTPClientConfig {
 	return c
 }
 
+// LoadHTTP reads a file with HTTP settings, such as basic_auth and tls_config, in the format
+// of http_config.
+func LoadHTTP(path string) (*commoncfg.HTTPClientConfig, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{Parser: document.NewParser(path), directory: filepath.Dir(path)}
+	result := &commoncfg.DefaultHTTPClientConfig
+	documents := 0
+	p.Read(data, func(root *yaml.Node) {
+		if documents++; documents > 1 {
+			p.Errorf(root, "want a single YAML document")
+			return
+		}
+		if c := p.http(root); c != nil {
+			result = c
+		}
+	})
+	return result, p.Err()
+}
+
 func (p *parser) tls(n *yaml.Node, what string) *commoncfg.TLSConfig {
 	if document.IsNull(document.Resolve(n)) {
 		return nil
