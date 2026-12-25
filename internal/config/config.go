@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/discovery"
@@ -163,7 +164,7 @@ var ruleFields = []string{
 func (p *parser) config(root *yaml.Node) {
 	var (
 		sources, alertmanagers, remoteWrite, externalLabels, relabeling, features *yaml.Node
-		ruleFiles, ruleTemplates, web, storage, cluster, digests                  *yaml.Node
+		ruleFiles, ruleTemplates, web, storage, others, digests                   *yaml.Node
 		externalURL                                                               string
 	)
 	interval := document.Duration(defaultInterval)
@@ -184,7 +185,7 @@ func (p *parser) config(root *yaml.Node) {
 		"rule_templates":        &ruleTemplates,
 		"web":                   &web,
 		"storage":               &storage,
-		"cluster":               &cluster,
+		"cluster":               &others,
 		"digests":               &digests,
 		"log_notifications":     &p.result.Settings.LogNotifications,
 	}
@@ -196,7 +197,7 @@ func (p *parser) config(root *yaml.Node) {
 	p.result.RuleFiles, p.result.RuleTemplates = p.paths(ruleFiles, "rule_files"), p.paths(ruleTemplates, "rule_templates")
 	p.result.Settings.Section = webconfig.ParseSection(p.Parser, p.directory, web)
 	p.storage(storage)
-	p.cluster(cluster)
+	p.result.Settings.Cluster = cluster.Parse(p.Parser, others, p.path, "http://bealerted-2:8880")
 	p.digests(digests)
 	if interval <= 0 {
 		p.Errorf(found["evaluation_interval"], "evaluation_interval must be positive")
@@ -209,7 +210,7 @@ func (p *parser) config(root *yaml.Node) {
 	p.result.AlertRelabel = relabel.Parse(p.Parser, relabeling, "alert_relabel_configs")
 	p.result.External = template.External{Labels: p.Names(externalLabels, "label", nil)}
 	if externalURL != "" {
-		u, err := BaseAddress(externalURL)
+		u, err := httpclient.BaseAddress(externalURL)
 		if err != nil {
 			p.Errorf(found["external_url"], "invalid external_url, want an address such as https://alerts.example.com/path")
 		} else {

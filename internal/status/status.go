@@ -19,6 +19,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/storage"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -74,6 +75,10 @@ type status struct {
 	// loop reads ba-incident and tells the subscribers, until stop.
 	loop sync.WaitGroup
 	stop context.CancelFunc
+	// cluster is nil if there is only one instance. sharing are its goroutines.
+	cluster *cluster.Cluster[position, changes]
+	sharing sync.WaitGroup
+	joined  bool
 
 	mu      sync.Mutex
 	current *Config
@@ -84,11 +89,17 @@ type status struct {
 	published   *published
 	silentSince time.Time
 	// corrections are found by the name of the product. Some may be over.
-	corrections map[string]Correction
+	corrections map[string]decision
 	// states are the last ones, by the name of the product.
 	states map[string]string
 	// worksSince tells since when nothing points to a problem, for the products without any.
 	worksSince map[string]time.Time
+	// seq is the number of the last change that the other instances can know.
+	seq uint64
+	// toldElsewhere is when another instance told a subscriber for the last time.
+	toldElsewhere time.Time
+	// unsaved tells that subscriptions of the other instances are not on the disk yet.
+	unsaved bool
 	// subscriptions are never nil. told and failed count the messages to the subscribers.
 	subscriptions subscriptions
 	told, failed  uint64
@@ -98,7 +109,7 @@ type status struct {
 }
 
 func newStatus(host program.Host) program.Service[*Config] {
-	s := &status{Host: host, files: web.NewFiles(embedded), states: map[string]string{}, subscriptions: subscriptions{Waiting: map[string]subscriber{}}}
+	s := &status{Host: host, files: web.NewFiles(embedded), states: map[string]string{}, subscriptions: newSubscriptions()}
 	s.watcher = watch.New(host.Log, s.render)
 	return s
 }
@@ -112,8 +123,13 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 	if err := s.open(c); err != nil {
 		return err
 	}
-	if err := s.prepareKey(c); err != nil {
+	if err := s.join(c); err != nil {
 		return err
+	}
+	if s.cluster == nil { // Otherwise, another instance may have the key.
+		if err := s.prepareKey(c); err != nil {
+			return err
+		}
 	}
 	if err := s.watcher.Update(ctx, c.Config, func() {
 		if s.stop != nil {
@@ -130,6 +146,7 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 		return err
 	}
 	s.forget(c)
+	s.share(ctx)
 	ctx, s.stop = context.WithCancel(ctx)
 	if client != nil {
 		s.loop.Go(func() { s.follow(ctx, c.Incidents, client, c.Refresh) })
@@ -145,15 +162,15 @@ func (s *status) open(c *Config) error {
 	switch {
 	case s.storagePath != "" && s.storagePath != c.StoragePath:
 		return errors.New("a restart is needed to change storage_path")
-	case s.storagePath != "" || c.Users == nil && s.Web.Users() == 0 && c.Subscriptions == nil && !subscriptionsLeft(c.StoragePath):
+	case s.storagePath != "" || c.Users == nil && s.Web.Users() == 0 && c.Subscriptions == nil && len(c.Cluster.Peers) == 0 && !subscriptionsLeft(c.StoragePath):
 		return nil
 	}
 	directory, err := storage.Open(c.StoragePath)
 	if err != nil {
 		return err
 	}
-	kept := subscriptions{Waiting: map[string]subscriber{}}
-	var corrections map[string]Correction
+	kept := newSubscriptions()
+	var corrections map[string]decision
 	_, err = directory.Read(correctionsFile, &corrections)
 	if err == nil {
 		_, err = directory.Read(subscriptionsFile, &kept)
@@ -164,6 +181,7 @@ func (s *status) open(c *Config) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.corrections, s.subscriptions = corrections, kept
+	s.number()
 	s.storage, s.storagePath = directory, c.StoragePath
 	return nil
 }
@@ -172,6 +190,7 @@ func (s *status) open(c *Config) error {
 func (s *status) Wait() {
 	s.watcher.Wait()
 	s.loop.Wait()
+	s.sharing.Wait()
 	if s.storage != nil {
 		if err := s.storage.Close(); err != nil {
 			s.Log.Error("the storage is not closed", "error", err)
@@ -229,8 +248,8 @@ func (s *status) write() {
 		r := p.evaluate(s.known, now)
 		calm := p.calm(s.known)
 		member := TeamProduct{Computed: r.state, Cause: r.cause}
-		if correction, exists := s.corrections[p.Name]; exists && !correction.over(now) {
-			r, member.Correction, calm = correction.apply(r), &correction, true
+		if d := s.corrections[p.Name]; !d.over(now) {
+			r, member.Correction, calm = d.Correction.apply(r), d.Correction, true
 		}
 		if before := s.states[p.Name]; before != "" && before != r.state {
 			s.Log.Info("the state of a product changes", "product", p.Name, "before", watch.OneLine(before), "after", watch.OneLine(r.state), "cause", watch.OneLine(r.cause))
@@ -309,8 +328,16 @@ func (s *status) Private(r *http.Request) bool {
 	return (r.URL.Path == Path || r.URL.Path == subscribePath) && !s.Public(r)
 }
 
+// Internal implements program.Internal: the token of the cluster protects this address.
+func (s *status) Internal(r *http.Request) bool {
+	return s.cluster != nil && r.URL.Path == cluster.Path
+}
+
 // Handle implements program.Service.
 func (s *status) Handle(mux *http.ServeMux) {
+	if s.cluster != nil {
+		mux.Handle("GET "+cluster.Path, s.cluster)
+	}
 	mux.Handle("GET /{$}", web.Redirect(Path))
 	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
 	mux.HandleFunc("GET "+Path+"{$}", s.serve(func() web.File { return s.page }))

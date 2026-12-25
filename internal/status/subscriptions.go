@@ -2,6 +2,7 @@ package status
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,9 +40,44 @@ const (
 // subscriptions are what the program keeps of the customers until it tells them.
 type subscriptions struct {
 	// Key identifies the program for the push services.
-	Key webpush.Key `json:"key,omitzero"`
-	// Waiting has one element by product and address.
+	Key identity `json:"key,omitzero"`
+	// Waiting has one element by product and address. Its keys are random: see removal.
 	Waiting map[string]subscriber `json:"waiting"`
+	// Removed are those who were told, or who will never be. This has nothing about them, and only
+	// tells the other instances.
+	Removed map[string]removal `json:"removed"`
+}
+
+// identity is the key for the push services.
+type identity struct {
+	Key webpush.Key `json:"key"`
+	// CreatedAt decides between the instances of a cluster: the first one wins, as browsers may
+	// know it already.
+	CreatedAt time.Time `json:"createdAt"`
+	seq       uint64
+}
+
+// removal is when a subscriber was removed.
+type removal struct {
+	At  time.Time `json:"at"`
+	seq uint64
+}
+
+// memory is how long the program remembers what is removed, for an instance that was stopped.
+const memory = 30 * 24 * time.Hour
+
+func newSubscriptions() subscriptions {
+	return subscriptions{Waiting: map[string]subscriber{}, Removed: map[string]removal{}}
+}
+
+// find returns the key of a subscriber with the same address, or an empty text.
+func (s subscriptions) find(one subscriber) string {
+	for id, other := range s.Waiting {
+		if other.who() == one.who() {
+			return id
+		}
+	}
+	return ""
 }
 
 func (s subscriptions) count(product string) int {
@@ -65,10 +101,11 @@ type subscriber struct {
 	FailingSince time.Time `json:"failingSince,omitzero"`
 	// next is when to try again.
 	next time.Time
+	seq  uint64
 }
 
-// id is the same for the same person and the same product.
-func (s subscriber) id() string {
+// who is the same for the same person and the same product.
+func (s subscriber) who() string {
 	if s.Push != nil {
 		return s.Product + " " + s.Push.Endpoint
 	}
@@ -94,8 +131,8 @@ func (s *status) offer() *offer {
 		return nil
 	}
 	o := &offer{Email: c.Email != nil}
-	if c.Browser {
-		o.Key, _ = s.subscriptions.Key.Public() // The key is valid: it was read or created here.
+	if c.Browser && !s.subscriptions.Key.Key.IsZero() {
+		o.Key, _ = s.subscriptions.Key.Key.Public() // The key is valid: it was read or created here.
 	}
 	return o
 }
@@ -107,22 +144,43 @@ func (s *status) changeSubscriptions(change func(*subscriptions) (save bool)) er
 	defer s.changing.Unlock()
 	s.mu.Lock()
 	save := change(&s.subscriptions)
-	kept := subscriptions{s.subscriptions.Key, maps.Clone(s.subscriptions.Waiting)}
+	now := time.Now()
+	maps.DeleteFunc(s.subscriptions.Removed, func(_ string, r removal) bool { return now.Sub(r.At) > memory })
+	kept := subscriptions{s.subscriptions.Key, maps.Clone(s.subscriptions.Waiting), maps.Clone(s.subscriptions.Removed)}
+	s.unsaved = s.unsaved && !save
 	s.mu.Unlock()
+	s.cluster.Changed()
 	if !save {
 		return nil
 	}
-	return s.storage.Write(subscriptionsFile, time.Now(), kept)
+	return s.storage.Write(subscriptionsFile, now, kept)
 }
 
-// prepareKey creates the key for the push services, once.
+// remove forgets a subscriber, for all the instances. The lock must be held.
+func (s *status) remove(id string) {
+	s.seq++
+	delete(s.subscriptions.Waiting, id)
+	s.subscriptions.Removed[id] = removal{time.Now().UTC(), s.seq}
+}
+
+// prepareKey creates the key for the push services, once in the life of the page.
 func (s *status) prepareKey(c *Config) error {
-	if c.Subscriptions == nil || !c.Subscriptions.Browser || !s.subscriptions.Key.IsZero() {
+	if c.Subscriptions == nil || !c.Subscriptions.Browser || !s.key().IsZero() {
 		return nil
 	}
 	key, err := webpush.NewKey()
 	if err == nil {
-		err = s.changeSubscriptions(func(all *subscriptions) bool { all.Key = key; return true })
+		err = s.changeSubscriptions(func(all *subscriptions) bool {
+			if !all.Key.Key.IsZero() { // Another instance just gave its own.
+				return false
+			}
+			s.seq++
+			all.Key = identity{key, time.Now().UTC(), s.seq}
+			if s.current != nil {
+				s.write() // The page has the key.
+			}
+			return true
+		})
 	}
 	if err != nil {
 		return fmt.Errorf("subscriptions: %w", err)
@@ -197,11 +255,12 @@ func (s *status) subscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, answer := http.StatusAccepted, ""
-	id := one.id()
+	id := rand.Text()
 	var before *subscriber
 	err = s.changeSubscriptions(func(all *subscriptions) bool {
 		known := slices.ContainsFunc(s.current.Products, func(p Product) bool { return p.Name == one.Product })
-		old, exists := all.Waiting[id]
+		same := all.find(one)
+		old, exists := all.Waiting[same]
 		switch {
 		case !known:
 			status, answer = http.StatusNotFound, "this product is not in the configuration"
@@ -211,8 +270,10 @@ func (s *status) subscribe(w http.ResponseWriter, r *http.Request) {
 			status, answer = http.StatusServiceUnavailable, "too many people wait already"
 		default:
 			if exists {
-				before = &old
+				before, id = &old, same
 			}
+			s.seq++
+			one.seq = s.seq
 			all.Waiting[id] = one
 			return true
 		}
@@ -221,7 +282,11 @@ func (s *status) subscribe(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.Log.Error("a subscription is not saved", "error", err)
 		_ = s.changeSubscriptions(func(all *subscriptions) bool {
-			if delete(all.Waiting, id); before != nil {
+			if before == nil {
+				s.remove(id)
+			} else {
+				s.seq++
+				before.seq = s.seq
 				all.Waiting[id] = *before
 			}
 			return false
@@ -240,6 +305,13 @@ func (s *status) subscribe(w http.ResponseWriter, r *http.Request) {
 
 // tell sends the messages, until the end of the context.
 func (s *status) tell(ctx context.Context, c *Config) {
+	if s.cluster != nil {
+		select {
+		case <-s.cluster.Ready(): // Until then, others may have told the same people.
+		case <-ctx.Done():
+			return
+		}
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -276,11 +348,15 @@ func (s *status) tellAll(ctx context.Context, c *Config) {
 	for i := range c.Products {
 		products[c.Products[i].Name] = &c.Products[i]
 	}
-	var due []subscriber
+	rank := 0
+	if s.cluster != nil {
+		rank = s.cluster.Status().Position
+	}
+	due := map[string]subscriber{}
 	s.mu.Lock()
-	for _, one := range s.subscriptions.Waiting {
-		if !now.Before(one.next) && s.works(products[one.Product], now) {
-			due = append(due, one)
+	for id, one := range s.subscriptions.Waiting {
+		if p := products[one.Product]; p != nil && !now.Before(one.next) && s.works(p, now) && s.turn(p, rank, c, now) {
+			due[id] = one
 		}
 	}
 	s.mu.Unlock()
@@ -288,20 +364,20 @@ func (s *status) tellAll(ctx context.Context, c *Config) {
 		return
 	}
 	state := &round{down: map[string]error{}, sent: map[string]int{}, saved: now}
-	queue := make(chan subscriber)
+	queue := make(chan string)
 	var workers sync.WaitGroup
 	for range min(maxTogether, len(due)) {
 		workers.Go(func() {
-			for one := range queue {
-				s.tellOne(ctx, c, products[one.Product], one, state)
+			for id := range queue {
+				s.tellOne(ctx, c, products[due[id].Product], id, due[id], state)
 			}
 		})
 	}
-	for _, one := range due {
+	for id := range due {
 		if ctx.Err() != nil {
 			break
 		}
-		queue <- one
+		queue <- id
 	}
 	close(queue)
 	workers.Wait()
@@ -317,12 +393,14 @@ func (s *status) tellAll(ctx context.Context, c *Config) {
 }
 
 // tellOne sends one message, then forgets who receives it.
-func (s *status) tellOne(ctx context.Context, c *Config, p *Product, one subscriber, state *round) {
+func (s *status) tellOne(ctx context.Context, c *Config, p *Product, id string, one subscriber, state *round) {
 	s.mu.Lock()
-	// It may be broken again since the start of the round, which can be long.
+	// The product may be broken again since the start of the round, which can be long, or another
+	// instance may have told the same person.
 	works := s.works(p, time.Now())
+	_, waits := s.subscriptions.Waiting[id]
 	s.mu.Unlock()
-	if !works {
+	if !works || !waits {
 		return
 	}
 	channel := one.channel()
@@ -372,8 +450,10 @@ func (s *status) tellOne(ctx context.Context, c *Config, p *Product, one subscri
 		} else if tried {
 			s.failed++
 		}
-		if delete(all.Waiting, one.id()); !gone {
-			all.Waiting[one.id()] = one
+		if gone {
+			s.remove(id)
+		} else if _, waits := all.Waiting[id]; waits {
+			all.Waiting[id] = one
 		}
 		return save
 	})
@@ -382,7 +462,7 @@ func (s *status) tellOne(ctx context.Context, c *Config, p *Product, one subscri
 func (s *status) key() webpush.Key {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.subscriptions.Key
+	return s.subscriptions.Key.Key
 }
 
 func (s *status) since(product string) time.Time {

@@ -14,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -42,7 +43,9 @@ type Config struct {
 	Incidents *Incidents
 	// Subscriptions is nil if the customers cannot ask to be told.
 	Subscriptions *Subscriptions
-	Web           webconfig.Section
+	// Cluster has the other instances of ba-status, if any.
+	Cluster cluster.Config
+	Web     webconfig.Section
 }
 
 // Product is something that the customers use.
@@ -164,7 +167,8 @@ func (c *Config) Accounts() *accounts.Config { return c.Users }
 // Check implements program.Config.
 func (c *Config) Check() error {
 	_, err := c.Incidents.client()
-	return errors.Join(c.Config.Check(), err, c.Subscriptions.check())
+	_, clusterErr := c.clusterOptions()
+	return errors.Join(c.Config.Check(), err, c.Subscriptions.check(), clusterErr)
 }
 
 // Summary implements program.Config.
@@ -180,9 +184,9 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var products, page, users, incidents, subscriptions, section *yaml.Node
+		var products, page, users, incidents, subscriptions, others, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "incidents": &incidents, "subscriptions": &subscriptions, "storage_path": &c.StoragePath, "web": &section}
+		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "incidents": &incidents, "subscriptions": &subscriptions, "cluster": &others, "storage_path": &c.StoragePath, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
@@ -190,6 +194,7 @@ func Load(path string) (*Config, error) {
 		c.Incidents = parseIncidents(p, directory, incidents)
 		c.Page = parsePage(p, page, c.Incidents != nil, !document.IsNull(document.Resolve(subscriptions)))
 		c.Subscriptions = parseSubscriptions(p, directory, subscriptions)
+		c.Cluster = parseCluster(p, directory, others)
 		c.Users = accounts.Parse(p, users)
 		if c.StoragePath == "" {
 			c.StoragePath = defaultStorage

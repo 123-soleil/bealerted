@@ -99,7 +99,7 @@ type Service struct {
 	// digests sends summaries of the history. It is nil without history or dispatcher.
 	digests *digest.Runner
 	// cluster is nil if this instance is alone.
-	cluster  *cluster.Cluster
+	cluster  *cluster.Cluster[Position, Changes]
 	received struct{ firing, resolved, invalid atomic.Uint64 }
 
 	// reloading is held during a reload.

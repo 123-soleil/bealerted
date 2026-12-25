@@ -382,6 +382,9 @@ accounts: # optional: who can correct the page
   users:
     - { name: alice, password_hash: "$2y$10$...", role: editor }
     - { name: bob, password_hash: "$2y$10$..." } # a viewer only reads
+cluster: # optional: the other instances of ba-status
+  peers: [http://ba-status-1:8884, http://ba-status-2:8884] # this one may be in the list
+  token_file: cluster-token.txt # required, the same for all
 storage_path: ba-status-data # by default, next to this file: the corrections and the subscriptions
 web:
   listen: localhost:8884
@@ -426,6 +429,13 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
   Limit the requests to `/ba-status/subscriptions` in your proxy.
 - For the browsers, ba-status only connects to the push services of Google, Mozilla, Microsoft and Apple.
   They cannot read the messages. Do not lose `subscriptions.json`: it has the key that the browsers know.
+- With `cluster`, several instances behind a load balancer show the same page. Each one reads the
+  servers and has its own storage; they share the corrections and the subscriptions. Only one instance
+  tells a subscriber, and the next one does it if the first one stops or cannot. If the instances cannot
+  talk to each other, a subscriber may be told twice rather than never.
+- What the instances share has the addresses of the subscribers: use `https` or a private network
+  between them, and do not open `/api/cluster/` to the internet. The team page logs in to one instance: a
+  load balancer must keep each member of the team on the same one.
 - With `public: false`, the page of the customers asks for one of these accounts too.
 
 ## Fully open source

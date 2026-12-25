@@ -38,7 +38,7 @@ type runOptions struct {
 	logNotifications                      bool
 	retention, notifierRetention          model.Duration
 	peers                                 []string
-	cluster                               config.Cluster
+	cluster                               cluster.Config
 	// set has the names of the options that are given.
 	set map[string]bool
 }
@@ -91,7 +91,7 @@ func runCommand(ctx context.Context, args []string, version string, stderr io.Wr
 		return wrong(errors.New("--templates needs --config: they are the templates of the rules"))
 	}
 	for _, text := range o.peers {
-		u, err := config.BaseAddress(text)
+		u, err := httpclient.BaseAddress(text)
 		if err != nil {
 			return wrong(errors.New("invalid --cluster-peer, want an address such as http://bealerted-2:8880"))
 		}

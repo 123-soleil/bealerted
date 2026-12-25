@@ -12,6 +12,7 @@ import (
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/config"
+	"github.com/bealerted/bealerted/internal/httpclient"
 )
 
 // testReceiver returns false if the command line is wrong.
@@ -70,7 +71,7 @@ func try(ctx context.Context, configFile, file, name string, trial channels.Tria
 			return nil, fmt.Errorf("%s has no receivers", configFile)
 		}
 		if address := configuration.External.URL; address != "" {
-			if options.ExternalURL, err = config.BaseAddress(address); err != nil {
+			if options.ExternalURL, err = httpclient.BaseAddress(address); err != nil {
 				return nil, err
 			}
 		}

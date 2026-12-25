@@ -37,6 +37,8 @@ type board struct {
 	logs         *safeBuffer
 	client       *http.Client
 	user, passwd string
+	// stop returns once the program has stopped.
+	stop func()
 }
 
 func startBoard(t *testing.T, servers string, more ...string) *board {
@@ -52,14 +54,19 @@ func startProgram(t *testing.T, run command.Runner, servers string, more ...stri
 	}
 	address := l.Addr().String()
 	_ = l.Close()
+	return startProgramAt(t, run, address, servers, more...)
+}
+
+func startProgramAt(t *testing.T, run command.Runner, address, servers string, more ...string) *board {
+	t.Helper()
 	b := &board{t: t, config: filepath.Join(t.TempDir(), "board.yml"), url: "http://" + address, logs: &safeBuffer{}, client: &http.Client{Timeout: 5 * time.Second}}
 	b.configure(servers, more...)
-	stop := runInBackground(func(ctx context.Context) {
+	b.stop = runInBackground(func(ctx context.Context) {
 		if code := run(ctx, []string{"run", "--config", b.config}, "1.2.3", io.Discard, b.logs); code != 0 {
 			t.Errorf("code %d: %s", code, b.logs)
 		}
 	})
-	t.Cleanup(stop)
+	t.Cleanup(b.stop)
 	waitFor(t, "start", func() bool { return strings.Contains(b.logs.String(), "msg=started") })
 	return b
 }

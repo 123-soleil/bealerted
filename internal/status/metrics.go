@@ -2,7 +2,7 @@ package status
 
 import "github.com/prometheus/client_golang/prometheus"
 
-type descriptions struct{ incidentsUp, subscriptions, messages *prometheus.Desc }
+type descriptions struct{ incidentsUp, subscriptions, messages, position, peer *prometheus.Desc }
 
 func newDescriptions(prefix string) descriptions {
 	describe := func(name, help string, labels ...string) *prometheus.Desc {
@@ -12,6 +12,8 @@ func newDescriptions(prefix string) descriptions {
 		describe("incidents_up", "Whether ba-incident answered to the last request."),
 		describe("subscriptions", "Customers who wait to know that a product works again.", "product"),
 		describe("subscription_messages_total", "Messages to the customers, by result. One that failed is sent again later.", "result"),
+		describe("cluster_position", "Rank of this instance to tell the subscribers, from 0."),
+		describe("cluster_peer_up", "Whether the instance of the cluster answers.", "peer"),
 	}
 }
 
@@ -28,12 +30,25 @@ func (m metrics) Describe(descs chan<- *prometheus.Desc) {
 	descs <- m.incidentsUp
 	descs <- m.subscriptions
 	descs <- m.messages
+	descs <- m.position
+	descs <- m.peer
 }
 
 // Collect implements prometheus.Collector.
 func (m metrics) Collect(values chan<- prometheus.Metric) {
 	m.Collector.Collect(values)
 	s := m.status
+	if s.cluster != nil {
+		status := s.cluster.Status()
+		values <- prometheus.MustNewConstMetric(m.position, prometheus.GaugeValue, float64(status.Position))
+		for _, peer := range status.Peers {
+			up := 0.0
+			if peer.Running {
+				up = 1
+			}
+			values <- prometheus.MustNewConstMetric(m.peer, prometheus.GaugeValue, up, peer.Address)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.current.Incidents != nil {

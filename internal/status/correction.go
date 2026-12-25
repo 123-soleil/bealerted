@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -164,36 +165,72 @@ func (s *status) correct(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// decision is the last choice of the team about a product.
+type decision struct {
+	// Correction is nil if the last choice was to remove it.
+	Correction *Correction `json:"correction"`
+	// ChangedAt decides between the instances of a cluster: the last one wins.
+	ChangedAt time.Time `json:"changedAt"`
+	// seq is the number of the change, for the other instances.
+	seq uint64
+}
+
+func (d decision) over(now time.Time) bool { return d.Correction == nil || d.Correction.over(now) }
+
+// after tells whether a decision replaces another one. All the instances agree, even if two
+// decisions have the same time.
+func (d decision) after(other decision) bool {
+	if !d.ChangedAt.Equal(other.ChangedAt) {
+		return d.ChangedAt.After(other.ChangedAt)
+	}
+	ours, _ := json.Marshal(d.Correction)
+	theirs, _ := json.Marshal(other.Correction)
+	return string(ours) > string(theirs)
+}
+
 // setCorrection saves the corrections, then uses them. It removes the one of the product if c is
 // nil, and tells whether the product exists.
 func (s *status) setCorrection(product string, c *Correction, now time.Time) (bool, error) {
 	s.changing.Lock()
 	defer s.changing.Unlock()
 	s.mu.Lock()
-	next := map[string]Correction{}
-	known := false
-	for i := range s.current.Products {
-		name := s.current.Products[i].Name
-		known = known || name == product
-		if old, exists := s.corrections[name]; exists && !old.over(now) {
-			next[name] = old
-		}
-	}
+	known := slices.ContainsFunc(s.current.Products, func(p Product) bool { return p.Name == product })
+	next := maps.Clone(s.corrections)
 	s.mu.Unlock()
 	if !known {
 		return false, nil
 	}
-	if c == nil {
-		delete(next, product)
-	} else {
-		next[product] = *c
+	if next == nil {
+		next = map[string]decision{}
 	}
+	// It is after the one that it replaces, even if the clocks of the instances differ.
+	d := decision{Correction: c, ChangedAt: now.UTC()}
+	if old := next[product].ChangedAt; !d.ChangedAt.After(old) {
+		d.ChangedAt = old.Add(time.Nanosecond)
+	}
+	next[product] = d
+	return true, s.useCorrections(next, now, product)
+}
+
+// useCorrections saves the corrections, then uses them. The names are those of the products that
+// changed. The lock changing must be held.
+func (s *status) useCorrections(next map[string]decision, now time.Time, names ...string) error {
+	// An instance that was stopped for less than this time must not bring the old ones back.
+	maps.DeleteFunc(next, func(_ string, d decision) bool { return d.over(now) && now.Sub(d.ChangedAt) > memory })
 	if err := s.storage.Write(correctionsFile, now, next); err != nil {
-		return true, err
+		return err
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	for _, name := range names {
+		if d, exists := next[name]; exists {
+			s.seq++
+			d.seq = s.seq
+			next[name] = d
+		}
+	}
 	s.corrections = next
 	s.write()
-	return true, nil
+	s.mu.Unlock()
+	s.cluster.Changed()
+	return nil
 }
