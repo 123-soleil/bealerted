@@ -6,7 +6,7 @@ set -e
 case "${1:-}" in
 remove | 0)
 	if [ -d /run/systemd/system ]; then
-		systemctl disable --now ba-dashboard.service ba-display.service || true
+		systemctl disable --now ba-dashboard.service ba-display.service ba-incident.service || true
 	fi
 	;;
 esac

@@ -104,7 +104,7 @@ screens:
 	if got := cards(v); got[0] != "Disk critical 2 team=infra paris outdated" || v.Servers[0].Since.IsZero() {
 		t.Errorf("outage: %q, %+v", got, v.Servers)
 	}
-	if _, body := b.ask("GET", "/api/ba-display/v1/screens/all"); strings.Contains(body, "127.0.0.1") || strings.Contains(body, "500") {
+	if _, body := b.ask("GET", "/api/ba-display/v1/screens/all"); strings.Contains(body, "127.0.0.1") || strings.Contains(body, "HTTP status") {
 		t.Errorf("the screen shows the error: %s", body)
 	}
 }

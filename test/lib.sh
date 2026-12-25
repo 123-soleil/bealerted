@@ -64,6 +64,15 @@ dashboard_configuration() { # <name of the server> <address>
 }
 page() { curl -fsS --max-time 5 "$DASHBOARD/api/ba-dashboard/v1/alerts"; }
 shows() { grep -qF "$1" <<<"$(page)"; }
+# ba-incident
+INCIDENT=http://127.0.0.1:18884
+incident_configuration() { # <name of the server> <address> <directory of the backups>
+	printf 'servers: [{name: %s, url: "%s"}]\nrefresh_interval: 1s\nbackups: {directory: "%s"}\nweb: {listen: "127.0.0.1:18884"%s}\n' "$1" "$2" "$3" "${INCIDENT_SOCKET:+, socket: $INCIDENT_SOCKET}"
+}
+incident_api() { # <path> [body]
+	curl -fsS --max-time 5 ${2:+-H 'Content-Type: application/json' -d "$2"} "$INCIDENT/api/ba-incident/v1/$1"
+}
+incident_shows() { grep -qF "$2" <<<"$(incident_api "$1")"; }
 # ba-display
 DISPLAY_URL=http://127.0.0.1:18883
 display_configuration() { # <name of the server> <address>

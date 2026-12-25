@@ -14,7 +14,8 @@ description: |
   ba-dashboard is a web page with the alerts of one or several bealerted.
   ba-display shows them on screens, without scrolling nor clicks, and in
   widgets and images for other web pages.
-  ba-incident is the log of the response to incidents.
+  ba-incident is the log of the response to incidents. It also plans the
+  maintenances.
 homepage: https://bealerted.github.io
 license: AGPL-3.0-or-later
 
@@ -47,6 +48,15 @@ contents:
     dst: /usr/lib/sysusers.d/ba-display.conf
     file_info: { mode: 0644 }
   - dst: /etc/ba-display
+    type: dir
+    file_info: { mode: 0755 }
+  - src: deploy/systemd/ba-incident.service
+    dst: /usr/lib/systemd/system/ba-incident.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/ba-incident.conf
+    dst: /usr/lib/sysusers.d/ba-incident.conf
+    file_info: { mode: 0644 }
+  - dst: /etc/ba-incident
     type: dir
     file_info: { mode: 0755 }
   - src: LICENSE

@@ -1,0 +1,57 @@
+[Unit]
+Description=Log of the response to incidents, from the alerts of bealerted
+Documentation=https://bealerted.github.io/docs/ba-incident.html
+After=network-online.target bealerted.service mysql.service mariadb.service postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ba-incident
+Group=ba-incident
+ExecStart=/usr/bin/ba-incident run --config /etc/ba-incident/ba-incident.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+# It waits for the answer to the public messages.
+TimeoutStopSec=60s
+
+# The SQLite database, unless the configuration has another one.
+StateDirectory=ba-incident
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ba-incident
+# For the Unix socket, if the configuration has one.
+RuntimeDirectory=ba-incident
+UMask=0077
+
+# No privilege, and a read-only system except the database and, if it exists at the start, the
+# usual directory for the backups. For another one, add its ReadWritePaths with "systemctl edit".
+ReadWritePaths=-/var/backups/ba-incident
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target
