@@ -173,7 +173,7 @@ func (s *status) write() {
 			r, member.Correction = correction.apply(r), &correction
 		}
 		if before := s.states[p.Name]; before != "" && before != r.state {
-			s.Log.Info("the state of a product changes", "product", p.Name, "before", before, "after", r.state, "cause", r.cause)
+			s.Log.Info("the state of a product changes", "product", p.Name, "before", watch.OneLine(before), "after", watch.OneLine(r.state), "cause", watch.OneLine(r.cause))
 		}
 		states[p.Name] = r.state
 		member.ProductView = ProductView{p.Name, p.Title, p.Description, r.state, r.since.UTC().Truncate(time.Second)}
