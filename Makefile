@@ -35,9 +35,10 @@ package: ## Build the Debian and RPM packages of bin/, in dist/
 	done; done
 
 .PHONY: image
-image: ## Build the Docker images bealerted:dev and ba-dashboard:dev
+image: ## Build the Docker images bealerted:dev, ba-dashboard:dev and ba-display:dev
 	docker build -t bealerted:dev --build-arg VERSION=$(VERSION) .
 	docker build -t ba-dashboard:dev --target ba-dashboard --build-arg VERSION=$(VERSION) .
+	docker build -t ba-display:dev --target ba-display --build-arg VERSION=$(VERSION) .
 
 .PHONY: test
 test: ## Run the tests with the race detector

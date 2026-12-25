@@ -61,7 +61,8 @@ another program of the package.
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
-also has `ba-tool`, and `ba-dashboard` has its own, `ghcr.io/bealerted/ba-dashboard`.
+also has `ba-tool`. `ba-dashboard` and `ba-display` have their own, `ghcr.io/bealerted/ba-dashboard`
+and `ghcr.io/bealerted/ba-display`.
 
 ### ba-dashboard
 
@@ -156,6 +157,9 @@ sudo install -m 0640 -g ba-display ba-display.yml /etc/ba-display/
 sudo systemctl enable --now ba-display
 sudo usermod -aG bealerted ba-display # only to use the Unix socket of bealerted, then restart
 ```
+
+The image `ghcr.io/bealerted/ba-display` reads the same file. There is an
+[example for Docker Compose](deploy/docker/ba-display.yml).
 
 To use a widget and an image in another page:
 

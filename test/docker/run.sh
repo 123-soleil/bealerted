@@ -2,17 +2,19 @@
 # Checks the images the way the documentation runs them: without privileges, on a read-only
 # system. It needs Docker, curl and python3.
 #
-#   test/docker/run.sh <image of bealerted> <image of ba-dashboard>
+#   test/docker/run.sh <image of bealerted> <image of ba-dashboard> <image of ba-display>
 set -euo pipefail
 
-IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard>}
-DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard>}
+IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
+DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
+DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
 NAME=bealerted-image-test
 DASHBOARD_NAME=ba-dashboard-image-test
+DISPLAY_NAME=ba-display-image-test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; }
-trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; }
+trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
@@ -20,8 +22,11 @@ version=$(docker run --rm "$IMAGE" --version)
 [ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
-[ "$(docker run --rm "$DASHBOARD_IMAGE" --version)" = "ba-dashboard ${version#* }" ] || fail "ba-dashboard has another version"
-[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$DASHBOARD_IMAGE")" = "${version#* } 65532:65532" ] || fail "wrong version or user of ba-dashboard"
+for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE"; do
+	title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$name")
+	[ "$(docker run --rm "$name" --version)" = "$title ${version#* }" ] || fail "$name has another version"
+	[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$name")" = "${version#* } 65532:65532" ] || fail "wrong version or user of $name"
+done
 
 step "Start"
 mkdir "$WORK/config"
@@ -66,8 +71,23 @@ mv "$WORK/dashboard/new" "$WORK/dashboard/ba-dashboard.yml"
 docker kill -s HUP "$DASHBOARD_NAME" >/dev/null
 wait_for "new configuration of ba-dashboard" shows '"renamed"'
 
+step "ba-display"
+mkdir "$WORK/display"
+chmod 0755 "$WORK/display"
+display_configuration here "http://127.0.0.1:18880" >"$WORK/display/ba-display.yml"
+chmod 0644 "$WORK/display/ba-display.yml"
+docker run -d --name "$DISPLAY_NAME" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+	-v "$WORK/display:/etc/ba-display:ro" "$DISPLAY_IMAGE" >/dev/null
+wait_for "the muted alert is counted" screen_shows '"muted":1'
+image_shows "state: 1 alert" || fail "wrong image" # The other one is not muted.
+display_configuration renamed "http://127.0.0.1:18880" >"$WORK/display/new"
+chmod 0644 "$WORK/display/new"
+mv "$WORK/display/new" "$WORK/display/ba-display.yml"
+docker kill -s HUP "$DISPLAY_NAME" >/dev/null
+wait_for "new configuration of ba-display" screen_shows '"renamed"'
+
 step "Stop"
-for name in "$DASHBOARD_NAME" "$NAME"; do
+for name in "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
 	docker stop -t 60 "$name" >/dev/null
 	code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 	[ "$code" = 0 ] || fail "exit code $code of $name"
