@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/service"
 )
 
@@ -36,7 +35,7 @@ receivers:
 func testReceiver(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	code = cli.Run(context.Background(), append([]string{"test-receiver"}, args...), "1", &out, &errs)
+	code = runProgram(context.Background(), append([]string{"test-receiver"}, args...), "1", &out, &errs)
 	return code, out.String(), errs.String()
 }
 
@@ -119,7 +118,7 @@ func TestCLITestReceiver(t *testing.T) {
 		"invalid --external-url": append(config, "--external-url", "a", "ops"),
 		"Usage":                  config,
 		"Usage: ":                {"ops"},
-		"Usage: bealerted":       append(config, "ops", "incidents"),
+		"Usage: ba-tool":       append(config, "ops", "incidents"),
 		"not defined":            append(config, "--unknown", "ops"),
 	} {
 		if code, _, stderr := testReceiver(t, args...); code != 2 || !strings.Contains(stderr, want) {

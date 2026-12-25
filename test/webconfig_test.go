@@ -26,7 +26,6 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/service"
 	"github.com/bealerted/bealerted/internal/webconfig"
@@ -598,7 +597,7 @@ func TestWebCLI(t *testing.T) {
 	} {
 		var output bytes.Buffer
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if code := cli.Run(ctx, tt.args, "", &output, &output); code != tt.code || !strings.Contains(output.String(), tt.want) {
+		if code := runProgram(ctx, tt.args, "", &output, &output); code != tt.code || !strings.Contains(output.String(), tt.want) {
 			t.Errorf("%v: exit code = %d: %s", tt.args, code, &output)
 		}
 		cancel()

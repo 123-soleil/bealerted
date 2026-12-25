@@ -3,6 +3,17 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+**Before an upgrade:** the commands `check`, `replay`, `test-rules` and `test-receiver` are now
+in a program of their own, `ba-tool`, with the same options. Install the package `ba-utils`, or
+download the archive `ba-utils`, and replace `bealerted check` with `ba-tool check` in your
+scripts. The Docker image has both: add `--entrypoint ba-tool`.
+
+New:
+
+- `ba-tool`, the first of the [programs that go with bealerted](https://bealerted.github.io/docs/programs.html).
+
 ## 0.6.1 - 2026-12-25
 
 Fixes found by a review of all the code, mostly about restarts, a test of the digests, and

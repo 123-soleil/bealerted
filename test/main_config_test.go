@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/service"
 )
@@ -275,7 +274,7 @@ receivers: [{name: ops, webhook_configs: [{url: '` + chat.URL + `'}]}]
 `
 	conf := writeRules(t, dir, "bealerted.yml", content)
 	var stdout, stderr bytes.Buffer
-	if code := cli.Run(context.Background(), []string{"check", "--config", conf}, "", &stdout, &stderr); code != 0 {
+	if code := runProgram(context.Background(), []string{"check", "--config", conf}, "", &stdout, &stderr); code != 0 {
 		t.Fatalf("check: code %d: %s", code, &stderr)
 	}
 	for _, want := range []string{"HTTPS: false, users: 1", "routes: 1, receivers: 1", "data sources: 1", "t.tmpl: valid", "r.yml: valid, groups: 1, rules: 1"} {
@@ -411,12 +410,12 @@ func TestMainConfigCommandLine(t *testing.T) {
 		{[]string{"test-receiver", "--config", filepath.Join(dir, "nothing"), "a"}, 1, "no such file"},
 	} {
 		var stderr bytes.Buffer
-		if code := cli.Run(context.Background(), tt.args, "", io.Discard, &stderr); code != tt.code || !strings.Contains(stderr.String(), tt.want) {
+		if code := runProgram(context.Background(), tt.args, "", io.Discard, &stderr); code != tt.code || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("%v: code %d: %s, want %d, %q", tt.args, code, &stderr, tt.code, tt.want)
 		}
 	}
 	var stdout bytes.Buffer
-	cli.Run(context.Background(), []string{"check", "--config", both, "--alertmanager-config", am}, "", &stdout, io.Discard)
+	runProgram(context.Background(), []string{"check", "--config", both, "--alertmanager-config", am}, "", &stdout, io.Discard)
 	for _, want := range []string{both + " with " + am + ": valid, routes: 1", am + `: receiver "a" is not used, ` + both + " replaces it", am + ": route is not used", rule + ": valid"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("no %q in %s", want, &stdout)

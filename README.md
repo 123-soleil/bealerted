@@ -57,7 +57,7 @@ Download the package or the archive of your system from the
 For example, on Debian or Ubuntu:
 
 ```sh
-sudo apt install ./bealerted_*_amd64.deb
+sudo apt install ./bealerted_*_amd64.deb ./ba-utils_*_amd64.deb
 bealerted --version
 ```
 
@@ -66,7 +66,7 @@ To build from source instead, you need Go 1.26.12 or later, `make` and `git`:
 ```sh
 git clone https://github.com/bealerted/bealerted.git
 cd bealerted
-make build # bin/bealerted
+make build # bin/bealerted and bin/ba-tool
 ```
 
 Describe your servers in `bealerted.yml`:
@@ -113,7 +113,7 @@ groups:
 Check both files, then evaluate the rules:
 
 ```sh
-bealerted check --config bealerted.yml
+ba-tool check --config bealerted.yml
 bealerted run --config bealerted.yml
 ```
 
@@ -127,12 +127,12 @@ the configuration, whose content has priority. Try it first next to your Alertma
 `--log-notifications` logs the notifications instead of sending them.
 
 ```sh
-bealerted check --alertmanager-config alertmanager.yml
+ba-tool check --alertmanager-config alertmanager.yml
 bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
 
-`check` reports every problem with its line and column, and exits with 1 if there
+`ba-tool check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.
 

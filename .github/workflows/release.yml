@@ -78,7 +78,7 @@ jobs:
 
       # make build: static binary (CGO_ENABLED=0), -trimpath, version
       # information injected like a local build.
-      - name: Build binary
+      - name: Build binaries
         env:
           GOOS: ${{ matrix.goos }}
           GOARCH: ${{ matrix.goarch }}
@@ -86,14 +86,16 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: make build licenses VERSION="${TAG#v}"
 
-      - name: Package tar.gz (binary, documentation, deploy/)
+      - name: Package tar.gz (bealerted with deploy/, and ba-utils)
         env:
-          ARCHIVE: bealerted_${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.suffix }}.tar.gz
+          TARGET: ${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.suffix }}
         run: |
-          mkdir -p package
+          mkdir -p package utils dist
           cp -R bin/bealerted bin/THIRD_PARTY_LICENSES README.md CHANGELOG.md LICENSE deploy package/
-          mkdir -p dist
-          tar -czf "dist/$ARCHIVE" -C package .
+          tar -czf "dist/bealerted_$TARGET.tar.gz" -C package .
+          cp bin/ba-* README.md CHANGELOG.md LICENSE utils/
+          cp bin/THIRD_PARTY_LICENSES.ba-utils utils/THIRD_PARTY_LICENSES
+          tar -czf "dist/ba-utils_$TARGET.tar.gz" -C utils .
 
       - name: Debian and RPM packages
         if: matrix.package

@@ -1,4 +1,4 @@
-package cli
+package tool
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func testReceiver(ctx context.Context, args []string, version string, stdout, st
 		return 0, false
 	}
 	// The default is the address that "run" has by default.
-	address, err := externalAddress(*external, defaultListen)
+	address, err := config.ExternalAddress(*external, config.DefaultListen)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 2, true

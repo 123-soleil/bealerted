@@ -15,6 +15,7 @@ trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/d
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
 [ "$version" = "bealerted $(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")" ] || fail "the version is $version"
+[ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
 
@@ -23,7 +24,7 @@ mkdir "$WORK/config"
 chmod 0755 "$WORK" "$WORK/config"
 configuration before >"$WORK/config/bealerted.yml"
 chmod 0644 "$WORK/config/bealerted.yml"
-docker run --rm -v "$WORK/config:/etc/bealerted:ro" "$IMAGE" check --config /etc/bealerted/bealerted.yml
+docker run --rm -v "$WORK/config:/etc/bealerted:ro" --entrypoint ba-tool "$IMAGE" check --config /etc/bealerted/bealerted.yml
 receiver
 docker run -d --name "$NAME" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
 	-v "$WORK/config:/etc/bealerted:ro" -v "$NAME:/var/lib/bealerted" \

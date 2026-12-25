@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/service"
 )
@@ -188,7 +187,7 @@ func TestFeaturesCommand(t *testing.T) {
 		{[]string{"run", "--alertmanager-config", am, "--config", only, "--listen", ""}, 1, "--listen must have an address"},
 	} {
 		var stderr bytes.Buffer
-		if code := cli.Run(context.Background(), tt.args, "", io.Discard, &stderr); code != tt.code || !strings.Contains(stderr.String(), tt.want) {
+		if code := runProgram(context.Background(), tt.args, "", io.Discard, &stderr); code != tt.code || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("%v: code %d: %s", tt.args, code, stderr.String())
 		}
 	}

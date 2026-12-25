@@ -22,7 +22,7 @@ You need Go 1.26.12 or later, `make`, and a C compiler for the race detector.
 
 | Path                  | Content                               |
 | --------------------- | ------------------------------------- |
-| `cmd/bealerted/`      | Entry point, without business logic   |
+| `cmd/<program>/`      | Entry points, without business logic  |
 | `internal/<feature>/` | Code of each feature                  |
 | `test/`               | Test suites                           |
 | `packaging/`, `deploy/` | Packages, service and Docker files  |

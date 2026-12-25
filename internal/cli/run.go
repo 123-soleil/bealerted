@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -18,6 +16,7 @@ import (
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/cluster"
+	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/service"
@@ -25,10 +24,8 @@ import (
 )
 
 const (
-	defaultListen            = "localhost:8880"
 	defaultSocketMode        = 0o660
 	defaultStorage           = "data"
-	defaultHistoryRetention  = 90 * 24 * time.Hour
 	defaultNotifierRetention = 30 * 24 * time.Hour
 )
 
@@ -65,7 +62,7 @@ func runCommand(ctx context.Context, args []string, version string, stderr io.Wr
 	flags.StringVar(&o.listen, "listen", "", "")
 	flags.StringVar(&o.socket, "socket", "", "")
 	flags.StringVar(&o.storage, "storage-path", "", "")
-	o.templates = repeated(flags, "templates")
+	o.templates = command.Repeated(flags, "templates")
 	flags.BoolVar(&o.logNotifications, "log-notifications", false, "")
 	flags.Var(&o.retention, "history-retention", "")
 	flags.Var(&o.notifierRetention, "notifier-retention", "")
@@ -116,7 +113,7 @@ func runCommand(ctx context.Context, args []string, version string, stderr io.Wr
 	}
 	notifies := c.Sections != nil || o.alertmanagerFile != ""
 	settings := o.settings(c.Settings, notifies)
-	externalURL, err := externalAddress(o.external, *settings.Listen)
+	externalURL, err := config.ExternalAddress(o.external, *settings.Listen)
 	if err == nil {
 		err = o.check(settings, notifies)
 	}
@@ -148,7 +145,7 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 	if !notifies {
 		storage = "" // Only the history would use it.
 	}
-	replace("listen", &s.Listen, o.listen, defaultListen)
+	replace("listen", &s.Listen, o.listen, config.DefaultListen)
 	if o.set["socket"] {
 		s.Socket = o.socket
 	}
@@ -164,7 +161,7 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 		}
 		*target = &byDefault
 	}
-	keep("history-retention", &s.HistoryRetention, o.retention, defaultHistoryRetention)
+	keep("history-retention", &s.HistoryRetention, o.retention, config.DefaultHistoryRetention)
 	keep("notifier-retention", &s.NotifierRetention, o.notifierRetention, defaultNotifierRetention)
 	if o.set["web-config-file"] {
 		s.WebFile, s.WebInline = o.webFile, false
@@ -195,8 +192,6 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 	return s
 }
 
-var errLoggingCluster = errors.New("a cluster cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
-
 // check reports the settings that cannot be used together, wherever they come from.
 func (o *runOptions) check(s config.Settings, notifies bool) error {
 	const routes = "route and receivers in the configuration, or --alertmanager-config"
@@ -217,33 +212,13 @@ func (o *runOptions) check(s config.Settings, notifies bool) error {
 	case !notifies:
 		return errors.New("a cluster needs " + routes + ": instances that only evaluate rules have nothing to share")
 	case s.LogNotifications:
-		return errLoggingCluster
+		return config.ErrLoggingCluster
 	case *s.Listen == "" && s.Socket == "":
 		return errors.New("a cluster needs --listen, or listen in the section web, for the other instances")
 	case c.PeerTimeout < time.Second:
 		return errors.New("--cluster-peer-timeout must be at least 1s")
 	}
 	return nil
-}
-
-// externalAddress returns the address of bealerted for the people. By default, it is the
-// name of the machine with the port of the API, like in Alertmanager.
-func externalAddress(text, listen string) (*url.URL, error) {
-	if text != "" {
-		u, err := config.BaseAddress(text)
-		if err != nil {
-			return nil, errors.New("invalid --external-url, want an address such as https://alerts.example.com/path")
-		}
-		return u, nil
-	}
-	host, err := os.Hostname()
-	if err != nil {
-		host = "localhost"
-	}
-	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
-		host = net.JoinHostPort(host, port)
-	}
-	return &url.URL{Scheme: "http", Host: host}, nil
 }
 
 // run starts the service. Guessed tells that the external address is not an option of the user.
@@ -261,7 +236,7 @@ func run(ctx context.Context, options service.Options, settings config.Settings,
 		return fail(errors.New("without rules, --listen must have an address to receive alerts, or --socket a path"))
 	}
 	var err error
-	if options.Web, err = loadWeb(options.Config, settings, log); err != nil {
+	if options.Web, err = webconfig.LoadFor(options.Config, settings.WebFile, settings.WebInline, log); err != nil {
 		return fail(err)
 	}
 	if guessed && options.Web.TLS() {
@@ -287,15 +262,4 @@ func run(ctx context.Context, options service.Options, settings config.Settings,
 	}
 	s.Run(ctx, reload, listeners...)
 	return 0
-}
-
-// loadWeb returns nil if nothing protects the API.
-func loadWeb(configFile string, settings config.Settings, log *slog.Logger) (*webconfig.Web, error) {
-	switch {
-	case settings.WebFile != "":
-		return webconfig.Load(settings.WebFile, log)
-	case settings.WebInline:
-		return webconfig.LoadSection(configFile, "web", log)
-	}
-	return nil, nil //nolint:nilnil // A nil Web protects nothing.
 }

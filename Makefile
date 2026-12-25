@@ -1,4 +1,6 @@
+# The service, and the programs of the package ba-utils.
 BINARY  := bealerted
+UTILS   := ba-tool
 BIN_DIR := bin
 VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//'),dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -10,13 +12,14 @@ help: ## Show this help
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 .PHONY: build
-build: ## Build a static binary into bin/
-	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/$(BINARY) ./cmd/$(BINARY)
+build: ## Build the static binaries into bin/
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/ $(addprefix ./cmd/,$(BINARY) $(UTILS))
 
 .PHONY: licenses
 licenses: ## Write the licenses of the dependencies into bin/
 	@mkdir -p $(BIN_DIR)
-	./packaging/licenses.sh > $(BIN_DIR)/THIRD_PARTY_LICENSES
+	./packaging/licenses.sh $(BINARY) > $(BIN_DIR)/THIRD_PARTY_LICENSES
+	./packaging/licenses.sh $(UTILS) > $(BIN_DIR)/THIRD_PARTY_LICENSES.ba-utils
 
 # A package needs a version with numbers, which a commit without tag does not have.
 PACKAGE_ARCH    ?= $(shell go env GOARCH)
@@ -24,12 +27,12 @@ PACKAGE_VERSION ?= $(or $(shell echo '$(VERSION)' | grep -E '^v?[0-9]+\.[0-9]+\.
 NFPM            := github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.49.2
 
 .PHONY: package
-package: ## Put bin/bealerted in Debian and RPM packages, in dist/
+package: ## Build the Debian and RPM packages of bin/, in dist/
 	@mkdir -p dist
-	@for format in deb rpm; do \
+	@for name in bealerted ba-utils; do for format in deb rpm; do \
 		PACKAGE_ARCH=$(PACKAGE_ARCH) PACKAGE_VERSION=$(PACKAGE_VERSION) GOOS= GOARCH= GOARM= \
-			go run $(NFPM) package -f packaging/nfpm.yaml -p $$format -t dist/ || exit 1; \
-	done
+			go run $(NFPM) package -f packaging/$$name.yaml -p $$format -t dist/ || exit 1; \
+	done; done
 
 .PHONY: image
 image: ## Build the Docker image bealerted:dev

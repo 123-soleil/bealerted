@@ -2,10 +2,11 @@
 # Checks the Debian package under a real systemd. It installs the package and removes it:
 # run it as root on a machine that can be thrown away, such as a runner of the CI.
 #
-#   sudo test/systemd/run.sh <package>
+#   sudo test/systemd/run.sh <package of bealerted> <package of ba-utils>
 set -euo pipefail
 
-PACKAGE=$(realpath "${1:?usage: run.sh <package>}")
+PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
+UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
 logs() { journalctl -u bealerted --no-pager -n 100; }
@@ -16,7 +17,7 @@ if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ]; then
 fi
 
 step "Install"
-apt-get install -y "$PACKAGE"
+apt-get install -y "$PACKAGE" "$UTILS"
 id bealerted
 if systemctl is-active --quiet bealerted; then fail "it starts without a configuration"; fi
 
@@ -24,6 +25,7 @@ step "Start"
 SOCKET=/run/bealerted/bealerted.sock
 configuration before >"$WORK/bealerted.yml"
 install -m 0640 -g bealerted "$WORK/bealerted.yml" /etc/bealerted/bealerted.yml
+ba-tool check --config /etc/bealerted/bealerted.yml
 echo '# Changed' >>/etc/default/bealerted
 receiver
 systemctl enable --now bealerted
@@ -55,6 +57,8 @@ sleep 3
 notifications 1
 
 step "Remove"
+apt-get remove -y ba-utils
+healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
 [ -e /var/lib/bealerted/data/silences.json ] || fail "the state is lost"
