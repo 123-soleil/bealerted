@@ -131,6 +131,11 @@ func (s *Store) Since(changes uint64) ([]*Silence, uint64) {
 	return list, s.changes
 }
 
+// usable tells whether a silence that comes from another instance or from a file is complete.
+func (s *Silence) usable() bool {
+	return s != nil && s.ID != "" && len(s.Matchers) > 0 && !slices.Contains(s.Matchers, nil)
+}
+
 // Merge takes the silences of another store that are newer, and returns them.
 func (s *Store) Merge(silences []*Silence) []*Silence {
 	now := time.Now()
@@ -138,7 +143,7 @@ func (s *Store) Merge(silences []*Silence) []*Silence {
 	defer s.mu.Unlock()
 	var merged []*Silence
 	for _, one := range silences {
-		if one == nil || one.ID == "" || len(one.Matchers) == 0 || one.forgotten(now) {
+		if !one.usable() || one.forgotten(now) {
 			continue
 		}
 		if i := s.index(one.ID); i < 0 {
@@ -164,8 +169,8 @@ func (s *Store) All() []*Silence {
 // Restore replaces the silences by those of a previous run.
 func (s *Store) Restore(silences []*Silence) {
 	s.mu.Lock()
-	s.silences = slices.Clone(silences)
-	for _, one := range silences {
+	s.silences = slices.DeleteFunc(slices.Clone(silences), func(one *Silence) bool { return !one.usable() })
+	for _, one := range s.silences {
 		s.changed(one.ID)
 	}
 	s.mu.Unlock()

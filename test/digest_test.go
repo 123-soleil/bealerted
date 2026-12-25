@@ -755,6 +755,17 @@ func TestDigestService(t *testing.T) {
 	if got := server.all()[i].body; got["total"] != 1.0 || got["name"] != "soon" || got["title"] != "soon: 1 alert, 1 still firing" {
 		t.Errorf("digest = %v", got)
 	}
+	if status, body := r.send("POST", "/api/ui/v1/digests/test", `{"name": "soon", "channel": "webhook[0]"}`); status != 200 || !strings.Contains(body, `"name":"webhook[0]","sentAt":"`) {
+		t.Errorf("test: status %d: %s", status, body)
+	}
+	if all := server.all(); !slices.ContainsFunc(all, func(c chatRequest) bool { return c.body["title"] == "[TEST] soon: 1 alert, 1 still firing" }) {
+		t.Errorf("no test among %v", all)
+	}
+	for body, want := range map[string]int{`{"name": "x"}`: 404, `{`: 400, `{"name": "soon", "channel": "slack[0]"}`: 400} {
+		if status, _ := r.send("POST", "/api/ui/v1/digests/test", body); status != want {
+			t.Errorf("test %s: status %d, want %d", body, status, want)
+		}
+	}
 	for body, want := range map[string]int{`{"name": "x"}`: 404, `{`: 400} {
 		if status, _ := r.send("POST", "/api/ui/v1/digests/send", body); status != want {
 			t.Errorf("%s: status %d, want %d", body, status, want)
@@ -763,6 +774,19 @@ func TestDigestService(t *testing.T) {
 	if _, body := r.request("GET", "/metrics"); !strings.Contains(body, `bealerted_digest_last_run_timestamp_seconds{digest="soon"}`) {
 		t.Error("no metric")
 	}
+	// A digest is saved as soon as a reload adds it, to know that it is missed after a crash.
+	r.write("b.yml", strings.Replace(routing, "[{", "[{name: added, schedule: '0 0 1 1 *', receiver: ops, period: 1h}, {", 1))
+	r.reload()
+	if content, err := os.ReadFile(filepath.Join(r.dir, "state", "digests.json")); err != nil || !strings.Contains(string(content), `"added"`) {
+		t.Errorf("stored = %s, %v", content, err)
+	}
+	r.write("b.yml", strings.Replace(routing, "digests:", "features: {receiver_tests: false}\ndigests:", 1))
+	r.reload()
+	if status, _ := r.send("POST", "/api/ui/v1/digests/test", `{"name": "soon"}`); status != 404 {
+		t.Errorf("disabled test: status %d", status)
+	}
+	r.write("b.yml", routing)
+	r.reload()
 	r.stop()
 
 	// A digest that was due during a stop is sent at the start, once.

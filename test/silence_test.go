@@ -553,3 +553,19 @@ func TestMutedNotifications(t *testing.T) {
 		t.Error("the silence is lost")
 	}
 }
+
+// Another instance may have a defect: what it sends must not stop this one.
+func TestSilenceIncomplete(t *testing.T) {
+	broken := func() *silence.Silence {
+		return &silence.Silence{ID: "a", Matchers: amlabels.Matchers{nil}, StartsAt: time.Now().Add(-time.Hour), EndsAt: time.Now().Add(time.Hour)}
+	}
+	s := &silence.Store{}
+	if merged := s.Merge([]*silence.Silence{broken(), nil}); len(merged) != 0 {
+		t.Errorf("merged = %v", merged)
+	}
+	s.Restore([]*silence.Silence{broken(), nil})
+	if all := s.All(); len(all) != 0 {
+		t.Errorf("silences = %v", all)
+	}
+	s.MutedBy(model.LabelSet{"a": "b"}, time.Now())
+}

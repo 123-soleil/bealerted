@@ -89,7 +89,7 @@ class Page {
 
   draw() {
     if (!this.data) return
-    const key = document.activeElement?.dataset.key
+    const restore = keepFocus(this.content)
     let content
     try {
       content = this.view.draw(this, this.data)
@@ -99,7 +99,29 @@ class Page {
     }
     hideTip()
     this.content.replaceChildren(...content.flat(Infinity).filter(Boolean))
-    if (key) [...this.content.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)?.focus({ preventScroll: true })
+    restore()
+  }
+}
+
+// keepFocus returns a function that gives the focus back to the same control, once the content is
+// new: the one with its key, or else at the same place of the same opened line.
+function keepFocus(content) {
+  const active = document.activeElement
+  if (!active || !content.contains(active)) return () => {}
+  const byKey = key => [...content.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)
+  const controls = area => [...area.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+  const { key } = active.dataset
+  const line = key ? undefined : active.closest('.open')
+  const lineKey = line?.querySelector('[data-key]')?.dataset.key
+  const place = controls(line ?? content).indexOf(active), text = active.textContent
+  return () => {
+    let next = key && byKey(key)
+    if (!key) {
+      const head = lineKey && byKey(lineKey)
+      const all = controls(head?.parentElement ?? content)
+      next = all[place]?.textContent === text ? all[place] : all.find(e => text && e.textContent === text) ?? head
+    }
+    next?.focus({ preventScroll: true })
   }
 }
 

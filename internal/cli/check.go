@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
@@ -61,6 +63,15 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 	if sections != nil || *alertmanagerFile != "" {
 		routing = c.routing(sections, *configFile, *alertmanagerFile)
 	}
+	if configuration != nil && configErr == nil {
+		c.cluster(configuration.Settings)
+	}
+	if routing != nil {
+		// It reads the certificates of the channels.
+		if _, err := channels.New(routing, channels.Options{ExternalURL: &url.URL{Scheme: "http", Host: "localhost"}, Log: slog.New(slog.DiscardHandler)}, nil); err != nil {
+			c.problem(err)
+		}
+	}
 	if configErr != nil {
 		c.problem(configErr) // Rules cannot be checked without their data sources.
 	} else {
@@ -97,6 +108,19 @@ func (c *checker) web(configFile, webFile string, configuration *config.Config, 
 			file = configFile
 		}
 		c.valid("%s: valid, HTTPS: %t, users: %d", file, web.TLS(), web.Users())
+	}
+}
+
+// cluster checks what the command line of run cannot complete.
+func (c *checker) cluster(s config.Settings) {
+	if len(s.Cluster.Peers) > 0 && s.LogNotifications {
+		c.problem(errLoggingCluster)
+	}
+	if _, err := s.Cluster.TLS.Load(); err != nil {
+		c.problem(err)
+	}
+	if _, err := s.Cluster.PeerToken(); err != nil {
+		c.problem(err)
 	}
 }
 

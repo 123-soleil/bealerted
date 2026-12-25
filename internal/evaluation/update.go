@@ -112,6 +112,7 @@ func (g *Group) adopt(old *Group, next *Engine) {
 			return sameName(a, b) && a.config.Expr == b.config.Expr && maps.Equal(a.config.Labels, b.config.Labels)
 		},
 		func(a, b *entry) bool { return sameName(a, b) && a.config.Expr == b.config.Expr },
+		func(a, b *entry) bool { return sameName(a, b) && maps.Equal(a.config.Labels, b.config.Labels) },
 		sameName,
 	)
 	kept := map[*entry]bool{}
@@ -121,7 +122,7 @@ func (g *Group) adopt(old *Group, next *Engine) {
 			continue
 		}
 		kept[p] = true
-		rule.status = p.status
+		rule.status, rule.evaluated = p.status, p.evaluated
 		if rule.recording != nil {
 			rule.recording.last, rule.recording.lastAt = p.recording.last, p.recording.lastAt
 			continue

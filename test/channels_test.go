@@ -801,6 +801,10 @@ func TestSlackMessages(t *testing.T) {
 		"none":   {"", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.postMessage #a  "}},
 		"update": {"update_message: true", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.update C1 1.2 "}},
 		"thread": {"post_updates_to_thread: true", nil, []string{"/api/chat.postMessage #a  ", "/api/chat.postMessage C1  1.2"}},
+		"update, the message was deleted": {
+			"update_message: true, post_updates_to_thread: true", []func(w http.ResponseWriter){posted, chatAnswer(200, `{"ok": false, "error": "message_not_found"}`, "Content-Type", "application/json"), chatAnswer(500, ""), posted},
+			[]string{"/api/chat.postMessage #a  ", "/api/chat.update C1 1.2 ", "/api/chat.postMessage #a  ", "/api/chat.postMessage #a  "},
+		},
 		"both, the second one fails once": {
 			"update_message: true, post_updates_to_thread: true", []func(w http.ResponseWriter){posted, posted, chatAnswer(500, ""), posted},
 			[]string{"/api/chat.postMessage #a  ", "/api/chat.update C1 1.2 ", "/api/chat.postMessage C1  1.2", "/api/chat.postMessage C1  1.2"},
@@ -1001,6 +1005,17 @@ func TestChannelRedirects(t *testing.T) {
 			if final, err := send(status); err != nil || len(final.all()) != 1 {
 				t.Errorf("%s, %d: error = %v, %d requests", name, status, err, len(final.all()))
 			}
+		}
+	}
+	// A token does not go to another server.
+	for name, settings := range map[string]string{
+		"gotify": "gotify_configs: [{token: a, url: SERVER}]", "rocketchat": "rocketchat_configs: [{token_id: a, token: b, channel: c, api_url: SERVER}]",
+	} {
+		final := newChatServer(t)
+		server := newChatServer(t, chatAnswer(307, "", "Location", strings.Replace(final.URL, "127.0.0.1", "localhost", 1)))
+		err := newChatNotifier(t, strings.ReplaceAll(settings, "SERVER", server.URL)).send(5 * time.Second)
+		if err == nil || !strings.Contains(err.Error(), "must not receive the token") || len(final.all()) != 0 {
+			t.Errorf("%s: error = %v, %d requests", name, err, len(final.all()))
 		}
 	}
 	loop := newChatServer(t, chatAnswer(307, "", "Location", "/again"))

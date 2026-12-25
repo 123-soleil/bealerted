@@ -348,6 +348,9 @@ func (s *Service) Reload(ctx context.Context) error {
 		s.inhibitor.Update(files.routing.InhibitRules)
 		s.dispatcher.Update(files.routing, s.sender(set))
 	}
+	if err == nil && s.digests != nil {
+		defer s.persistence.saveDigests() // Once the lock is released, as it writes on the disk.
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reloadFailed = err != nil

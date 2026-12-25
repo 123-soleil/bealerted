@@ -472,7 +472,7 @@ func TestAlertRestore(t *testing.T) {
 		if got := storage.texts(); len(got) != 0 {
 			t.Errorf("series = %q, want none: the alert may be active", got)
 		}
-		g.Eval(context.Background(), evalTime)
+		g.Eval(context.Background(), evalTime.Add(time.Second))
 		if got := states(g); got != "a:f10 b:p0 c:p0 " {
 			t.Errorf("states = %s", got)
 		}

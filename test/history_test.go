@@ -484,3 +484,68 @@ func TestHistoryRules(t *testing.T) {
 		t.Errorf("status = %s", body)
 	}
 }
+
+// The alerts that fire are given together, so that none is given twice, or missed, if it ends
+// between two pages.
+func TestHistoryAllFiring(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := openHistory(t, t.TempDir())
+		h.add("old", 0, time.Second)
+		time.Sleep(time.Minute)
+		h.fill(5)
+		for i := range 5 {
+			h.add(fmt.Sprint("F", i), time.Minute, 2*time.Minute)
+		}
+		seen := map[string]int{}
+		q := history.Query{Firing: true, Resolved: true, Limit: 2, AllFiring: true}
+		for {
+			page := h.list(q)
+			for _, a := range page.Alerts {
+				seen[string(a.Labels["alertname"])+a.StartsAt.String()]++
+			}
+			if q.Cursor == "" && len(page.Alerts) < 5 {
+				t.Errorf("first page: %d alerts, want all those that fire", len(page.Alerts))
+			}
+			if q.Cursor = page.Next; q.Cursor == "" {
+				break
+			}
+			time.Sleep(2 * time.Minute) // They end.
+			h.flush()
+		}
+		if len(seen) != 11 {
+			t.Errorf("%d alerts, want 11: %v", len(seen), seen)
+		}
+		for name, count := range seen {
+			if count != 1 {
+				t.Errorf("%s is given %d times", name, count)
+			}
+		}
+	})
+}
+
+// The retention must make room even if nothing can be written.
+func TestHistoryFullDisk(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		directory := t.TempDir()
+		h := openHistory(t, directory, func(o *history.Options) { o.Retention = 48 * time.Hour })
+		h.add("A", 0, time.Second)
+		time.Sleep(time.Minute)
+		h.flush()
+		files, err := filepath.Glob(filepath.Join(directory, "*.jsonl"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("files = %v, %v", files, err)
+		}
+		time.Sleep(100 * time.Hour)
+		// A directory with the name of the next file: it cannot be written.
+		if err := os.Mkdir(filepath.Join(directory, fmt.Sprintf("%d.jsonl", time.Now().UnixMilli())), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		h.add("B", 100*time.Hour, 100*time.Hour)
+		if err := h.Flush(); err == nil {
+			t.Error("no error")
+		}
+		if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
+			t.Errorf("the old file remains: %v", err)
+		}
+	})
+}

@@ -3,6 +3,7 @@ package history
 
 import (
 	"cmp"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -171,7 +172,11 @@ func newAlert(a *occurrence, end time.Time) Alert {
 func (s *Store) Flush() error {
 	s.flushing.Lock()
 	defer s.flushing.Unlock()
-	now := time.Now()
+	return s.flush(time.Now())
+}
+
+// flush is Flush at a given time. The caller holds flushing.
+func (s *Store) flush(now time.Time) error {
 	s.mu.Lock()
 	var over []*occurrence
 	for _, a := range s.firing {
@@ -195,8 +200,6 @@ func (s *Store) Flush() error {
 		s.unsaved = append(list[written:len(list):len(list)], s.unsaved...)
 		s.mu.Unlock()
 	}
-	if err != nil {
-		return err
-	}
-	return s.log.clean(now.Add(-s.options.Retention))
+	// Even after an error: it makes room on a full disk.
+	return errors.Join(err, s.log.clean(now.Add(-s.options.Retention)))
 }

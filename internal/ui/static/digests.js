@@ -37,7 +37,8 @@ function digestItem(page, r) {
     name: [r.name, h('small', {}, `The last ${duration(r.period)}, to ${r.receiver}`), errorsOf(last).map(([name, error]) => h('small', { class: 'failure' }, name + error))],
     badges: [h('span', {}, `next in ${until(r.next)}`), badge(titles[state], states[state] ?? 'muted')],
     content: () => h('div', { class: 'details' },
-      h('div', { class: 'actions' }, button('Preview', () => preview(r)), !page.status.logNotifications && button('Send now', () => sendForm(r))),
+      h('div', { class: 'actions' }, button('Preview', () => preview(r)), !page.status.logNotifications && [
+        !page.status.disabled.includes('receiver_tests') && button('Send a test', () => testForm(r)), button('Send now', () => sendForm(r))]),
       facts([
         ['Next', `${time(r.next)}, in ${until(r.next)}`],
         ['Schedule', h('code', {}, r.schedule), ` ${r.timezone === 'Local' ? 'time zone of the server' : r.timezone}`],
@@ -67,21 +68,31 @@ function preview(r) {
     e => content.replaceChildren(h('p', { class: 'failure' }, e.message)))
 }
 
-function sendForm(r) {
+const sendForm = r => sendDialog(r, 'Send ' + r.name, 'send', {}, h('p', {},
+  `The people of ${r.receiver} get the digest of the last ${duration(r.period)} now, even if there was no alert. The next one is still sent.`))
+
+// testForm sends the same digest, marked as a test, to one channel or all of them.
+function testForm(r) {
+  const more = { channel: '' }
+  sendDialog(r, 'Test ' + r.name, 'test', more,
+    h('p', {}, `The people of ${r.receiver} get the digest of the last ${duration(r.period)} now. Its title starts with [TEST]. The next one is still sent.`),
+    select('Channel', [['', 'All'], ...r.channels.map(c => [c, c])], '', v => { more.channel = v }))
+}
+
+function sendDialog(r, title, action, more, ...content) {
   const results = h('div', { 'aria-live': 'polite' })
-  dialog('Send ' + r.name, box => {
+  dialog(title, box => {
     const send = button('Send', async () => {
       send.disabled = true
       results.replaceChildren(h('p', {}, 'Sending…'))
       try {
-        results.replaceChildren(facts((await api('api/ui/v1/digests/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name }) })).map(result)))
+        results.replaceChildren(facts((await api('api/ui/v1/digests/' + action, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name, ...more }) })).map(result)))
       } catch (e) {
         results.replaceChildren(h('p', { class: 'failure' }, e.message))
       }
       send.disabled = false
     }, 'filled')
-    return h('div', { class: 'form' },
-      h('p', {}, `The people of ${r.receiver} get the digest of the last ${duration(r.period)} now, even if there was no alert. The next one is still sent.`),
+    return h('div', { class: 'form' }, content,
       results, h('div', { class: 'actions' }, button('Close', () => box.close(), 'plain'), send))
   })
 }

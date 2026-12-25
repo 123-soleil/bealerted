@@ -603,3 +603,17 @@ func TestCLIListen(t *testing.T) {
 		t.Errorf("exit code = %d: %s", code, stderr.String())
 	}
 }
+
+// Rules with the same name: the one with the same labels gives its state.
+func TestReloadSameName(t *testing.T) {
+	m := newMetrics(t, map[string][]string{"up": {"a"}, "up2": {"b"}, "up3": {"b"}})
+	const labels = ", labels: {severity: "
+	r := startService(t, source(m.URL), map[string]string{
+		"r.yml": ruleGroup("g", "alert: A, expr: up"+labels+"warning}", "alert: A, expr: up2"+labels+"critical}"),
+	})
+	r.waitAlerts("A/a:firing A/b:firing")
+	r.write("r.yml", ruleGroup("g", "alert: A, expr: up3, for: 1h"+labels+"critical}"))
+	r.reload()
+	waitFor(t, "evaluation", func() bool { return m.count("up3") > 0 })
+	r.waitAlerts("A/b:firing") // It would wait for an hour.
+}

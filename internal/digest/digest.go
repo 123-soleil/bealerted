@@ -129,7 +129,7 @@ func (r *Digest) data(ctx context.Context, from Lister, at time.Time, external *
 	d := Data{Name: r.Name, From: at.Add(-r.Period), To: at, Groups: []Group{}, Alerts: []Alert{}, ExternalURL: external.String()}
 	d.URL = r.address(d, external)
 	groups := map[string]*Group{}
-	q := history.Query{Matchers: r.Matchers, From: d.From, To: d.To, Firing: true, Resolved: true, Limit: pageSize}
+	q := history.Query{Matchers: r.Matchers, From: d.From, To: d.To, Firing: true, Resolved: true, Limit: pageSize, AllFiring: true}
 	for {
 		page, err := from.List(ctx, q)
 		if err != nil {

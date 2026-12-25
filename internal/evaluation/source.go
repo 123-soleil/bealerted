@@ -120,11 +120,11 @@ func (s *source) run(ctx context.Context) {
 		s.mu.Lock()
 		last := s.health.CheckedAt
 		s.mu.Unlock()
-		if !last.IsZero() { // A reload does not check again at once.
+		if !last.IsZero() { // A reload does not check again at once. The clock may go back.
 			select {
 			case <-ctx.Done():
 				return
-			case <-time.After(checkInterval - time.Since(last)):
+			case <-time.After(min(checkInterval, checkInterval-time.Since(last))):
 			}
 		}
 		if s.check(ctx); ctx.Err() != nil {

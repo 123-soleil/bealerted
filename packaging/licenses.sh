@@ -12,7 +12,9 @@ print() {
 }
 
 print "Go standard library: LICENSE" "$("$go" env GOROOT)/LICENSE"
-"$go" list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/bealerted |
+# Not in the pipe, which would hide a failure.
+modules="$("$go" list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Version}} {{.Dir}}{{end}}{{end}}' ./cmd/bealerted)"
+printf '%s\n' "$modules" | sed '/^$/d' |
 	LC_ALL=C sort -u |
 	while read -r path version dir; do
 		found=false

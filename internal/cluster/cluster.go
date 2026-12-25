@@ -145,7 +145,10 @@ func New(options Options, state State) (*Cluster, error) {
 			},
 		},
 	}
-	for _, address := range options.Peers {
+	for i, address := range options.Peers {
+		if slices.ContainsFunc(options.Peers[:i], func(u *url.URL) bool { return u.String() == address.String() }) {
+			continue // It is written twice.
+		}
 		c.peers = append(c.peers, &peer{address: address})
 	}
 	return c, nil
