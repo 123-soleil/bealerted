@@ -3,14 +3,29 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.9.0 - 2026-12-25
+
+`ba-display`, the third of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html): the alerts where nobody
+can click or scroll.
+
+An upgrade needs no change of the configuration, and the instances of a cluster can be upgraded one
+after the other. bealerted never needs `ba-display`, whose service does not start by itself. The
+programs `bealerted`, `ba-tool` and `ba-dashboard` work as in 0.8.0.
 
 New:
 
-- `ba-display` shows the alerts of one or several bealerted, or Alertmanager, where nobody can click
-  or scroll: on screens, in small widgets for the `iframe` of another page, and as images for a
-  README. The package `ba-utils` has its systemd service, which does not start by itself,
-  and its Docker image is `ghcr.io/bealerted/ba-display`.
+- [`ba-display`](https://bealerted.github.io/docs/ba-display.html) shows the alerts of one or several
+  bealerted, or Alertmanager, on screens. The cards are as large as they can be while all of them
+  fit. If there are too many, the most serious ones stay, or the pages turn. A screen says when a
+  server, or ba-display itself, no longer answers.
+- Its widgets show alerts in the `iframe` of another page, only for the sites that you choose if you
+  set `sites`.
+- Its images tell in a README whether some alerts fire. They are `unknown`, never `ok`, when no alert
+  fires but a server does not answer.
+- With passwords, everything asks for one, except the widgets and the images that are `public`.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-display`.
 
 ## 0.8.0 - 2026-12-25
 
