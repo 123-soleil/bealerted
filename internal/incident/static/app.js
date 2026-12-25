@@ -53,6 +53,37 @@ function show(incident) {
 // The API writes its errors without a capital.
 const sentence = text => text.charAt(0).toUpperCase() + text.slice(1)
 
+// The similar incidents are read again when the alerts change, after a minute, or on another
+// page.
+const suggestions = new Map()
+// suggest returns what an address of the API last answered, or nothing, and draws again once it is
+// there. A failure must not look like no similar incident: it is an Error.
+function suggest(name, path, alerts) {
+  const known = suggestions.get(name), wanted = alerts.join()
+  if (known && known.alerts === wanted && Date.now() - known.at < 60000) return known.answer
+  const next = { alerts: wanted, at: Date.now(), answer: known?.answer }
+  suggestions.set(name, next)
+  api(root + path).catch(e => e).then(answer => {
+    if (suggestions.get(name) !== next) return
+    next.answer = answer
+    if (answer instanceof Error) next.at -= 55000 // Try again after 5 s.
+    draw()
+  })
+  return next.answer
+}
+
+// reason tells why an incident is similar.
+const reason = r => {
+  const labels = Object.entries(r.labels).sort(([a], [b]) => a < b ? -1 : 1).map(([name, value]) => `${name}: ${value}`).join(', ')
+  return h('li', {}, h('b', {}, r.name), r.same ? ', the same alert' : labels ? `, also with ${labels}` : ', only the name is the same')
+}
+const similarLine = i => h('div', { class: 'similar ' + levelClass(i.level) },
+  h('div', { class: 'meta' }, h('a', { href: '#/incidents/' + i.id }, `#${i.id} ${i.title}`), statusBadge(i.status),
+    h('span', {}, i.resolvedAt ? `${time(i.createdAt)}, lasted ${duration((new Date(i.resolvedAt) - new Date(i.createdAt)) / 1000)}` : `open for ${since(i.createdAt)}`)),
+  h('ul', {}, i.reasons.map(reason)),
+  i.lastMessage && h('p', {}, h('b', {}, 'Last message: '), annotated(i.lastMessage)))
+const similarList = answer => answer instanceof Error ? h('p', { class: 'failure' }, 'The similar incidents are unknown: ' + answer.message) : (answer ?? []).map(similarLine)
+
 // authorField returns nothing for who is logged in: the server knows the name.
 const authorField = () => session.user ? undefined : h('input', { value: settings.get('author', ''), required: true, maxlength: 100, autocomplete: 'name' })
 function authorOf(input) {
@@ -131,6 +162,17 @@ const addText = n => n ? `Add and send to ${count(n, 'receiver')}` : 'Add'
 
 function askIncident(alerts) {
   const names = [...new Set(alerts.map(a => nameOf(a.labels)))]
+  const similar = h('div', { class: 'similars' })
+  if (alerts.length) {
+    api(root + 'similar?' + new URLSearchParams(alerts.map(a => ['alert', a.id]))).catch(e => e).then(answer => {
+      const list = [similarList(answer)].flat()
+      if (list.length) similar.replaceChildren(h('b', {}, 'Similar incidents'), ...list)
+      for (const link of similar.querySelectorAll('a')) { // Keep what is typed here.
+        link.target = '_blank'
+        link.rel = 'noopener'
+      }
+    })
+  }
   const title = h('input', { required: true, maxlength: 200, autocomplete: 'off', value: names.length === 1 && alerts[0].annotations.summary && alerts.length === 1 ? alerts[0].annotations.summary.slice(0, 200) : names.slice(0, 3).join(', ').slice(0, 200) })
   const level = h('select', { value: levels.find(one => alerts.some(a => a.level === one)) ?? '' }, levelOptions.map(([key, name]) => h('option', { value: key }, name)))
   const message = h('textarea', { maxlength: 20000 }), open = publicFields(n => {
@@ -139,7 +181,7 @@ function askIncident(alerts) {
   })
   ask('New incident', [
     field('Title', title), field('Level', level), field('First message (optional)', message), field('For', open.who), open.more,
-    alerts.length > 0 && h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts)),
+    alerts.length > 0 && h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts)), similar,
   ], 'Create', async author => {
     const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, ...message.value.trim() ? open.read() : {}, alerts: alerts.map(a => a.id), author })
     return () => {
@@ -221,16 +263,18 @@ const alertsView = {
     const shown = free.filter(a => chosen.has(a.id)).length
     everything.checked = shown > 0 && shown === free.length
     everything.indeterminate = shown > 0 && shown < free.length
+    const similar = free.length ? suggest('alerts', 'alerts/similar', state.alerts.filter(a => !a.incident).map(a => a.id)) : undefined
     const complete = state.servers.every(s => s.state === 'up')
     return [
+      similar instanceof Error && similarList(similar),
       canEdit() && (free.length > 0 || selected.length > 0) && h('div', { class: 'block selection' },
         h('label', {}, everything, selected.length ? count(selected.length, 'alert') + ' chosen' : 'Choose the alerts of an incident'),
         ...[button('Create an incident', () => askIncident(selected), 'filled', 'plus'), button(get('to') ? `Add to #${get('to')}` : 'Add to an incident', () => askAdd(selected))].map(b => { b.disabled = !selected.length; return b })),
       list.length === 0 && h('p', { class: 'block empty' }, !complete ? 'No known alert, but some servers do not answer.' : !state.alerts.length ? 'No alert. All is well.' : get('filter') ? 'No alert matches the filter.' : 'All the alerts are in an incident.'),
       h('ul', { class: 'rows' }, list.map(a => h('li', { class: 'block ' + levelClass(a.level) }, h('div', { class: 'alert-row' },
         canEdit() && !a.incident && h('label', {}, checkbox(a)),
-        alertLine(a, [a.outdated && badge('outdated', 'pending'), a.state !== 'firing' && badge(a.state), a.incident > 0 && badge('#' + a.incident)],
-          a.incident > 0 && h('div', { class: 'actions' }, h('a', { class: 'button', href: '#/incidents/' + a.incident }, `Open the incident #${a.incident}`)), a.servers.map(s => s.name)))))),
+        alertLine(a, [a.outdated && badge('outdated', 'pending'), a.state !== 'firing' && badge(a.state), a.incident > 0 && badge('#' + a.incident), !a.incident && similar?.[a.id] && badge('Like #' + similar[a.id].id, 'ok')],
+          a.incident > 0 ? h('div', { class: 'actions' }, h('a', { class: 'button', href: '#/incidents/' + a.incident }, `Open the incident #${a.incident}`)) : similar?.[a.id] && similarLine(similar[a.id]), a.servers.map(s => s.name)))))),
     ]
   },
 }
@@ -281,6 +325,9 @@ const incidentView = {
         canEdit() && i.status !== 'resolved' && h('a', { class: 'button', href: '#/alerts?to=' + i.id }, icon('plus'), 'Add alerts') || ''),
       ...alerts.map(a => alertLine(a, [badge(a.endsAt ? 'over' : 'firing', a.endsAt ? 'inactive' : 'firing')],
         canEdit() && h('div', { class: 'actions' }, button('Remove from the incident', () => remove(i, a), 'danger')), a.servers)))
+    const similar = [alerts.length ? similarList(suggest('incident ' + i.id, `incidents/${i.id}/similar`, alerts.map(a => a.id))) : []].flat()
+    parts.similar.hidden = !similar.length
+    parts.similar.replaceChildren(h('div', { class: 'card-head' }, h('h2', {}, 'Similar incidents')), ...similar)
     parts.log.replaceChildren(...[...i.entries].reverse().map(e => entry(i, e)))
     return [shell]
   },
@@ -331,9 +378,9 @@ function askSend(i, e, receivers) {
 function frame(i) {
   const key = `${i.id} ${canEdit()} ${session.user ?? ''}`
   if (!frames.has(key)) {
-    const parts = { head: h('div'), side: h('section', { class: 'block side' }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
+    const parts = { head: h('div'), side: h('section', { class: 'block side' }), similar: h('section', { class: 'block side', hidden: true }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
     const form = canEdit() && composer(i.id)
-    frames.set(key, { parts, form, shell: h('div', {}, parts.head, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), parts.side)) })
+    frames.set(key, { parts, form, shell: h('div', {}, parts.head, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), h('div', {}, parts.side, parts.similar))) })
   }
   const one = frames.get(key)
   if (one.form) one.form.update(i)
@@ -413,6 +460,7 @@ function readAddress() {
   incidentView.path = '#/incidents/' + id
   nav.replaceChildren(...[incidentsView, alertsView].map(v => h('a', { href: v.path, 'aria-current': v === view || v === incidentsView && one ? 'page' : undefined }, v.title)))
   ;[data, text] = [undefined, undefined]
+  for (const one of suggestions.values()) one.at = 0 // Read them again, and show the known ones until then.
   document.querySelector('dialog')?.close()
   content.replaceChildren(h('p', { class: 'empty' }, 'Loading…'))
   drawToolbar()

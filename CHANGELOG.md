@@ -14,8 +14,9 @@ New:
   whoever can use the API can use it: `features: {messages: false}` disables it.
 - `ba-incident`, in development: the log of the response to incidents. A team turns alerts into an
   incident, then adds messages, for itself or public, and a status until it is resolved.
-  The public ones are sent by the receivers of bealerted. The incidents
-  are in SQLite, MySQL, MariaDB or PostgreSQL.
+  The public ones are sent by the receivers of bealerted. The incidents with similar alerts are
+  suggested, with the reason and their last message. The incidents are in SQLite, MySQL, MariaDB or
+  PostgreSQL.
 
 ## 0.9.0 - 2026-12-25
 

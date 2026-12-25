@@ -56,3 +56,10 @@ a.line:hover { background: var(--hover); }
 .sends .badge { white-space: normal; }
 .sends .button { min-height: 1.5rem; }
 .sent-text { max-height: 12rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.similar { padding: 0.5rem 0.6rem; border-left: 4px solid var(--level); overflow-wrap: anywhere; }
+.similar + .similar, .similars .similar { margin-top: 0.6rem; }
+.similar .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.6rem; color: var(--text-2); }
+.similar .meta a { font-weight: 600; }
+.similar ul { margin: 0.25rem 0 0; padding-left: 1.2rem; }
+.similar p { display: -webkit-box; max-height: 6em; margin: 0.25rem 0 0; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; white-space: pre-line; }
+.details > .similar { margin-bottom: 0.75rem; }
