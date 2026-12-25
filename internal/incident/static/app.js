@@ -66,7 +66,7 @@ function ask(title, fields, action, run) {
   const author = authorField(), failure = h('p', { class: 'failure', role: 'alert' })
   const submit = h('button', { type: 'submit', class: 'button filled' }, action)
   dialog(title, box => h('form', {
-    class: 'form',
+    class: 'form', oninput: () => { failure.textContent = '' },
     onsubmit: async e => {
       e.preventDefault()
       submit.disabled = true
@@ -85,18 +85,63 @@ function ask(title, fields, action, run) {
   document.querySelector('dialog .form').querySelector('input, textarea, select, .actions button').focus()
 }
 
-const audience = () => h('select', {}, h('option', { value: '' }, 'The team only'), h('option', { value: 'public' }, 'Everyone (public)'))
+// publicFields asks who a message is for and, if it is public, where to send it. It returns its
+// elements, and:
+// - read(): what to add to the change;
+// - title(text): proposes the public title of before, unless one is typed. The one of the team is
+//   never proposed: it may tell what the customers must not know;
+// - reset(): for the team only again, as each public message is a choice.
+function publicFields(changed = () => {}) {
+  const who = h('select', { onchange: () => update() }, h('option', { value: '' }, 'The team only'), h('option', { value: 'public' }, 'Everyone (public)'))
+  let typed = false, wanted, shown, only
+  const receivers = () => only ?? state.receivers
+  const title = h('input', { maxlength: 200, autocomplete: 'off', placeholder: 'What the customers can know', oninput: () => { typed = true } })
+  const list = h('div', { class: 'receivers', role: 'group', 'aria-label': 'Send to' })
+  const more = h('div', { class: 'form public-fields', hidden: true }, field('Title for the public', title), list)
+  const boxes = () => [...list.querySelectorAll('input')]
+  const chosen = () => who.value === 'public' ? boxes().filter(box => box.checked).map(box => box.value) : []
+  function choose() {
+    title.required = chosen().length > 0
+    changed(chosen().length)
+  }
+  function update() {
+    more.hidden = who.value !== 'public'
+    const text = JSON.stringify(receivers())
+    if (text !== shown) { // Nobody loses a choice because a server stops.
+      const unchecked = new Set(boxes().filter(box => !box.checked).map(box => box.value))
+      list.replaceChildren(h('b', {}, receivers().length ? 'Send to' : 'The configuration has no public_receivers: the message is not sent.'), ...receivers().map(r => {
+        const box = h('input', { type: 'checkbox', value: r.name, onchange: choose })
+        box.checked = !unchecked.has(r.name)
+        return h('label', {}, box, h('span', {}, r.name, r.problem && h('small', { class: 'failure' }, ' ' + r.problem)))
+      }))
+      shown = text
+    }
+    choose()
+  }
+  update()
+  return {
+    who, more, update,
+    only(list) { only = list; who.value = 'public'; update() },
+    read: () => who.value === 'public' ? { public: true, publicTitle: title.value, destinations: chosen() } : { public: false },
+    title(text) { if (!typed && text !== wanted) title.value = wanted = text },
+    reset() { who.value = ''; typed = false; wanted = undefined; update() },
+  }
+}
+const addText = n => n ? `Add and send to ${count(n, 'receiver')}` : 'Add'
 
 function askIncident(alerts) {
   const names = [...new Set(alerts.map(a => nameOf(a.labels)))]
   const title = h('input', { required: true, maxlength: 200, autocomplete: 'off', value: names.length === 1 && alerts[0].annotations.summary && alerts.length === 1 ? alerts[0].annotations.summary.slice(0, 200) : names.slice(0, 3).join(', ').slice(0, 200) })
   const level = h('select', { value: levels.find(one => alerts.some(a => a.level === one)) ?? '' }, levelOptions.map(([key, name]) => h('option', { value: key }, name)))
-  const message = h('textarea', { maxlength: 20000 }), who = audience()
+  const message = h('textarea', { maxlength: 20000 }), open = publicFields(n => {
+    const submit = document.querySelector('dialog button[type=submit]')
+    if (submit) submit.textContent = n ? `Create and send to ${count(n, 'receiver')}` : 'Create'
+  })
   ask('New incident', [
-    field('Title', title), field('Level', level), field('First message (optional)', message), field('For', who),
+    field('Title', title), field('Level', level), field('First message (optional)', message), field('For', open.who), open.more,
     alerts.length > 0 && h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts)),
   ], 'Create', async author => {
-    const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, public: who.value === 'public' && message.value.trim() !== '', alerts: alerts.map(a => a.id), author })
+    const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, ...message.value.trim() ? open.read() : {}, alerts: alerts.map(a => a.id), author })
     return () => {
       chosen.clear()
       toast(`The incident #${made.id} is created.`)
@@ -249,7 +294,36 @@ function entry(i, e) {
     h('div', { class: 'meta' }, h('b', {}, e.author), when, e.public && badge('Public', 'ok'), e.status && ['Status:', statusBadge(e.status)],
       e.editedAt && h('span', { title: time(e.editedAt) }, 'edited'),
       canEdit() && e.text && button('Edit', () => askCorrection(i, e), 'plain')),
-    e.text && h('p', {}, annotated(e.text)))
+    e.text && h('p', {}, annotated(e.text)),
+    e.public && sends(i, e))
+}
+
+const sendStates = { sending: ['Sending to', 'pending'], sent: ['Sent to', 'ok'], failed: ['Not sent to', 'firing'], unknown: ['Maybe not sent to', 'pending'] }
+
+// sends tells where a public message went, and proposes to send it where it did not.
+function sends(i, e) {
+  const list = e.sends ?? []
+  const left = state.receivers.filter(r => !list.some(s => s.destination === r.name && ['sent', 'sending'].includes(s.state)))
+  return h('div', { class: 'sends' }, list.map(s => {
+    const [text, color] = sendStates[s.state] ?? [s.state, '']
+    const got = (s.channels ?? []).filter(c => c.sent), missed = got.filter(c => c.error)
+    return h('div', { title: time(s.at) }, badge(`${text} ${s.destination}`, color), s.error && h('span', { class: 'failure' }, s.error),
+      s.state !== 'sent' && got.length > 0 && h('span', {}, `Sent by ${got.map(c => c.channel).join(', ')}.`), missed.map(c => h('span', { class: 'failure' }, `${c.channel}: some people did not get it: ${c.error}`)))
+  }), !list.length && h('span', {}, 'Not sent to anyone.'),
+  canEdit() && left.length > 0 && button(list.some(s => ['failed', 'unknown'].includes(s.state)) ? 'Send again' : 'Send', () => askSend(i, e, left)))
+}
+
+function askSend(i, e, receivers) {
+  const open = publicFields()
+  open.only(receivers)
+  open.title(i.publicTitle)
+  const uncertain = (e.sends ?? []).filter(s => s.state === 'unknown' && receivers.some(r => r.name === s.destination)).map(s => s.destination)
+  ask('Send the message', [h('p', { class: 'sent-text' }, e.text), open.more,
+    uncertain.length > 0 && h('p', { class: 'notice' }, `Nobody knows whether ${uncertain.join(', ')} already had it: it may come twice.`)], 'Send', async author => {
+    const { publicTitle, destinations } = open.read()
+    const changed = await send('POST', `incidents/${i.id}/messages/${e.id}/send`, { publicTitle, destinations, author })
+    return () => show(changed)
+  })
 }
 
 // frame returns the place of each part of an incident. It is the same each time, and so is the form:
@@ -262,13 +336,14 @@ function frame(i) {
     frames.set(key, { parts, form, shell: h('div', {}, parts.head, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), parts.side)) })
   }
   const one = frames.get(key)
-  if (one.form) one.form.update(i.status)
+  if (one.form) one.form.update(i)
   return one
 }
 
 function composer(id) {
-  const message = h('textarea', { maxlength: 20000 }), status = h('select'), who = audience(), author = authorField()
+  const message = h('textarea', { maxlength: 20000 }), status = h('select'), author = authorField()
   const failure = h('p', { class: 'failure', role: 'alert' }), submit = h('button', { type: 'submit', class: 'button filled' }, 'Add')
+  const open = publicFields(n => { submit.textContent = addText(n) })
   const element = h('section', { class: 'block composer' }, h('h2', {}, 'Add to the log'), h('form', {
     class: 'form', oninput: () => { failure.textContent = '' },
     onsubmit: async e => {
@@ -276,8 +351,9 @@ function composer(id) {
       submit.disabled = true
       failure.textContent = ''
       try {
-        const changed = await send('POST', `incidents/${id}/messages`, { text: message.value, status: status.value, public: who.value === 'public', author: authorOf(author) })
-        ;[message.value, status.value, who.value] = ['', '', ''] // Each public message is a choice.
+        const changed = await send('POST', `incidents/${id}/messages`, { text: message.value, status: status.value, ...open.read(), author: authorOf(author) })
+        ;[message.value, status.value] = ['', '']
+        open.reset()
         show(changed)
       } catch (e) {
         failure.textContent = sentence(e.message)
@@ -285,9 +361,12 @@ function composer(id) {
         submit.disabled = false
       }
     },
-  }, field('Message', message), h('div', { class: 'row' }, field('For', who), field('Status', status), author && field('Your name', author)), failure, h('div', { class: 'actions' }, submit)))
+  }, field('Message', message), h('div', { class: 'row' }, field('For', open.who), field('Status', status), author && field('Your name', author)), open.more, failure, h('div', { class: 'actions' }, submit)))
   let current
-  const update = next => {
+  const update = i => {
+    open.update()
+    open.title(i.publicTitle)
+    const next = i.status
     if (next === current) return
     const before = status.value
     status.replaceChildren(h('option', { value: '' }, `No change (${statuses[next]})`), ...Object.entries(statuses).filter(([key]) => key !== next).map(([key, name]) => h('option', { value: key }, name)))
@@ -308,7 +387,8 @@ function askEdit(i) {
 
 function askCorrection(i, e) {
   const message = h('textarea', { required: true, maxlength: 20000 }, e.text)
-  ask('Edit the message', [field('Message', message)], 'Save', async author => {
+  const gone = (e.sends ?? []).some(s => s.state !== 'failed')
+  ask('Edit the message', [field('Message', message), gone && h('p', { class: 'notice' }, 'This message is already sent: the change is only for this log. To correct it for the public, add another message.')], 'Save', async author => {
     const changed = await send('PUT', `incidents/${i.id}/messages/${e.id}`, { text: message.value, author })
     return () => show(changed)
   })

@@ -9,8 +9,12 @@ New:
 
 - `ba-dashboard`: `accounts` lists who can log in, with a form on the page instead of the window of the
   browser. An `editor` changes the silences, a `viewer` only reads.
+- `POST /api/bealerted/v1/messages` sends a text to the channels of a receiver, without any alert, and
+  `GET /api/bealerted/v1/receivers` tells which channels can have one. As the tests of the receivers,
+  whoever can use the API can use it: `features: {messages: false}` disables it.
 - `ba-incident`, in development: the log of the response to incidents. A team turns alerts into an
-  incident, then adds messages, for itself or public, and a status until it is resolved. The incidents
+  incident, then adds messages, for itself or public, and a status until it is resolved.
+  The public ones are sent by the receivers of bealerted. The incidents
   are in SQLite, MySQL, MariaDB or PostgreSQL.
 
 ## 0.9.0 - 2026-12-25

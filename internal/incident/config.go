@@ -1,12 +1,16 @@
 package incident
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
+	"unicode/utf8"
 
 	"go.yaml.in/yaml/v3"
 
@@ -21,15 +25,26 @@ import (
 const (
 	defaultListen = "localhost:8883"
 	defaultPath   = "ba-incident.db"
+	// maxDestination is the size of a column of the database.
+	maxDestination = 100
 )
 
 // Config is the configuration of ba-incident.
 type Config struct {
 	watch.Config
 	Database Database
+	// Destinations are where the public messages can be sent. Their names are unique.
+	Destinations []Destination
+	// Statuses are the names of the statuses for the public. An empty one is not shown.
+	Statuses map[string]string
 	// Users can log in. It is nil without accounts.
 	Users *accounts.Config
 	Web   webconfig.Section
+}
+
+// Destination is a receiver of a bealerted.
+type Destination struct {
+	Name, Server, Receiver string
 }
 
 // Database is where the incidents are kept.
@@ -70,9 +85,9 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var database, users, section *yaml.Node
+		var database, destinations, statuses, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"database": &database, "accounts": &users, "web": &section}
+		fields := map[string]any{"database": &database, "public_receivers": &destinations, "public_statuses": &statuses, "accounts": &users, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
@@ -80,7 +95,53 @@ func Load(path string) (*Config, error) {
 		c.Users = accounts.Parse(p, users)
 		c.Database = parseDatabase(p, directory, database)
 		c.Config = watched.Read(p, directory, root, found, before)
+		c.Destinations = parseDestinations(p, destinations, c.Servers)
+		c.Statuses = parseStatuses(p, statuses)
 	})
+}
+
+func parseDestinations(p *document.Parser, n *yaml.Node, servers []watch.Server) []Destination {
+	var list []Destination
+	for _, item := range p.Items(n, "public_receivers") {
+		var d Destination
+		found := p.Fields(item, "public_receivers", map[string]any{"name": &d.Name, "server": &d.Server, "receiver": &d.Receiver})
+		if !p.Required(item, found, "receiver", d.Receiver) {
+			continue
+		}
+		d.Name = watch.OneLine(cmp.Or(d.Name, d.Receiver))
+		if utf8.RuneCountInString(d.Name) > maxDestination {
+			p.Errorf(item, "the name of a public receiver must have %d characters at most", maxDestination)
+		}
+		if slices.ContainsFunc(list, func(one Destination) bool { return one.Name == d.Name }) {
+			p.Errorf(item, "the public receiver %q is defined twice: give it another name", d.Name)
+		}
+		switch {
+		case d.Server == "" && len(servers) == 1:
+			d.Server = servers[0].Name
+		case d.Server == "" && len(servers) > 1:
+			p.Errorf(item, "server is required, as there are several servers")
+		case d.Server != "" && !slices.ContainsFunc(servers, func(s watch.Server) bool { return s.Name == d.Server }):
+			p.Errorf(found["server"], "unknown server %q", d.Server)
+		}
+		list = append(list, d)
+	}
+	return list
+}
+
+func parseStatuses(p *document.Parser, n *yaml.Node) map[string]string {
+	names, fields := map[string]string{}, map[string]any{}
+	values := make([]string, len(statuses))
+	for i, status := range statuses {
+		values[i] = strings.ToUpper(status[:1]) + status[1:]
+		fields[status] = &values[i]
+	}
+	if !document.IsNull(document.Resolve(n)) {
+		p.Fields(n, "public_statuses", fields)
+	}
+	for i, status := range statuses {
+		names[status] = strings.TrimSpace(watch.OneLine(values[i]))
+	}
+	return names
 }
 
 var defaultPorts = map[string]string{"mysql": "3306", "postgresql": "5432"}

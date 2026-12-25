@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -62,12 +63,17 @@ type service struct {
 	store    *store
 	database Database
 
-	mu    sync.Mutex
-	state watch.State
+	mu     sync.Mutex
+	state  watch.State
+	config *Config
+	// problems are those of the public receivers, by name.
+	problems map[string]string
+	// checks wakes the check of these receivers.
+	checks chan struct{}
 }
 
 func newService(host program.Host) program.Service[*Config] {
-	s := &service{Host: host, states: make(chan struct{}, 1)}
+	s := &service{Host: host, states: make(chan struct{}, 1), checks: make(chan struct{}, 1), config: &Config{}}
 	s.watcher = watch.New(host.Log, func(state watch.State) {
 		s.mu.Lock()
 		s.state = state
@@ -86,14 +92,14 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 		if !reflect.DeepEqual(c.Database, s.database) {
 			return errors.New("a restart is needed to change database")
 		}
-		return s.watcher.Update(ctx, c.Config, func() {})
+		return s.configure(ctx, c)
 	}
 	db, err := openDatabase(ctx, c.Database)
 	if err != nil {
 		return err
 	}
 	s.store, s.database = &store{db: db}, c.Database
-	if err := s.watcher.Update(ctx, c.Config, func() {}); err != nil {
+	if err := s.configure(ctx, c); err != nil {
 		_ = db.Close()
 		return err
 	}
@@ -107,7 +113,35 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 			}
 		}
 	})
+	s.loop.Go(func() {
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+			case <-s.checks:
+			case <-ctx.Done():
+				return
+			}
+			s.check(ctx)
+		}
+	})
 	return nil
+}
+
+func (s *service) configure(ctx context.Context, c *Config) error {
+	err := s.watcher.Update(ctx, c.Config, func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.config = c
+	})
+	if err == nil {
+		select {
+		case s.checks <- struct{}{}:
+		default:
+		}
+	}
+	return err
 }
 
 // Wait implements program.Service.
@@ -165,12 +199,19 @@ func (s *service) Handle(mux *http.ServeMux) {
 		if err != nil {
 			return 0, err
 		}
-		return s.store.create(ctx, c, alerts)
+		id, jobs, err := s.store.create(ctx, c, alerts)
+		if err == nil {
+			s.start(jobs)
+		}
+		return id, err
 	}))
 	for path, do := range map[string]func(ctx context.Context, r *http.Request, id int64, c *Change) error{
 		"PUT incidents/{id}": func(ctx context.Context, _ *http.Request, id int64, c *Change) error { return s.store.edit(ctx, id, c) },
 		"POST incidents/{id}/messages": func(ctx context.Context, _ *http.Request, id int64, c *Change) error {
-			return s.store.addMessage(ctx, id, c)
+			return s.begin(s.store.addMessage(ctx, id, c))
+		},
+		"POST incidents/{id}/messages/{message}/send": func(ctx context.Context, r *http.Request, id int64, c *Change) error {
+			return s.begin(s.store.sendAgain(ctx, id, number(r, "message"), c))
 		},
 		"PUT incidents/{id}/messages/{message}": func(ctx context.Context, r *http.Request, id int64, c *Change) error {
 			return s.store.editMessage(ctx, id, number(r, "message"), c)
@@ -192,6 +233,14 @@ func (s *service) Handle(mux *http.ServeMux) {
 			return id, do(ctx, r, id, c)
 		}))
 	}
+}
+
+// begin sends the messages of a change that is done.
+func (s *service) begin(jobs []job, err error) error {
+	if err == nil {
+		s.start(jobs)
+	}
+	return err
 }
 
 // number reads a part of the address. Nothing has the identifier 0.
@@ -258,6 +307,10 @@ func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change)
 			fail(w, err)
 			return
 		}
+		if err := s.checkDestinations(c.Destinations); err != nil {
+			fail(w, err)
+			return
+		}
 		var i Incident
 		// Once it is started, it does not depend on the browser.
 		err = s.use(context.WithoutCancel(r.Context()), func(ctx context.Context) error {
@@ -300,6 +353,8 @@ type Page struct {
 	Version string               `json:"version"`
 	Servers []watch.ServerStatus `json:"servers"`
 	Alerts  []PageAlert          `json:"alerts"`
+	// Receivers are where the public messages can be sent.
+	Receivers []PublicReceiver `json:"receivers"`
 }
 
 // PageAlert is an alert, and the open incident that has it, or 0.
@@ -314,7 +369,7 @@ func (s *service) alerts(ctx context.Context, _ *http.Request) (any, error) {
 		return nil, err
 	}
 	state := s.current()
-	page := Page{Version: s.Version, Servers: state.Servers, Alerts: []PageAlert{}}
+	page := Page{Version: s.Version, Servers: state.Servers, Alerts: []PageAlert{}, Receivers: s.publicReceivers()}
 	for _, a := range state.Alerts {
 		page.Alerts = append(page.Alerts, PageAlert{a, opened[a.ID]})
 	}

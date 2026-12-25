@@ -4,6 +4,7 @@ package httpclient
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -135,6 +136,8 @@ type Request struct {
 	// Once is for a request that must not be sent twice, even when the connection is cut
 	// before the answer.
 	Once bool
+	// Timeout replaces the one of the settings, if it is not zero.
+	Timeout time.Duration
 }
 
 // Response is the answer of a server, whatever its status.
@@ -162,7 +165,8 @@ func (c *Client) Post(ctx context.Context, r Request) (*Response, error) {
 
 // Do sends a request. Errors never show secrets.
 func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.config.Timeout)
+	timeout := cmp.Or(r.Timeout, c.config.Timeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	request, err := c.request(ctx, r)
 	if err != nil {
@@ -170,12 +174,12 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	}
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, c.explain(ctx, err)
+		return nil, c.explain(ctx, err, timeout)
 	}
 	defer func() { _ = response.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(response.Body, r.MaxResponse+1))
 	if err != nil {
-		return nil, c.explain(ctx, err)
+		return nil, c.explain(ctx, err, timeout)
 	}
 	if int64(len(body)) > r.MaxResponse {
 		return nil, fmt.Errorf("the response is larger than %d MiB", r.MaxResponse>>20)
@@ -184,9 +188,9 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 }
 
 // explain makes a network error clear. It drops the URL, which may hold a token.
-func (c *Client) explain(ctx context.Context, err error) error {
+func (c *Client) explain(ctx context.Context, err error, timeout time.Duration) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("no response within %s: %w", c.config.Timeout, context.DeadlineExceeded)
+		return fmt.Errorf("no response within %s: %w", timeout, context.DeadlineExceeded)
 	}
 	var urlError *url.Error
 	if errors.As(err, &urlError) {
