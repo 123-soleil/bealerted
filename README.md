@@ -62,7 +62,7 @@ another program of the package.
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
 also has `ba-tool`. `ba-dashboard` and `ba-display` have their own, `ghcr.io/bealerted/ba-dashboard`
-and `ghcr.io/bealerted/ba-display`.
+and `ghcr.io/bealerted/ba-display`, and `ba-incident` will have one from its first release.
 
 ### ba-dashboard
 
@@ -192,8 +192,7 @@ To use a widget and an image in another page:
 
 ### ba-incident
 
-The log of the response to incidents. It is in development, and is not in a release yet: the package
-has it with a service, but there is no Docker image.
+The log of the response to incidents. It is in development, and is not in a release yet.
 
 ```yaml
 # ba-incident.yml
@@ -292,6 +291,18 @@ sudo usermod -aG bealerted ba-incident # only to use the Unix socket of bealerte
 - Run the commands `backups` and `restore` as its user, so that the service can use the database:
   `sudo -u ba-incident ba-incident restore --config /etc/ba-incident/ba-incident.yml <backup>`.
 - Only one ba-incident at a time can use a database.
+
+The image `ghcr.io/bealerted/ba-incident` reads the same file, and keeps the SQLite database in the
+volume `/var/lib/ba-incident`. There is an [example for Docker Compose](deploy/docker/ba-incident.yml),
+which also has the directory of the backups. To restore one, choose a new database in the
+configuration, such as `database: {path: /var/lib/ba-incident/restored.db}`, then:
+
+```sh
+docker compose -f ba-incident.yml stop ba-incident
+docker compose -f ba-incident.yml run --rm ba-incident backups --config /etc/ba-incident/ba-incident.yml
+docker compose -f ba-incident.yml run --rm ba-incident restore --config /etc/ba-incident/ba-incident.yml <backup>
+docker compose -f ba-incident.yml up -d
+```
 
 ## Fully open source
 

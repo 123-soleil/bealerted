@@ -1,0 +1,43 @@
+# ba-incident with Docker Compose. Put ba-incident.yml in the directory incident, readable by
+# the user 65532 of the image, with:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]
+#   backups: {directory: /var/backups/ba-incident}
+#   web: {listen: ":8883"}   # the default only listens inside the container
+#
+# Create the directory of the backups, which is better on another disk:
+#
+#   sudo install -d -o 65532 -g 65532 -m 0700 backups
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-incident.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-incident.yml up -d
+
+services:
+  ba-incident:
+    image: ghcr.io/bealerted/ba-incident:latest # better: an exact version
+    restart: unless-stopped
+    # Without accounts in the configuration, whoever reaches this port reads and changes the
+    # incidents.
+    ports: ["127.0.0.1:8883:8883"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced.
+      - ./incident:/etc/ba-incident:ro
+      # The SQLite database, and the backup being made, even with another database.
+      - incidents:/var/lib/ba-incident
+      # Remove this one if the backups only go to S3.
+      - type: bind
+        source: ./backups
+        target: /var/backups/ba-incident
+        bind: {create_host_path: false} # it would belong to root
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 60s
+
+volumes:
+  incidents:

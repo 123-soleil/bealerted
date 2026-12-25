@@ -216,18 +216,18 @@ jobs:
 
       - name: Build for every platform of the releases
         run: |
-          for target in bealerted ba-dashboard ba-display; do
+          for target in bealerted ba-dashboard ba-display ba-incident; do
             docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 --target $target .
           done
 
       - name: Build the images to test
         run: |
-          for target in bealerted ba-dashboard ba-display; do
+          for target in bealerted ba-dashboard ba-display ba-incident; do
             docker buildx build --load -t $target:test --target $target --build-arg VERSION=ci .
           done
 
       - name: Run them like the documentation
-        run: test/docker/run.sh bealerted:test ba-dashboard:test ba-display:test
+        run: test/docker/run.sh bealerted:test ba-dashboard:test ba-display:test ba-incident:test
 
   package:
     name: Packages

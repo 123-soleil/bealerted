@@ -18,7 +18,8 @@ New:
   suggested, with the reason and their last message. A planned maintenance mutes its alerts: it creates
   the silences in bealerted or Alertmanager, changes them and removes them. All is in SQLite, MySQL, MariaDB or
   PostgreSQL, with scheduled backups to a directory or to S3, an alert if they fail, and a command to
-  restore one into any of these databases. The package has its service.
+  restore one into any of these databases. The package has its service, and
+  the image is `ghcr.io/bealerted/ba-incident`.
 
 ## 0.9.0 - 2026-12-25
 

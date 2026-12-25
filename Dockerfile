@@ -58,6 +58,29 @@ EXPOSE 8882
 ENTRYPOINT ["/usr/bin/ba-display"]
 CMD ["run", "--config", "/etc/ba-display/ba-display.yml"]
 
+FROM base AS ba-incident
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-incident" \
+      org.opencontainers.image.description="Log of the response to the incidents of one or several bealerted" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-incident.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+COPY --from=build /src/bin/ba-incident /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-incident/
+# The SQLite database. A new volume takes this owner. The directory of the backups is not in the
+# image: without its volume, they would be lost with the container.
+COPY --from=build --chown=65532:65532 /state /var/lib/ba-incident
+# A backup is first a temporary file, and the rest of the system can be read-only.
+ENV TMPDIR=/var/lib/ba-incident
+
+WORKDIR /var/lib/ba-incident
+EXPOSE 8883
+ENTRYPOINT ["/usr/bin/ba-incident"]
+CMD ["run", "--config", "/etc/ba-incident/ba-incident.yml"]
+
 # The last one is the default.
 FROM base AS bealerted
 
