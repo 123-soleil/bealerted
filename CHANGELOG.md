@@ -3,9 +3,18 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.6.0 - 2026-12-25
 
-- The configuration of bealerted now has all the settings, and `--alertmanager-config` is
+A single configuration file for everything, a Unix socket, and digests of the alerts.
+
+**Before an upgrade:** nothing needs a change. `--alertmanager-config` still works, and the
+packages keep the options that you have, even if you never changed them. The instances of a
+cluster can be upgraded one after the other. To go back to 0.5.0, first remove the new sections
+from the configuration: it refuses them.
+
+New:
+
+- The configuration of bealerted has all the settings, and `--alertmanager-config` is
   optional. `route`, `receivers`, `inhibit_rules`, `time_intervals`, `templates` and `global`
   have the format of Alertmanager. With both files, the configuration has priority: its route
   and its inhibition rules replace those of the Alertmanager file, as do its receivers, time
@@ -14,18 +23,22 @@ change the configuration or the behavior: read its notes before an upgrade.
 - What only the command line had can also be in the configuration: `rule_files`,
   `rule_templates`, `web` (address, HTTPS and passwords), `storage`, `cluster` and
   `log_notifications`. An option of the command line wins over the configuration.
-- The API, ba-ui and the metrics can also use a Unix socket, in addition to the TCP address or
-  instead of it: `socket` and `socket_mode` in `web`, or `--socket`. The passwords and HTTPS
-  also apply to it.
 - Digests: `digests` in the configuration sends the alerts of the last hours or days to a
   receiver, at the times of a cron expression. Each digest can filter the alerts, group them,
   have its own templates, and be sent or not if there was no alert. The new page Digests of
   ba-ui shows their results, previews them and sends them at once. They need the history, and
   `digests: false` in `features` disables them.
+- Metrics of the digests: `bealerted_digest_last_run_timestamp_seconds` and
+  `bealerted_digest_last_run_successful`.
+- The API, ba-ui and the metrics can also use a Unix socket, in addition to the TCP address or
+  instead of it: `socket` and `socket_mode` in `web`, or `--socket`. The passwords and HTTPS
+  also apply to it.
+
+Changed:
+
 - `check`, `replay` and `test-receiver` use what the configuration has, without other options.
-- Packages: a new installation starts with `/etc/bealerted/bealerted.yml`. An upgrade keeps
-  the options that you have, even if you never changed them. The service has the directory
-  `/run/bealerted` for its socket.
+- Packages: a new installation starts with `/etc/bealerted/bealerted.yml`. The service has the
+  directory `/run/bealerted` for its socket.
 
 ## 0.5.0 - 2026-12-24
 
