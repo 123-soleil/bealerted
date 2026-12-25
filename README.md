@@ -352,15 +352,37 @@ page: # optional
     resolved: Résolu
     in_progress: En cours
     incidents_unknown: Les incidents et les maintenances ne peuvent pas être affichés.
+    # only with subscriptions:
+    subscribe: Me prévenir quand ça remarche
+    subscribe_email: Adresse e-mail
+    subscribe_send: M'envoyer un e-mail
+    subscribe_browser: Me prévenir dans ce navigateur
+    subscribe_privacy: Vous recevez un seul message, puis nous vous oublions.
+    subscribed: Vous saurez quand {product} remarche.
+    subscribe_failed: Cela ne marche pas pour le moment, réessayez plus tard.
+    subscribe_refused: Votre navigateur refuse les notifications de ce site.
+    close: Fermer
+    works_again: "{product} remarche"
+    message: Vous avez demandé ce message sur notre page d'état. Votre adresse est maintenant effacée.
 incidents: # optional: the public messages of a ba-incident, 0.11.0 or later
   url: http://localhost:8883
   basic_auth: { username: ba-status, password_file: password.txt } # a viewer of ba-incident
   history: 7d # how long a resolved incident stays, 7d by default
+subscriptions: # optional: tells the customers who ask for it that a product works again
+  url: https://status.example.com/ # the public address of the page
+  browser: true # notifications of the browser, which need https
+  email:
+    smarthost: mail.example.com:587 # 465 for TLS from the start
+    from: Example <status@example.com>
+    username: status
+    password_file: smtp-password.txt
+    require_tls: true # by default
+  max: 1000 # who can wait for each product, 1000 by default
 accounts: # optional: who can correct the page
   users:
     - { name: alice, password_hash: "$2y$10$...", role: editor }
     - { name: bob, password_hash: "$2y$10$..." } # a viewer only reads
-storage_path: ba-status-data # by default, next to this file: the corrections
+storage_path: ba-status-data # by default, next to this file: the corrections and the subscriptions
 web:
   listen: localhost:8884
 ```
@@ -393,6 +415,17 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
 - The status of an incident is the one of its last public message. A later change without one is not
   shown, except the end of the incident.
 - If ba-incident does not answer, its last messages remain, and the page says it after 5 minutes.
+- With `subscriptions`, a product that does not work has a button to be told once it does, by email or by
+  the browser, even closed. Each person receives one message and is then removed from the storage, which
+  only the user of ba-status can read. The log never has an address.
+- They are told once nothing points to a problem during the delay of the product, or once your team
+  corrected it to operational for that long. If it breaks again before, they wait for the next end.
+- A message that fails is sent again for 24 hours, and
+  `ba_status_subscription_messages_total{result="failed"}` counts the failures.
+- Anyone can write the address of someone else, who then gets one message for each product that they chose.
+  Limit the requests to `/ba-status/subscriptions` in your proxy.
+- For the browsers, ba-status only connects to the push services of Google, Mozilla, Microsoft and Apple.
+  They cannot read the messages. Do not lose `subscriptions.json`: it has the key that the browsers know.
 - With `public: false`, the page of the customers asks for one of these accounts too.
 
 ## Fully open source

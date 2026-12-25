@@ -49,9 +49,24 @@ li > div:first-child { flex: 1 1 14rem; }
 li p { color: var(--text-2); }
 .state p:first-child { display: flex; align-items: center; gap: 0.5rem; color: var(--state); font-weight: 600; }
 .since { font-size: 0.875rem; }
+button, input { padding: 0.5rem 0.75rem; border: 1px solid var(--text-2); border-radius: 0.375rem; background: var(--block); color: var(--text); font: inherit; }
+button { cursor: pointer; }
+button:hover { background: var(--body); }
+button:disabled { cursor: default; opacity: 0.6; }
+/* Without its script, the button would do nothing. */
+.subscribe { display: none; }
+.can-subscribe .subscribe { display: block; margin-top: 0.5rem; font-size: 0.875rem; }
+dialog { width: min(26rem, calc(100vw - 2rem)); padding: 1.25rem; border: 1px solid var(--border); border-radius: 0.5rem; background: var(--block); color: var(--text); }
+dialog::backdrop { background: rgb(0 0 0 / 50%); }
+dialog form { display: grid; gap: 0.5rem; margin-top: 1rem; }
+dialog > * + *, dialog div > * + * { margin-top: 0.75rem; }
+dialog button { width: 100%; }
+dialog form button, #subscribe-browser { border-color: var(--text); background: var(--text); color: var(--block); }
+dialog form button:hover, #subscribe-browser:hover { background: var(--text-2); }
+#subscribe-answer:empty { display: none; }
 footer { color: var(--text-2); font-size: 0.875rem; text-align: center; }
 footer a { color: inherit; }
-a:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+a:focus-visible, button:focus-visible, input:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
 @media (forced-colors: active) {
   #summary p { border: 2px solid; }
 }

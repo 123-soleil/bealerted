@@ -23,6 +23,9 @@
   <link rel="icon" href="logo.svg" type="image/svg+xml">
   <link rel="stylesheet" href="status.css">
   <script type="module" src="status.js"></script>
+  {{- if .Offer}}
+  <script type="module" src="subscribe.js"></script>
+  {{- end}}
   <noscript><meta http-equiv="refresh" content="60"></noscript>
 </head>
 <body>
@@ -46,7 +49,10 @@
       <li>
         <div><h2>{{.Title}}</h2>{{with .Description}}<p>{{.}}</p>{{end}}</div>
         <div class="state {{.State}}"><p>{{template "icon" .State}}{{index $page.Names .State}}</p>
-        {{- if not .Since.IsZero}}<p class="since">{{$since := .Since}}{{with around $page.Texts.Since}}{{index . 0}}{{template "time" $since}}{{index . 1}}{{end}}</p>{{end}}</div>
+        {{- if not .Since.IsZero}}<p class="since">{{$since := .Since}}{{with around $page.Texts.Since}}{{index . 0}}{{template "time" $since}}{{index . 1}}{{end}}</p>{{end}}
+        {{- if and $page.Offer (ne .State "operational")}}
+        <button type="button" class="subscribe" data-product="{{.Name}}" data-title="{{.Title}}">{{$page.Texts.Subscribe}}</button>
+        {{- end}}</div>
       </li>
     {{- end}}
     </ul>
@@ -62,6 +68,27 @@
     {{- end}}{{end}}
   </div>
   </main>
+  {{- with .Offer}}
+  <dialog id="subscribe" aria-labelledby="subscribe-title" data-key="{{.Key}}" data-done="{{$page.Texts.Subscribed}}" data-works="{{$page.Texts.WorksAgain}}" data-failed="{{$page.Texts.SubscribeFailed}}" data-refused="{{$page.Texts.SubscribeRefused}}">
+    <h2 id="subscribe-title">{{$page.Texts.Subscribe}}</h2>
+    <p id="subscribe-product"></p>
+    <div id="subscribe-ways">
+      {{- if .Email}}
+      <form>
+        <label for="subscribe-email">{{$page.Texts.SubscribeEmail}}</label>
+        <input id="subscribe-email" type="email" autocomplete="email" maxlength="254" required>
+        <button>{{$page.Texts.SubscribeSend}}</button>
+      </form>
+      {{- end}}
+      {{- if .Key}}
+      <button type="button" id="subscribe-browser" hidden>{{$page.Texts.SubscribeBrowser}}</button>
+      {{- end}}
+      <p class="note">{{$page.Texts.SubscribePrivacy}}</p>
+    </div>
+    <p id="subscribe-answer" role="status"></p>
+    <button type="button" id="subscribe-close">{{$page.Texts.Close}}</button>
+  </dialog>
+  {{- end}}
   <footer><a href="https://bealerted.github.io/">bealerted</a></footer>
 </body>
 </html>

@@ -79,15 +79,25 @@ func (s *Settings) Check(p *document.Parser, found map[string]*yaml.Node, discov
 		if c.URL != nil && c.URL.Scheme != "https" && !discovered {
 			p.Errorf(s.tls, "tls requires an https url")
 		}
-		fields := p.Fields(s.tls, "tls", map[string]any{
-			"ca_file":              &c.TLS.CAFile,
-			"cert_file":            &c.TLS.CertFile,
-			"key_file":             &c.TLS.KeyFile,
-			"server_name":          &c.TLS.ServerName,
-			"insecure_skip_verify": &c.TLS.InsecureSkipVerify,
-		})
-		if (fields["cert_file"] == nil) != (fields["key_file"] == nil) {
-			p.Errorf(s.tls, "cert_file and key_file must be set together")
-		}
+		c.TLS = ParseTLS(p, s.tls)
 	}
+}
+
+// ParseTLS reads the certificates to use with a server.
+func ParseTLS(p *document.Parser, n *yaml.Node) TLS {
+	var t TLS
+	if document.IsNull(document.Resolve(n)) {
+		return t
+	}
+	fields := p.Fields(n, "tls", map[string]any{
+		"ca_file":              &t.CAFile,
+		"cert_file":            &t.CertFile,
+		"key_file":             &t.KeyFile,
+		"server_name":          &t.ServerName,
+		"insecure_skip_verify": &t.InsecureSkipVerify,
+	})
+	if (fields["cert_file"] == nil) != (fields["key_file"] == nil) {
+		p.Errorf(n, "cert_file and key_file must be set together")
+	}
+	return t
 }

@@ -87,3 +87,22 @@ func (p *Product) lasts(a *watch.Alert, seen map[string]time.Time) bool {
 		return exists && at.Sub(a.StartsAt) >= p.Delay
 	})
 }
+
+// calm tells whether nothing points to a problem, not even a recent alert or a short outage of a
+// server. This is more than being operational.
+func (p *Product) calm(state watch.State) bool {
+	seen := map[string]bool{}
+	for _, s := range state.Servers {
+		if len(p.Servers) > 0 && !slices.Contains(p.Servers, s.Name) {
+			continue
+		}
+		if s.State != "up" {
+			return false
+		}
+		seen[s.Name] = true
+	}
+	return !slices.ContainsFunc(state.Alerts, func(a *watch.Alert) bool {
+		return slices.ContainsFunc(a.Servers, func(s watch.AlertServer) bool { return seen[s.Name] }) &&
+			(slices.ContainsFunc(p.Unavailable, a.Matches) || slices.ContainsFunc(p.Degraded, a.Matches))
+	})
+}

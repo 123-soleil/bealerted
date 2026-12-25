@@ -36,11 +36,13 @@ type Config struct {
 	Page     Page
 	// Users can log in to correct the page. It is nil without accounts.
 	Users *accounts.Config
-	// StoragePath is a directory for the corrections.
+	// StoragePath is a directory for the corrections and the subscriptions.
 	StoragePath string
 	// Incidents is nil without a ba-incident.
 	Incidents *Incidents
-	Web       webconfig.Section
+	// Subscriptions is nil if the customers cannot ask to be told.
+	Subscriptions *Subscriptions
+	Web           webconfig.Section
 }
 
 // Product is something that the customers use.
@@ -71,7 +73,8 @@ type Page struct {
 	untranslated int
 }
 
-// Texts are those of the page. Since and Outdated have {time}, where the time goes.
+// Texts are those of the page, and of what the subscribers receive. Since and Outdated have {time},
+// where the time goes.
 type Texts struct {
 	Operational     string
 	Degraded        string
@@ -88,10 +91,24 @@ type Texts struct {
 	Incidents, Maintenances, History                string
 	Investigating, Identified, Monitoring, Resolved string
 	InProgress, IncidentsUnknown                    string
+
+	// These ones are only used with subscriptions. WorksAgain and Subscribed have {product}.
+	Subscribe, SubscribeEmail, SubscribeSend, SubscribeBrowser, SubscribePrivacy string
+	Subscribed, SubscribeFailed, SubscribeRefused, Close                         string
+	WorksAgain, Message                                                          string
 }
 
 // incidentTexts are the names of those that are only used with ba-incident.
 var incidentTexts = []string{"incidents", "maintenances", "history", "investigating", "identified", "monitoring", "resolved", "in_progress", "incidents_unknown"}
+
+// subscriptionTexts are the names of those that are only used with subscriptions.
+var subscriptionTexts = []string{
+	"subscribe", "subscribe_email", "subscribe_send", "subscribe_browser", "subscribe_privacy", "subscribed", "subscribe_failed", "subscribe_refused", "close",
+	"works_again", "message",
+}
+
+// marks are what some texts must have once, and the others never.
+var marks = map[string]string{"since": timeMark, "outdated": timeMark, "subscribed": productMark, "works_again": productMark}
 
 func defaultTexts() Texts {
 	return Texts{
@@ -106,11 +123,23 @@ func defaultTexts() Texts {
 		Incidents: "Incidents", Maintenances: "Planned maintenances", History: "Resolved incidents",
 		Investigating: "Investigating", Identified: "Identified", Monitoring: "Monitoring", Resolved: "Resolved",
 		InProgress: "In progress", IncidentsUnknown: "The incidents and the maintenances cannot be shown now.",
+
+		Subscribe: "Tell me when it works again", SubscribeEmail: "Email address", SubscribeSend: "Send me an email", SubscribeBrowser: "Notify me in this browser",
+		SubscribePrivacy: "You receive one message, then we forget you.",
+		Subscribed:       "You will know when {product} works again.",
+		SubscribeFailed:  "This does not work now, try again later.",
+		SubscribeRefused: "Your browser refuses the notifications of this site.",
+		Close:            "Close",
+		WorksAgain:       "{product} works again",
+		Message:          "You asked for this message on our status page. Your address is now deleted.",
 	}
 }
 
 // timeMark is where a time goes in a text.
 const timeMark = "{time}"
+
+// productMark is where the title of a product goes.
+const productMark = "{product}"
 
 func (t *Texts) fields() map[string]*string {
 	return map[string]*string{
@@ -120,6 +149,9 @@ func (t *Texts) fields() map[string]*string {
 		"incidents": &t.Incidents, "maintenances": &t.Maintenances, "history": &t.History,
 		"investigating": &t.Investigating, "identified": &t.Identified, "monitoring": &t.Monitoring, "resolved": &t.Resolved,
 		"in_progress": &t.InProgress, "incidents_unknown": &t.IncidentsUnknown,
+		"subscribe": &t.Subscribe, "subscribe_email": &t.SubscribeEmail, "subscribe_send": &t.SubscribeSend, "subscribe_browser": &t.SubscribeBrowser,
+		"subscribe_privacy": &t.SubscribePrivacy, "subscribed": &t.Subscribed, "subscribe_failed": &t.SubscribeFailed, "subscribe_refused": &t.SubscribeRefused,
+		"close": &t.Close, "works_again": &t.WorksAgain, "message": &t.Message,
 	}
 }
 
@@ -132,7 +164,7 @@ func (c *Config) Accounts() *accounts.Config { return c.Users }
 // Check implements program.Config.
 func (c *Config) Check() error {
 	_, err := c.Incidents.client()
-	return errors.Join(c.Config.Check(), err)
+	return errors.Join(c.Config.Check(), err, c.Subscriptions.check())
 }
 
 // Summary implements program.Config.
@@ -148,15 +180,16 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var products, page, users, incidents, section *yaml.Node
+		var products, page, users, incidents, subscriptions, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "incidents": &incidents, "storage_path": &c.StoragePath, "web": &section}
+		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "incidents": &incidents, "subscriptions": &subscriptions, "storage_path": &c.StoragePath, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
 		c.Incidents = parseIncidents(p, directory, incidents)
-		c.Page = parsePage(p, page, c.Incidents != nil)
+		c.Page = parsePage(p, page, c.Incidents != nil, !document.IsNull(document.Resolve(subscriptions)))
+		c.Subscriptions = parseSubscriptions(p, directory, subscriptions)
 		c.Users = accounts.Parse(p, users)
 		if c.StoragePath == "" {
 			c.StoragePath = defaultStorage
@@ -254,7 +287,7 @@ func parseConditions(p *document.Parser, n *yaml.Node, what string) []labels.Mat
 	return all
 }
 
-func parsePage(p *document.Parser, n *yaml.Node, incidents bool) Page {
+func parsePage(p *document.Parser, n *yaml.Node, incidents, subscriptions bool) Page {
 	page := Page{Title: "Status", Language: "en", Texts: defaultTexts(), Public: true}
 	if document.IsNull(document.Resolve(n)) {
 		return page
@@ -277,22 +310,22 @@ func parsePage(p *document.Parser, n *yaml.Node, incidents bool) Page {
 		if all[name] == nil {
 			continue // It is already an error.
 		}
-		times := 0
-		if name == "since" || name == "outdated" {
-			times = 1
-		}
-		switch text := *all[name]; {
-		case strings.TrimSpace(text) == "":
+		text := *all[name]
+		if strings.TrimSpace(text) == "" {
 			p.Errorf(given[name], "%s must not be empty", name)
-		case strings.Count(text, timeMark) != times && times == 1:
-			p.Errorf(given[name], "%s must have %s once, where the time goes", name, timeMark)
-		case strings.Count(text, timeMark) != times:
-			p.Errorf(given[name], "%s has no time: %s must not be in it", name, timeMark)
+		}
+		for _, mark := range []string{timeMark, productMark} {
+			switch count := strings.Count(text, mark); {
+			case marks[name] == mark && count != 1:
+				p.Errorf(given[name], "%s must have %s once, where the %s goes", name, mark, strings.Trim(mark, "{}"))
+			case marks[name] != mark && count > 0:
+				p.Errorf(given[name], "%s has no %s: %s must not be in it", name, strings.Trim(mark, "{}"), mark)
+			}
 		}
 	}
 	if base, _, _ := strings.Cut(strings.ToLower(page.Language), "-"); base != "en" {
 		for name := range all {
-			if given[name] == nil && (incidents || !slices.Contains(incidentTexts, name)) {
+			if given[name] == nil && (incidents || !slices.Contains(incidentTexts, name)) && (subscriptions || !slices.Contains(subscriptionTexts, name)) {
 				page.untranslated++
 			}
 		}

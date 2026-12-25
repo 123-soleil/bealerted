@@ -1,0 +1,53 @@
+package status
+
+import "github.com/prometheus/client_golang/prometheus"
+
+type descriptions struct{ incidentsUp, subscriptions, messages *prometheus.Desc }
+
+func newDescriptions(prefix string) descriptions {
+	describe := func(name, help string, labels ...string) *prometheus.Desc {
+		return prometheus.NewDesc(prefix+name, help, labels, nil)
+	}
+	return descriptions{
+		describe("incidents_up", "Whether ba-incident answered to the last request."),
+		describe("subscriptions", "Customers who wait to know that a product works again.", "product"),
+		describe("subscription_messages_total", "Messages to the customers, by result. One that failed is sent again later.", "result"),
+	}
+}
+
+// metrics adds those of ba-incident and of the subscriptions to the metrics of the servers.
+type metrics struct {
+	prometheus.Collector
+	status *status
+	descriptions
+}
+
+// Describe implements prometheus.Collector.
+func (m metrics) Describe(descs chan<- *prometheus.Desc) {
+	m.Collector.Describe(descs)
+	descs <- m.incidentsUp
+	descs <- m.subscriptions
+	descs <- m.messages
+}
+
+// Collect implements prometheus.Collector.
+func (m metrics) Collect(values chan<- prometheus.Metric) {
+	m.Collector.Collect(values)
+	s := m.status
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current.Incidents != nil {
+		up := 0.0
+		if s.published != nil && s.silentSince.IsZero() {
+			up = 1
+		}
+		values <- prometheus.MustNewConstMetric(m.incidentsUp, prometheus.GaugeValue, up)
+	}
+	if s.current.Subscriptions != nil {
+		for _, p := range s.current.Products {
+			values <- prometheus.MustNewConstMetric(m.subscriptions, prometheus.GaugeValue, float64(s.subscriptions.count(p.Name)), p.Name)
+		}
+		values <- prometheus.MustNewConstMetric(m.messages, prometheus.CounterValue, float64(s.told), "sent")
+		values <- prometheus.MustNewConstMetric(m.messages, prometheus.CounterValue, float64(s.failed), "failed")
+	}
+}
