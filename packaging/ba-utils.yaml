@@ -9,7 +9,8 @@ maintainer: The bealerted contributors <140493478+123-soleil@users.noreply.githu
 description: |
   Programs that go with bealerted.
   ba-tool checks the configuration and the rules, runs the unit tests of the
-  rules, replays them in the past and tests the notification channels.
+  rules, replays them in the past and tests the notification channels. It also
+  manages the alerts and the silences of a server, and tells who is notified.
 homepage: https://bealerted.github.io
 license: AGPL-3.0-or-later
 
