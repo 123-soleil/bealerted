@@ -34,6 +34,8 @@ Commands:
            rule_templates: the templates that the rules can call.
            --listen <address> is the address of the API, of ba-ui and of the
            metrics, localhost:8880 by default. If it is empty, there is none.
+           --socket <path> is a Unix socket that gives the same, in addition to
+           --listen.
            --web-config-file <file> protects them with HTTPS and passwords, in
            the format of the --web.config.file of Prometheus.
            --external-url <address> is the address of bealerted in the

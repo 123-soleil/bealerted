@@ -116,7 +116,7 @@ func logText(text string) string {
 
 func (s *Service) receiveAlerts(w http.ResponseWriter, r *http.Request) {
 	refuse := func(status int, err error) {
-		s.log.Warn("alerts refused", "from", r.RemoteAddr, "error", logText(err.Error()))
+		s.log.Warn("alerts refused", "from", client(r), "error", logText(err.Error()))
 		write(w, status, err.Error())
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAlertsBody))
@@ -390,4 +390,12 @@ func (s *Service) alertmanagerStatus(w http.ResponseWriter, _ *http.Request) {
 		"config": map[string]string{"original": "# bealerted does not show its configuration, which may hold secrets.\n"},
 		"uptime": s.startedAt,
 	})
+}
+
+// client returns the address of a client for the logs. A Unix socket gives none.
+func client(r *http.Request) string {
+	if r.RemoteAddr == "" || r.RemoteAddr == "@" {
+		return "socket"
+	}
+	return r.RemoteAddr
 }

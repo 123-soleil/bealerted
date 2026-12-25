@@ -2,12 +2,14 @@ package config
 
 import (
 	"errors"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,10 @@ import (
 type Settings struct {
 	// Listen is the address of the API. It is empty to disable it.
 	Listen *string
+	// Socket is the path of a Unix socket for the API, in addition to Listen.
+	Socket string
+	// SocketMode has the permissions of the socket. It is zero to use the default value.
+	SocketMode fs.FileMode
 	// WebFile is the file that protects the API. WebInline tells that the configuration itself
 	// has these settings.
 	WebFile   string
@@ -73,7 +79,7 @@ func (c *Config) Changed(next *Config) []string {
 		}
 		s := c.Settings
 		return map[string]any{
-			"web.listen": s.Listen, "web.config_file": s.WebFile, "web": s.WebInline,
+			"web.listen": s.Listen, "web.socket": s.Socket, "web.socket_mode": s.SocketMode, "web.config_file": s.WebFile, "web": s.WebInline,
 			"storage.path": s.StoragePath, "storage.history_retention": s.HistoryRetention, "storage.notifier_retention": s.NotifierRetention,
 			"cluster": s.Cluster, "log_notifications": s.LogNotifications,
 		}
@@ -118,7 +124,8 @@ func (p *parser) web(n *yaml.Node) {
 		return
 	}
 	s := &p.result.Settings
-	targets := map[string]any{"listen": &s.Listen, "config_file": &s.WebFile}
+	var mode string
+	targets := map[string]any{"listen": &s.Listen, "socket": &s.Socket, "socket_mode": &mode, "config_file": &s.WebFile}
 	for _, name := range WebFields {
 		targets[name] = new(*yaml.Node) // The package webconfig reads them.
 	}
@@ -130,8 +137,17 @@ func (p *parser) web(n *yaml.Node) {
 		s.WebInline = true
 		p.exclusive(found, "config_file", name)
 	}
-	s.WebFile = p.path(s.WebFile)
-	if s.Listen != nil && *s.Listen == "" && (s.WebInline || s.WebFile != "") {
+	s.WebFile, s.Socket = p.path(s.WebFile), p.path(s.Socket)
+	if found["socket_mode"] != nil {
+		value, err := strconv.ParseUint(mode, 8, 32)
+		if err != nil || value == 0 || value > 0o777 {
+			p.Errorf(found["socket_mode"], "invalid socket_mode, want permissions such as \"0660\"")
+		}
+		if s.SocketMode = fs.FileMode(value); s.Socket == "" {
+			p.Errorf(found["socket_mode"], "socket_mode needs socket")
+		}
+	}
+	if s.Listen != nil && *s.Listen == "" && s.Socket == "" && (s.WebInline || s.WebFile != "") {
 		p.Errorf(found["listen"], "an empty listen disables the API: there is nothing to protect")
 	}
 }

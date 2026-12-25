@@ -276,7 +276,9 @@ func (p *parser) settings(root *yaml.Node, s *settings, section bool) {
 		"tls_server_config": &tlsNode, "http_server_config": &httpNode, "rate_limit": &limitNode, "basic_auth_users": &s.users,
 	}
 	if section {
-		targets["listen"], targets["config_file"] = &other, &other
+		for _, name := range []string{"listen", "socket", "socket_mode", "config_file"} {
+			targets[name] = &other
+		}
 	}
 	found := p.Fields(root, "the web configuration", targets)
 	http2 := true

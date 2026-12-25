@@ -21,6 +21,7 @@ id bealerted
 if systemctl is-active --quiet bealerted; then fail "it starts without a configuration"; fi
 
 step "Start"
+SOCKET=/run/bealerted/bealerted.sock
 configuration before >"$WORK/bealerted.yml"
 install -m 0640 -g bealerted "$WORK/bealerted.yml" /etc/bealerted/bealerted.yml
 echo '# Changed' >>/etc/default/bealerted
@@ -33,6 +34,8 @@ wait_for "notification" notified A
 pid=$(systemctl show -p MainPID --value bealerted)
 [ "$(ps -o user= -p "$pid")" = bealerted ] || fail "wrong user"
 grep -q '^CapEff:	0000000000000000$' "/proc/$pid/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$SOCKET" http://localhost/-/healthy
+[ "$(stat -c '%a %U:%G' "$SOCKET")" = "660 bealerted:bealerted" ] || fail "wrong permissions of the socket"
 systemd-analyze security bealerted --no-pager | tail -1
 
 step "Reload"

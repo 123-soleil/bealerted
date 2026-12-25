@@ -19,6 +19,8 @@ TimeoutStopSec=60s
 # The state is in "data" by default, so in /var/lib/bealerted/data.
 StateDirectory=bealerted
 StateDirectoryMode=0700
+# For the Unix socket, if the configuration has one.
+RuntimeDirectory=bealerted
 WorkingDirectory=/var/lib/bealerted
 UMask=0077
 

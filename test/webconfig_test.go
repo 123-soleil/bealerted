@@ -152,7 +152,7 @@ func startWeb(t *testing.T, conf string, files map[string]string) *running {
 	if web.TLS() {
 		r.url = "https://" + listener.Addr().String()
 	}
-	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, listener, r.signals) })
+	r.stop = runInBackground(func(ctx context.Context) { s.Run(ctx, r.signals, listener) })
 	t.Cleanup(r.stop)
 	return r
 }

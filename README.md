@@ -162,6 +162,8 @@ files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload
 - bealerted only listens on `localhost` by default. Before you open it to others, protect
   the API and ba-ui with passwords and HTTPS: `web` in the configuration has the settings of
   the `--web.config.file` of Prometheus and Alertmanager.
+- `socket: /run/bealerted/bealerted.sock` in `web` also gives them on a Unix socket, for a local
+  proxy or script. With `listen: ""`, there is no TCP port.
 - `alert_relabel_configs` changes the labels of the alerts, or drops some, with the rules
   of Prometheus or vmalert.
 - `dns_sd_configs`, `consul_sd_configs`, `file_sd_configs`, `http_sd_configs` or

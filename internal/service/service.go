@@ -389,7 +389,7 @@ func (s *Service) logNotification(_ context.Context, n dispatch.Notification) er
 
 // Run evaluates the rules until the context is done. It reloads the configuration at
 // each signal received, and receives alerts if asked. The listener may be nil.
-func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan os.Signal) {
+func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ...net.Listener) {
 	var wg sync.WaitGroup
 	defer func() {
 		wg.Wait()
@@ -423,7 +423,7 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 	if s.cluster != nil {
 		wg.Go(func() { s.cluster.Run(ctx) })
 	}
-	if listener != nil {
+	if len(listeners) > 0 {
 		server := &http.Server{
 			Handler:           s.Handler(),
 			TLSConfig:         s.options.Web.TLSConfig(),
@@ -432,22 +432,24 @@ func (s *Service) Run(ctx context.Context, listener net.Listener, reload <-chan 
 			IdleTimeout:       2 * time.Minute,
 			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
 		}
-		wg.Go(func() {
-			serve := server.Serve
-			if server.TLSConfig != nil {
-				serve = func(l net.Listener) error { return server.ServeTLS(l, "", "") }
-			}
-			if err := serve(listener); !errors.Is(err, http.ErrServerClosed) {
-				s.log.Error("the HTTP server stopped", "error", err)
-			}
-		})
+		serve := server.Serve
+		if server.TLSConfig != nil {
+			serve = func(l net.Listener) error { return server.ServeTLS(l, "", "") }
+		}
+		for _, listener := range listeners {
+			wg.Go(func() {
+				if err := serve(listener); !errors.Is(err, http.ErrServerClosed) {
+					s.log.Error("the HTTP server stopped", "address", listener.Addr().String(), "error", err)
+				}
+			})
+			s.logListening(listener.Addr())
+		}
 		wg.Go(func() {
 			<-ctx.Done()
 			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
 			_ = server.Shutdown(stopCtx)
 		})
-		s.logListening(listener.Addr())
 	}
 	if s.dispatcher != nil {
 		if s.options.LogNotifications {
