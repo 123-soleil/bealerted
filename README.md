@@ -438,6 +438,16 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
   load balancer must keep each member of the team on the same one.
 - With `public: false`, the page of the customers asks for one of these accounts too.
 
+The service of the package reads `/etc/ba-status/ba-status.yml`, which its user must be able to read.
+With a configuration in this directory, the storage is `/var/lib/ba-status` by default, the only
+directory where the service can write.
+
+```sh
+sudo install -m 0640 -g ba-status ba-status.yml /etc/ba-status/
+sudo systemctl enable --now ba-status
+sudo usermod -aG bealerted ba-status # only to use the Unix socket of bealerted, then restart
+```
+
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no

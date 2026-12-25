@@ -63,6 +63,15 @@ contents:
   - dst: /etc/ba-incident
     type: dir
     file_info: { mode: 0755 }
+  - src: deploy/systemd/ba-status.service
+    dst: /usr/lib/systemd/system/ba-status.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/ba-status.conf
+    dst: /usr/lib/sysusers.d/ba-status.conf
+    file_info: { mode: 0644 }
+  - dst: /etc/ba-status
+    type: dir
+    file_info: { mode: 0755 }
   - src: LICENSE
     dst: /usr/share/doc/ba-utils/copyright
     file_info: { mode: 0644 }

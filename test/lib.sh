@@ -74,6 +74,17 @@ incident_api() { # <path> [body]
 }
 incident_shows() { grep -qF "$2" <<<"$(incident_api "$1")"; }
 two_backups() { [ "$(find "$1" -name 'ba-incident-*' | wc -l)" = 2 ]; } # <directory>
+# ba-status
+STATUS=http://127.0.0.1:18885
+status_configuration() { # <name of the server> <address>
+	# The password is "secret".
+	# shellcheck disable=SC2016 # The hash is not a variable.
+	printf 'servers: [{name: %s, url: "%s"}]\nrefresh_interval: 1s\nproducts: [{name: shop, title: Shop, delay: 0s, degraded: [{matchers: [alertname="Muted"]}]}]\naccounts: {users: [{name: alice, password_hash: "%s", role: editor}]}\nweb: {listen: "127.0.0.1:18885"%s}\n' "$1" "$2" '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' "${STATUS_SOCKET:+, socket: $STATUS_SOCKET}"
+}
+status_shows() { grep -qF "$1" <<<"$(curl -fsS --max-time 5 "$STATUS/api/ba-status/v1/status")"; }
+status_correct() { # <state>
+	curl -fsS --max-time 5 -u alice:secret -X PUT -d "{\"state\":\"$1\"}" "$STATUS/api/ba-status/v1/corrections/shop"
+}
 # ba-display
 DISPLAY_URL=http://127.0.0.1:18883
 display_configuration() { # <name of the server> <address>
