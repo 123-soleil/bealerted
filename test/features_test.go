@@ -60,6 +60,7 @@ func TestFeaturesHTTP(t *testing.T) {
 		"digests":         {"GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
 		"home_page":       {"GET /api/ui/v1/home"},
 		"route_simulator": {"GET /api/bealerted/v1/route"},
+		"messages":        {"GET /api/bealerted/v1/receivers", "POST /api/bealerted/v1/messages"},
 		"receiver_tests":  {"POST /api/ui/v1/receivers/test"},
 		"metrics":         {"GET /metrics"},
 		"http_reload":     {"POST /-/reload"},
@@ -74,7 +75,7 @@ func TestFeaturesHTTP(t *testing.T) {
 		method, path, _ := strings.Cut(path, " ")
 		status, body := r.request(method, path)
 		disabled := strings.Contains(body, "is disabled in the configuration")
-		if disabled != (status == 404 || status == 403) && !strings.HasSuffix(path, "/test") && !strings.HasSuffix(path, "/send") {
+		if disabled != (status == 404 || status == 403) && !strings.HasSuffix(path, "/test") && !strings.HasSuffix(path, "/send") && !strings.HasSuffix(path, "/messages") {
 			t.Errorf("%s: status %d: %s", path, status, body)
 		}
 		return disabled

@@ -144,6 +144,13 @@ var migrations = [][]string{{
 		UNIQUE (incident_id, alert_key), FOREIGN KEY (incident_id) REFERENCES incidents (id)
 	){options}`,
 	`CREATE INDEX alerts_ends ON alerts (ends_at)`,
+}, {
+	`ALTER TABLE incidents ADD COLUMN public_title VARCHAR(200) NOT NULL DEFAULT ''`,
+	`CREATE TABLE sends (
+		id {id}, entry_id BIGINT NOT NULL, destination VARCHAR(100) NOT NULL, state VARCHAR(20) NOT NULL, error {text} NOT NULL,
+		channels {text} NOT NULL, author {text} NOT NULL, at BIGINT NOT NULL,
+		UNIQUE (entry_id, destination), FOREIGN KEY (entry_id) REFERENCES entries (id)
+	){options}`,
 }}
 
 var words = map[string]*strings.Replacer{
@@ -214,7 +221,8 @@ func (db *database) query(text string) string {
 // insert returns the identifier of the new line.
 func (db *database) insert(ctx context.Context, q querier, text string, args ...any) (id int64, err error) {
 	if db.kind == "postgresql" {
-		return id, q.QueryRowContext(ctx, db.query(text+" RETURNING id"), args...).Scan(&id)
+		err = q.QueryRowContext(ctx, db.query(text+" RETURNING id"), args...).Scan(&id)
+		return id, err
 	}
 	result, err := q.ExecContext(ctx, text, args...)
 	if err != nil {

@@ -1,6 +1,7 @@
 package incident
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -46,10 +47,12 @@ const (
 
 // Incident is a problem that a team solves. The lists have neither its alerts nor its entries.
 type Incident struct {
-	ID     int64  `json:"id"`
-	Title  string `json:"title"`
-	Level  string `json:"level"`
-	Status string `json:"status"`
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	// PublicTitle is the one that the customers read. It is empty until it is needed.
+	PublicTitle string `json:"publicTitle"`
+	Level       string `json:"level"`
+	Status      string `json:"status"`
 	// ResolvedAt is zero until the incident is resolved.
 	CreatedAt  time.Time `json:"createdAt"`
 	CreatedBy  string    `json:"createdBy"`
@@ -91,6 +94,8 @@ type Entry struct {
 	// Status is the new one, or empty if it did not change.
 	Status   string    `json:"status"`
 	EditedAt time.Time `json:"editedAt,omitzero"`
+	// Sends tell where a public message was sent.
+	Sends []Send `json:"sends,omitempty"`
 }
 
 // Change is what a person sends. Each request uses a part of it.
@@ -100,6 +105,9 @@ type Change struct {
 	Status string `json:"status"`
 	Text   string `json:"text"`
 	Public bool   `json:"public"`
+	// PublicTitle and Destinations are for a public message.
+	PublicTitle  string   `json:"publicTitle"`
+	Destinations []string `json:"destinations"`
 	// Alerts are the keys of current alerts.
 	Alerts []string `json:"alerts"`
 	// Author is ignored if the person is logged in.
@@ -121,6 +129,7 @@ var errNotFound = refusal{404, "this incident does not exist"}
 // clean checks the texts, and removes what a database or a page could not show.
 func (c *Change) clean() error {
 	c.Title = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Title, "")))
+	c.PublicTitle = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.PublicTitle, "")))
 	c.Author = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Author, "")))
 	c.Text = strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r < ' ' && r != '\n' && r != '\t' {
@@ -131,7 +140,7 @@ func (c *Change) clean() error {
 	for _, one := range []struct {
 		name, text string
 		most       int
-	}{{"title", c.Title, maxTitle}, {"message", c.Text, maxText}, {"author", c.Author, maxAuthor}} {
+	}{{"title", c.Title, maxTitle}, {"public title", c.PublicTitle, maxTitle}, {"message", c.Text, maxText}, {"author", c.Author, maxAuthor}} {
 		if utf8.RuneCountInString(one.text) > one.most {
 			return invalid("the %s must have %d characters at most", one.name, one.most)
 		}
@@ -169,6 +178,8 @@ type store struct {
 	// writing makes the changes follow each other: an alert must not enter two incidents at the
 	// same time.
 	writing sync.Mutex
+	// active are the identifiers of the sends in progress.
+	active sync.Map
 }
 
 func (s *store) write(ctx context.Context, do func(q querier) error) error {
@@ -177,13 +188,13 @@ func (s *store) write(ctx context.Context, do func(q querier) error) error {
 	return s.db.transaction(ctx, do)
 }
 
-const columns = `i.id, i.title, i.level, i.status, i.created_at, i.created_by, i.updated_at, i.resolved_at,
+const columns = `i.id, i.title, i.public_title, i.level, i.status, i.created_at, i.created_by, i.updated_at, i.resolved_at,
 	(SELECT COUNT(*) FROM alerts a WHERE a.incident_id = i.id), (SELECT COUNT(*) FROM alerts a WHERE a.incident_id = i.id AND a.ends_at = 0)`
 
 func scanIncident(scan func(...any) error) (Incident, error) {
 	var i Incident
 	var createdAt, updatedAt, resolvedAt int64
-	err := scan(&i.ID, &i.Title, &i.Level, &i.Status, &createdAt, &i.CreatedBy, &updatedAt, &resolvedAt, &i.AlertCount, &i.FiringCount)
+	err := scan(&i.ID, &i.Title, &i.PublicTitle, &i.Level, &i.Status, &createdAt, &i.CreatedBy, &updatedAt, &resolvedAt, &i.AlertCount, &i.FiringCount)
 	i.CreatedAt, i.UpdatedAt, i.ResolvedAt = fromMillis(createdAt), fromMillis(updatedAt), fromMillis(resolvedAt)
 	return i, err
 }
@@ -257,15 +268,24 @@ func (s *store) get(ctx context.Context, id int64) (Incident, error) {
 		if err != nil {
 			return err
 		}
-		return s.each(ctx, q, func(scan func(...any) error) error {
+		places := map[int64]int{}
+		err = s.each(ctx, q, func(scan func(...any) error) error {
 			var e Entry
 			var at, editedAt int64
 			var public int
 			err := scan(&e.ID, &at, &e.Author, &e.Kind, &e.Text, &public, &e.Status, &editedAt)
 			e.At, e.EditedAt, e.Public = fromMillis(at), fromMillis(editedAt), public != 0
+			places[e.ID] = len(i.Entries)
 			i.Entries = append(i.Entries, e)
 			return err
 		}, "SELECT id, at, author, kind, content, public, status, edited_at FROM entries WHERE incident_id = ? ORDER BY id", id)
+		if err != nil {
+			return err
+		}
+		return s.sends(ctx, q, func(entry int64, one Send) {
+			e := &i.Entries[places[entry]]
+			e.Sends = append(e.Sends, one)
+		}, "e.incident_id = ?", id)
 	})
 	return i, err
 }
@@ -279,9 +299,9 @@ func (s *store) head(ctx context.Context, q querier, id int64) (Incident, error)
 }
 
 // create returns the identifier of a new incident.
-func (s *store) create(ctx context.Context, c *Change, alerts []*watch.Alert) (id int64, err error) {
+func (s *store) create(ctx context.Context, c *Change, alerts []*watch.Alert) (id int64, jobs []job, err error) {
 	if c.Title == "" {
-		return 0, invalid("a title is required")
+		return 0, nil, invalid("a title is required")
 	}
 	if c.Status == "" {
 		c.Status = investigating
@@ -304,21 +324,26 @@ func (s *store) create(ctx context.Context, c *Change, alerts []*watch.Alert) (i
 			return err
 		}
 		if c.Text == "" {
-			return nil
+			return c.checkPublic()
 		}
-		return s.addEntry(ctx, q, id, now, Entry{Author: c.Author, Kind: message, Text: c.Text, Public: c.Public})
+		jobs, err = s.message(ctx, q, id, now, c, c.Status, "")
+		return err
 	})
-	return id, err
+	return id, jobs, err
 }
 
 func (s *store) addEntry(ctx context.Context, q querier, id, now int64, e Entry) error {
+	_, err := s.insertEntry(ctx, q, id, now, e)
+	return err
+}
+
+func (s *store) insertEntry(ctx context.Context, q querier, id, now int64, e Entry) (int64, error) {
 	public := 0
 	if e.Public {
 		public = 1
 	}
-	_, err := s.db.insert(ctx, q, "INSERT INTO entries (incident_id, at, author, kind, content, public, status, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
+	return s.db.insert(ctx, q, "INSERT INTO entries (incident_id, at, author, kind, content, public, status, edited_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
 		id, now, e.Author, e.Kind, e.Text, public, e.Status)
-	return err
 }
 
 // insertAlerts refuses an alert that another open incident has: two teams would solve it.
@@ -377,16 +402,13 @@ func (s *store) change(ctx context.Context, id int64, do func(q querier, i Incid
 }
 
 // addMessage adds a message, a new status, or both.
-func (s *store) addMessage(ctx context.Context, id int64, c *Change) error {
-	return s.change(ctx, id, func(q querier, i Incident, now int64) error {
+func (s *store) addMessage(ctx context.Context, id int64, c *Change) (jobs []job, err error) {
+	err = s.change(ctx, id, func(q querier, i Incident, now int64) error {
 		if c.Status == i.Status {
 			c.Status = ""
 		}
 		if c.Text == "" && c.Status == "" {
 			return invalid("write a message, or choose another status")
-		}
-		if c.Text == "" && c.Public {
-			return invalid("a public message needs a text")
 		}
 		if c.Status != "" {
 			resolvedAt := int64(0)
@@ -397,8 +419,10 @@ func (s *store) addMessage(ctx context.Context, id int64, c *Change) error {
 				return err
 			}
 		}
-		return s.addEntry(ctx, q, id, now, Entry{Author: c.Author, Kind: message, Text: c.Text, Public: c.Public, Status: c.Status})
+		jobs, err = s.message(ctx, q, id, now, c, cmp.Or(c.Status, i.Status), c.Status)
+		return err
 	})
+	return jobs, err
 }
 
 // editMessage corrects the text of a message. Its date does not change.
@@ -518,7 +542,8 @@ func (s *store) opened(ctx context.Context) (map[string]int64, error) {
 }
 
 func (s *store) countOpen(ctx context.Context) (n int, err error) {
-	return n, s.db.QueryRowContext(ctx, s.db.query("SELECT COUNT(*) FROM incidents WHERE status <> ?"), resolved).Scan(&n)
+	err = s.db.QueryRowContext(ctx, s.db.query("SELECT COUNT(*) FROM incidents WHERE status <> ?"), resolved).Scan(&n)
+	return n, err
 }
 
 // follow notes which alerts of the incidents are over, or fire again. An alert is only over if

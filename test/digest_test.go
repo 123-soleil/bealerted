@@ -635,47 +635,55 @@ func TestDigestChannels(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		before := len(server.all())
-		m := digest.Message{Title: title, Text: text, HTML: "<p>rich</p>", Data: digest.Data{Name: "daily", To: time.Now(), URL: "http://ba/#/history"}}
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		err = set.SendDigest(ctx, "a", c.Receivers[0].Channels()[0], m)
-		cancel()
-		requests := server.all()[before:]
-		if len(requests) == 0 {
-			t.Errorf("%s: nothing is sent: %v", one.name, err)
-			continue
-		}
-		if err != nil && one.name != "sns" { // Its answer is in XML.
-			t.Errorf("%s: %v", one.name, err)
-		}
-		var all strings.Builder
-		var walk func(v any)
-		walk = func(v any) {
-			switch v := v.(type) {
-			case map[string]any:
-				for _, value := range v {
-					walk(value)
-				}
-			case []any:
-				for _, value := range v {
-					walk(value)
-				}
-			default:
-				fmt.Fprintln(&all, v)
+		for _, kind := range []string{"digest", "message"} {
+			before := len(server.all())
+			m := digest.Message{Title: title, Text: text, HTML: "<p>rich</p>", Data: digest.Data{Name: "daily", To: time.Now(), URL: "http://ba/#/history"}}
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			rich := "<p>rich</p>"
+			if kind == "digest" {
+				err = set.SendDigest(ctx, "a", c.Receivers[0].Channels()[0], m)
+			} else {
+				rich = "line {{ .Nope }} &amp; &lt;i&gt;<br>\n- second"
+				_, err = set.SendText(ctx, "a", c.Receivers[0].Channels()[0], channels.Text{Title: title, Text: text, URL: "http://ba/"})
 			}
-		}
-		walk(requests[len(requests)-1].body)
-		got := strings.ReplaceAll(all.String(), "  \n", "\n") // The line ends of DingTalk.
-		html := strings.Contains(settings, "format: html")
-		if !strings.Contains(got, title) || !strings.Contains(got, text) && !html {
-			t.Errorf("%s: %s", one.name, got)
-		}
-		if (html || one.name == "matrix" && !strings.Contains(settings, "html")) != strings.Contains(got, "<p>rich</p>") {
-			t.Errorf("%s: html in %s", one.name, got)
-		}
-		for _, bad := range []string{"0ld", "RESOLVED", "FIRING", "no value"} {
-			if strings.Contains(got, bad) {
-				t.Errorf("%s: %q in %s", one.name, bad, got)
+			cancel()
+			requests := server.all()[before:]
+			if len(requests) == 0 {
+				t.Errorf("%s, "+kind+": nothing is sent: %v", one.name, err)
+				continue
+			}
+			if err != nil && one.name != "sns" { // Its answer is in XML.
+				t.Errorf("%s, "+kind+": %v", one.name, err)
+			}
+			var all strings.Builder
+			var walk func(v any)
+			walk = func(v any) {
+				switch v := v.(type) {
+				case map[string]any:
+					for _, value := range v {
+						walk(value)
+					}
+				case []any:
+					for _, value := range v {
+						walk(value)
+					}
+				default:
+					fmt.Fprintln(&all, v)
+				}
+			}
+			walk(requests[len(requests)-1].body)
+			got := strings.ReplaceAll(all.String(), "  \n", "\n") // The line ends of DingTalk.
+			html := strings.Contains(settings, "format: html")
+			if !strings.Contains(got, title) || !strings.Contains(got, text) && !html {
+				t.Errorf("%s, "+kind+": %s", one.name, got)
+			}
+			if (html || one.name == "matrix" && !strings.Contains(settings, "html")) != strings.Contains(got, rich) {
+				t.Errorf("%s, "+kind+": html in %s", one.name, got)
+			}
+			for _, bad := range []string{"0ld", "RESOLVED", "FIRING", "no value"} {
+				if strings.Contains(got, bad) {
+					t.Errorf("%s, "+kind+": %q in %s", one.name, bad, got)
+				}
 			}
 		}
 	}

@@ -26,6 +26,8 @@ type message struct {
 	content any
 	// err is the first error of a template.
 	err error
+	// refused is the error of a recipient that never gets the message, even if others have it.
+	refused error
 }
 
 func newMessage(t *amtemplate.Template, n dispatch.Notification, log *slog.Logger) *message {

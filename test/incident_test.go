@@ -116,7 +116,9 @@ func TestIntegrationIncident(t *testing.T) {
 			if address == "" {
 				t.Skipf("%s is not set", variable)
 			}
-			testIncident(t, fmt.Sprintf(`{type: %s, address: %q, name: bealerted, username: bealerted, password: bealerted}`, kind, address))
+			database := fmt.Sprintf(`{type: %s, address: %q, name: bealerted, username: bealerted, password: bealerted}`, kind, address)
+			testIncident(t, database)
+			testIncidentSend(t, database)
 		})
 	}
 }

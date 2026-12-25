@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -151,7 +152,12 @@ func do(ctx context.Context, client *httpclient.Client, request httpclient.Reque
 	response, err := client.Do(ctx, request)
 	switch {
 	case err != nil:
-		return err
+		if dial := (*net.OpError)(nil); errors.As(err, &dial) && dial.Op == "dial" {
+			return err
+		}
+		return &lost{err}
+	case response.StatusCode == http.StatusBadGateway || response.StatusCode == http.StatusGatewayTimeout: // A proxy waited for it.
+		return &lost{response.Error()}
 	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusNotImplemented: // Alertmanager uses both.
 		return ErrNotFound
 	case response.StatusCode == http.StatusUnauthorized:

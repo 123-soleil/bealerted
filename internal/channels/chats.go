@@ -270,7 +270,7 @@ func (m *message) toEach(list string, prepare func(to string) (attempt, error)) 
 			case err == nil:
 				sent++
 			case errors.As(err, &f) && f.permanent:
-				refused = err
+				refused, m.refused = err, err
 				m.log.Error("a recipient is refused", "error", err)
 			default:
 				again, last = append(again, send), err

@@ -107,8 +107,31 @@ func (s *Source) Send(ctx context.Context, request httpclient.Request, answer an
 	if err == nil || errors.Is(err, ErrNotFound) {
 		return err
 	}
+	text := errors.New(OneLine(err.Error()))
+	if errors.As(err, new(*lost)) {
+		return &lost{text}
+	}
+	return text
+}
+
+// Get reads an address of the API, like the alerts.
+func (s *Source) Get(ctx context.Context, path string, answer any) (err error) {
+	used := int(s.used.Load())
+	for i := range s.clients {
+		if err = get(ctx, s.clients[(used+i)%len(s.clients)], path, nil, answer); err == nil || errors.Is(err, ErrNotFound) {
+			return err
+		}
+	}
 	return errors.New(OneLine(err.Error()))
 }
+
+// lost is the error of a request that the server may have received.
+type lost struct{ error }
+
+func (l *lost) Unwrap() error { return l.error }
+
+// Lost tells whether nobody knows if the server did what Send asked.
+func Lost(err error) bool { return errors.As(err, new(*lost)) }
 
 // Refresh reads a server again, and returns once the page has the result.
 func (s *Source) Refresh(ctx context.Context) {

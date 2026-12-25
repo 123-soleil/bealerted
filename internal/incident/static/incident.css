@@ -46,3 +46,13 @@ a.line:hover { background: var(--hover); }
 .cause { color: var(--text-2); }
 .chosen { margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }
 @media (max-width: 60rem) { .incident { grid-template-columns: minmax(0, 1fr); } }
+.public-fields { padding: 0.25rem 0 0; }
+.receivers { display: flex; flex-wrap: wrap; gap: 0.4rem 1.25rem; }
+.receivers > b { flex: 1 0 100%; font-weight: 600; }
+.receivers label { display: flex; align-items: baseline; gap: 0.45rem; }
+.receivers input { width: 1rem; height: 1rem; margin: 0; align-self: center; accent-color: var(--primary); }
+.sends { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.75rem; margin-top: 0.55rem; color: var(--text-2); }
+.sends > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.sends .badge { white-space: normal; }
+.sends .button { min-height: 1.5rem; }
+.sent-text { max-height: 12rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

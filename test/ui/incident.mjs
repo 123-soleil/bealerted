@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { freePort, open, sleep, tools } from './browser.mjs'
@@ -30,10 +31,24 @@ const post = async alerts => {
   const answer = await fetch(`http://127.0.0.1:${server}/api/v2/alerts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(alerts) })
   assert(answer.ok, String(answer.status))
 }
-const routing = file('routing.yml', 'route: {receiver: ops, group_wait: 1h}\nreceivers: [{name: ops}]\n')
+// The customers get the messages, and the partners refuse them until they are told otherwise.
+const received = []
+let refuse = true
+const customers = http.createServer((request, response) => {
+  let body = ''
+  request.on('data', data => { body += data }).on('end', () => {
+    if (request.url === '/partners' && refuse) return response.writeHead(403).end('not now')
+    received.push(`${request.url} ${JSON.parse(body).title}`)
+    response.end()
+  })
+})
+await new Promise(resolve => customers.listen(0, '127.0.0.1', resolve))
+const hook = name => `{name: ${name}, webhook_configs: [{url: "http://127.0.0.1:${customers.address().port}/${name}"}]}`
+const routing = file('routing.yml', `route: {receiver: ops, group_wait: 1h}\nreceivers: [{name: ops}, ${hook('customers')}, ${hook('partners')}]\n`)
 const config = (port, more = '') => `servers: [{name: paris, url: "http://127.0.0.1:${server}"}]
 refresh_interval: 1s
 database: {path: ${port}.db}
+public_receivers: [{receiver: customers, name: Customers}, {receiver: partners, name: Partners}]
 web: {listen: "127.0.0.1:${port}"}
 ${more}`
 const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' // Of the password: secret.
@@ -48,6 +63,7 @@ const others = [
 let page, click, fill, has, hasNot
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'incident-' + name + '.png'))
 const choose = text => page.js(`[...document.querySelectorAll('.alert-row')].find(e => e.innerText.includes(${JSON.stringify(text)})).querySelector('input').click()`)
+const tick = (text, inside) => page.js(`[...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('.receivers label')].find(e => e.innerText.includes(${JSON.stringify(text)})).querySelector('input').click()`)
 const disabled = text => page.js(`[...document.querySelectorAll('button')].find(e => e.textContent.includes(${JSON.stringify(text)})).disabled`)
 const narrow = async name => {
   for (const width of [320, 375]) {
@@ -94,19 +110,51 @@ try {
       await fill('Title', 'The disks of the databases are full ' + attack, 'dialog')
       await fill('First message (optional)', 'We are looking at it.\nSee https://example.com/runbook ' + attack, 'dialog')
       await fill('For', 'public', 'dialog')
+      await page.until('document.querySelector("dialog").innerText.includes("Partners")')
+      assert.equal(await page.js(`[...document.querySelectorAll('dialog .field')].find(e => e.innerText.startsWith('Title for the public')).querySelector('input').value`), '')
+      await fill('Title for the public', 'Slow payments', 'dialog')
+      await tick('Partners', 'dialog')
       await shot('create')
-      await click('Create', 'dialog')
+      await click('Create and send to 1 receiver', 'dialog')
       await has('Opened by alex')
       await has('2 alerts, 2 firing')
       assert.equal(await page.js('location.hash'), '#/incidents/1')
       assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
       assert.equal(await page.js('document.querySelector(".entry a").href'), 'https://example.com/runbook')
       assert.equal(await page.js('document.querySelectorAll(".entry.public").length'), 1)
+      await has('Sent to Customers')
+      assert.deepEqual(received, ['/customers Investigating: Slow payments'])
+    },
+    async 'public messages: refused, sent again'() {
+      assert.equal(await page.js('document.querySelector(".composer .public-fields").hidden'), true)
+      await fill('For', 'public', '.composer')
+      assert.equal(await page.js(`document.querySelector('.composer .public-fields input').value`), 'Slow payments')
+      await fill('Message', 'It will be solved at 18:00.', '.composer')
+      await shot('public')
+      await click('Add and send to 2 receivers', '.composer')
+      await has('Not sent to Partners')
+      await has('webhook[0]: HTTP status 403')
+      await page.until('document.querySelector(".composer .public-fields").hidden')
+      await shot('refused')
+      await narrow('refused')
+      assert.equal(received.length, 2)
+      refuse = false
+      await click('Send again', '.entry')
+      await page.until('document.querySelector("dialog")')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('dialog .receivers label')].map(e => e.innerText.trim())`), ['Partners'])
+      await shot('again')
+      await click('Send', 'dialog .form > .actions')
+      await has('Sent to Partners')
+      assert.equal(received.at(-1), '/partners Investigating: Slow payments')
+      await hasNot('Send again')
+      await click('Edit', '.entry')
+      await has('This message is already sent')
+      await click('Cancel', 'dialog')
     },
     async 'log: messages, status, corrections'() {
       await fill('Message', 'An internal note', '.composer')
       await fill('Status', 'identified', '.composer')
-      assert.equal(await page.js(`document.querySelectorAll('.composer .field')[3].children[1].value`), 'alex')
+      assert.equal(await page.js(`[...document.querySelectorAll('.composer .field')].find(e => e.innerText.startsWith('Your name')).querySelector('input').value`), 'alex')
       await click('Add', '.composer')
       await page.until('document.querySelector(".entry").innerText.includes("Identified")')
       assert.equal(await page.js('document.querySelector(".entry").classList.contains("public")'), false)
@@ -249,5 +297,6 @@ try {
 } finally {
   Object.values(children).forEach(child => child.kill())
   await page?.close()
+  customers.close()
   fs.rmSync(directory, { recursive: true, force: true })
 }

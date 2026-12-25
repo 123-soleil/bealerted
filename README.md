@@ -209,6 +209,12 @@ database: # optional: by default, the file ba-incident.db next to this one
 accounts: # optional: an editor writes, a viewer only reads
   users:
     - { name: alice, password_hash: "$2y$10$...", role: editor }
+public_receivers: # optional: where the public messages can be sent
+  - receiver: customers # one of the receivers of bealerted
+    name: Customers # optional, for the page
+    server: paris # only needed if there are several servers
+public_statuses: # optional: the names of the statuses in the public messages
+  investigating: Investigating # an empty name is not sent
 web:
   listen: localhost:8883
 ```
@@ -221,8 +227,14 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
 - Choose one or several alerts to open an incident, or open one without any. An alert is in one open
   incident at most.
 - The log has the messages of the team, the status (investigating, identified, monitoring, resolved)
-  and each change with its author. A message is for the team only, or public. The public ones are not
-  sent anywhere yet.
+  and each change with its author. A message is for the team only, or public.
+- A public message is sent by the receivers of bealerted that you choose among `public_receivers`:
+  e-mail, Slack, SMS, webhook... It has its own title, as the one of the incident is for the team, and
+  the status. The log tells where it was sent, and it can be sent again where it failed, only by the
+  channels that failed. If the answer is lost, nothing is sent again without you: it may come twice.
+- These receivers are checked every minute, and the page tells which ones cannot work. This needs
+  bealerted 0.10.0 or later, not an Alertmanager. The channels that open an incident for each message,
+  such as PagerDuty, are left out.
 - The incident tells which of its alerts still fire. Its end is your decision: it stays open when all
   of them are over. While a server does not answer, none of its alerts is considered over.
 - The resolved incidents are kept, and can be searched.
