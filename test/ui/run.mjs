@@ -624,7 +624,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     },
     async 'narrow screen'() {
       await page.size(380, 800)
-      for (const name of ['home', 'alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'digests', 'status']) {
+      for (const name of ['home', 'alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'routes', 'digests', 'status']) {
         await visit(base, name)
         await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
         await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')
@@ -632,9 +632,13 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
       }
       assert.equal(await page.js('getComputedStyle(document.querySelector("nav")).display'), 'none')
       assert(await page.js('document.querySelector("header").offsetHeight < 60'), 'the header takes two lines')
-      await page.size(1190, 800) // The narrowest with the whole menu.
+      await page.size(1280, 800) // About the narrowest with the whole menu.
       await page.until('getComputedStyle(document.querySelector("nav")).display !== "none"')
       assert(await page.js('document.querySelector("header").offsetHeight < 60 && document.documentElement.scrollWidth <= innerWidth'), 'the header is too wide')
+      // The fonts of other systems are wider.
+      const room = await page.js('document.getElementById("controls").getBoundingClientRect().left - document.querySelector("nav").getBoundingClientRect().right')
+      assert(room > 40, `only ${room}px left in the header`)
+      await shot('header')
       await page.size(380, 800)
       await page.js('document.getElementById("menu").click()')
       await shot('narrow')
