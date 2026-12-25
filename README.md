@@ -448,6 +448,9 @@ sudo systemctl enable --now ba-status
 sudo usermod -aG bealerted ba-status # only to use the Unix socket of bealerted, then restart
 ```
 
+The image `ghcr.io/bealerted/ba-status` reads the same file, and keeps its storage in the volume
+`/var/lib/ba-status`. There is an [example for Docker Compose](deploy/docker/ba-status.yml).
+
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no

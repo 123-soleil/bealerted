@@ -81,6 +81,26 @@ EXPOSE 8883
 ENTRYPOINT ["/usr/bin/ba-incident"]
 CMD ["run", "--config", "/etc/ba-incident/ba-incident.yml"]
 
+FROM base AS ba-status
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-status" \
+      org.opencontainers.image.description="Status page of the products, from the alerts of one or several bealerted" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-status.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+COPY --from=build /src/bin/ba-status /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-status/
+# The corrections and the subscriptions. A new volume takes this owner.
+COPY --from=build --chown=65532:65532 /state /var/lib/ba-status
+
+WORKDIR /var/lib/ba-status
+EXPOSE 8884
+ENTRYPOINT ["/usr/bin/ba-status"]
+CMD ["run", "--config", "/etc/ba-status/ba-status.yml"]
+
 # The last one is the default.
 FROM base AS bealerted
 

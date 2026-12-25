@@ -1,0 +1,32 @@
+# ba-status with Docker Compose. Put ba-status.yml in the directory status, readable by the user
+# 65532 of the image, with your products and:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]
+#   web: {listen: ":8884"}   # the default only listens inside the container
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-status.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-status.yml up -d
+
+services:
+  ba-status:
+    image: ghcr.io/bealerted/ba-status:latest # better: an exact version
+    restart: unless-stopped
+    # For the customers, put a proxy with HTTPS in front of this port.
+    ports: ["127.0.0.1:8884:8884"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced.
+      - ./status:/etc/ba-status:ro
+      # The corrections, the subscriptions and the key for the browsers. Do not lose it.
+      - status:/var/lib/ba-status
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 45s
+
+volumes:
+  status:
