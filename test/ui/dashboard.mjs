@@ -205,7 +205,14 @@ try {
       assert.equal((await titles())[0], 'New')
       assert.match(await page.js('document.activeElement.innerText'), /checkout/)
       await has('Active since')
+      // A selected text stays for a while, but not forever: the changes must appear.
+      const selected = () => page.js('getSelection().toString()')
+      await page.js(`getSelection().selectAllChildren(document.querySelector('.board-card h2'))`)
       await post(lyon, 'alerts', [{ labels: { alertname: 'New', level: 'critical' }, endsAt: ago(0) }])
+      await sleep(6500)
+      assert.equal(await selected(), 'New')
+      await has('14 alerts in 7 cards')
+      await sleep(6000)
       await has('13 alerts in 6 cards')
     },
     async 'settings: theme and state of the servers'() {
