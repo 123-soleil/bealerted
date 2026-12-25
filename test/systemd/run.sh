@@ -10,6 +10,7 @@ UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
 logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident --no-pager -n 100; }
+two_backups() { [ "$(find /var/backups/ba-incident -name 'ba-incident-*' | wc -l)" = 2 ]; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
@@ -104,7 +105,7 @@ curl -fsS --unix-socket "$INCIDENT_SOCKET" http://localhost/-/healthy
 [ "$(stat -c '%a %U:%G' /var/lib/ba-incident /var/lib/ba-incident/ba-incident.db | tr '\n' ' ')" = "700 ba-incident:ba-incident 600 ba-incident:ba-incident " ] || fail "wrong permissions of the database"
 sleep 1 # Another name for the second backup.
 incident_api backups '{"author":"test"}' >/dev/null
-wait_for "two backups" sh -c '[ "$(ls /var/backups/ba-incident | wc -l)" = 2 ]'
+wait_for "two backups" two_backups
 systemd-analyze security ba-incident --no-pager | tail -1
 sed -i 's/name: here/name: renamed/' /etc/ba-incident/ba-incident.yml
 systemctl reload ba-incident
