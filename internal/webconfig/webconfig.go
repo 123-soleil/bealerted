@@ -69,6 +69,18 @@ type settings struct {
 // Load reads the file, and the certificates that it names.
 func Load(path string, log *slog.Logger) (*Web, error) { return LoadSection(path, "", log) }
 
+// LoadFor reads the settings of a configuration: those of a file, or the ones that its section
+// web has itself. It returns nil if nothing protects the API.
+func LoadFor(configFile, webFile string, inline bool, log *slog.Logger) (*Web, error) {
+	switch {
+	case webFile != "":
+		return Load(webFile, log)
+	case inline:
+		return LoadSection(configFile, "web", log)
+	}
+	return nil, nil //nolint:nilnil // A nil Web protects nothing.
+}
+
 // LoadSection is like Load for a file where the settings are in a section, next to others.
 func LoadSection(path, section string, log *slog.Logger) (*Web, error) {
 	w := &Web{path: path, section: section, log: log, hashing: make(chan struct{}, 1), checked: time.Now()}

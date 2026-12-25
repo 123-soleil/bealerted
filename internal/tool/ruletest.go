@@ -1,4 +1,4 @@
-package cli
+package tool
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 
+	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/files"
 	"github.com/bealerted/bealerted/internal/ruletest"
@@ -19,7 +20,7 @@ func testRules(ctx context.Context, args []string, stdout, stderr io.Writer) (in
 	flags := flag.NewFlagSet("test-rules", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	configFile := flags.String("config", "", "")
-	templatePatterns := repeated(flags, "templates")
+	templatePatterns := command.Repeated(flags, "templates")
 	var options ruletest.Options
 	flags.Func("run", "", func(text string) (err error) {
 		options.Run, err = regexp.Compile(text)

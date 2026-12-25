@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/ruletest"
 )
@@ -318,7 +317,7 @@ func TestCLIRuleTests(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var output, errors bytes.Buffer
-			code := cli.Run(context.Background(), append([]string{"test-rules"}, tt.args...), "", &output, &errors)
+			code := runProgram(context.Background(), append([]string{"test-rules"}, tt.args...), "", &output, &errors)
 			stdout, stderr := output.String(), errors.String()
 			if code != tt.code || !strings.Contains(stdout, tt.out) || !strings.Contains(stderr, tt.errors) || tt.errors == "" && stderr != "" {
 				t.Errorf("code = %d, stdout = %s, stderr = %s", code, stdout, stderr)

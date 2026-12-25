@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bealerted/bealerted/internal/cli"
 	"github.com/bealerted/bealerted/internal/files"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
@@ -219,7 +218,7 @@ func TestCLITemplates(t *testing.T) {
 		{[]string{"run", "--alertmanager-config", "x", "--templates", good}, 2, "", "--templates needs --config"},
 	} {
 		var stdout, stderr bytes.Buffer
-		code := cli.Run(context.Background(), tt.args, "1", &stdout, &stderr)
+		code := runProgram(context.Background(), tt.args, "1", &stdout, &stderr)
 		if code != tt.code || stdout.String() != tt.stdout || !strings.Contains(stderr.String(), tt.stderr) || tt.stderr == "" && stderr.Len() > 0 {
 			t.Errorf("%v: code %d, stdout %q, stderr %q", tt.args, code, &stdout, &stderr)
 		}

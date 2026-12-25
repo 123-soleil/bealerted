@@ -29,8 +29,9 @@ LABEL org.opencontainers.image.title="bealerted" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.version="$VERSION"
 
-COPY --from=build /src/bin/bealerted /usr/bin/bealerted
-COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES /usr/share/doc/bealerted/
+# ba-tool checks the files before a start, and manages the bealerted that runs.
+COPY --from=build /src/bin/bealerted /src/bin/ba-tool /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/bealerted/
 # The state is in "data" by default. A new volume takes this owner.
 COPY --from=build --chown=65532:65532 /state /var/lib/bealerted
 

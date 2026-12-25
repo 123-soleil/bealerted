@@ -10,15 +10,19 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/bealerted/bealerted/internal/cli"
+	"github.com/bealerted/bealerted/internal/command"
+	"github.com/bealerted/bealerted/internal/tool"
 )
 
 func TestCLI(t *testing.T) {
 	tests := []struct {
 		name       string
+		run        command.Runner // bealerted by default.
 		args       []string
 		wantCode   int
 		wantStdout string
@@ -26,9 +30,15 @@ func TestCLI(t *testing.T) {
 	}{
 		{name: "version", args: []string{"version"}, wantStdout: "bealerted 1.2.3\n"},
 		{name: "version option", args: []string{"--version"}, wantStdout: "bealerted 1.2.3\n"},
-		{name: "version of a command", args: []string{"check", "--version"}, wantCode: 2, wantUsage: true},
+		{name: "version of a command", args: []string{"run", "--version"}, wantCode: 2, wantUsage: true},
 		{name: "no argument", wantCode: 2, wantUsage: true},
 		{name: "unknown command", args: []string{"unknown"}, wantCode: 2, wantUsage: true},
+		{name: "command of ba-tool", args: []string{"check", "x.yml"}, wantCode: 2, wantUsage: true},
+		{name: "tool: version", run: tool.Run, args: []string{"version"}, wantStdout: "ba-tool 1.2.3\n"},
+		{name: "tool: version option", run: tool.Run, args: []string{"--version"}, wantStdout: "ba-tool 1.2.3\n"},
+		{name: "tool: version of a command", run: tool.Run, args: []string{"check", "--version"}, wantCode: 2, wantUsage: true},
+		{name: "tool: no argument", run: tool.Run, wantCode: 2, wantUsage: true},
+		{name: "tool: command of bealerted", run: tool.Run, args: []string{"run"}, wantCode: 2, wantUsage: true},
 		{name: "extra argument", args: []string{"version", "x"}, wantCode: 2, wantUsage: true},
 	}
 
@@ -36,7 +46,10 @@ func TestCLI(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 
-			code := cli.Run(context.Background(), tt.args, "1.2.3", &stdout, &stderr)
+			if tt.run == nil {
+				tt.run = cli.Run
+			}
+			code := tt.run(context.Background(), tt.args, "1.2.3", &stdout, &stderr)
 
 			if code != tt.wantCode {
 				t.Errorf("exit code = %d, want %d", code, tt.wantCode)
@@ -51,30 +64,40 @@ func TestCLI(t *testing.T) {
 	}
 }
 
-func runCLI(ctx context.Context, stderr io.Writer, args ...string) int {
-	return cli.Run(ctx, args, "", io.Discard, stderr)
+// runProgram runs bealerted, or ba-tool if the command is one of its own.
+func runProgram(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && slices.Contains([]string{"check", "replay", "test-rules", "test-receiver"}, args[0]) {
+		return tool.Run(ctx, args, version, stdout, stderr)
+	}
+	return cli.Run(ctx, args, version, stdout, stderr)
 }
 
-// TestCLIBuild checks the version of a real program, with and without the one of the Makefile.
+func runCLI(ctx context.Context, stderr io.Writer, args ...string) int {
+	return runProgram(ctx, args, "", io.Discard, stderr)
+}
+
+// TestCLIBuild checks the version of the real programs, with and without the one of the Makefile.
 func TestCLIBuild(t *testing.T) {
 	for name, tt := range map[string]struct {
 		flags []string
 		want  string
 	}{
-		"make":       {[]string{"-ldflags", "-X main.version=1.2.3"}, `^bealerted 1\.2\.3\n$`},
-		"no version": {[]string{"-buildvcs=false"}, `^bealerted dev\n$`},
-		"commit":     {[]string{"-buildvcs=auto"}, `^bealerted (dev|\d+\.\d+\.\d+.*)\n$`}, // The code may be without git.
+		"make":       {[]string{"-ldflags", "-X main.version=1.2.3"}, `1\.2\.3`},
+		"no version": {[]string{"-buildvcs=false"}, `dev`},
+		"commit":     {[]string{"-buildvcs=auto"}, `(dev|\d+\.\d+\.\d+.*)`}, // The code may be without git.
 	} {
-		t.Run(name, func(t *testing.T) {
-			program := filepath.Join(t.TempDir(), "bealerted")
-			if output, err := exec.Command("go", append(append([]string{"build", "-o", program}, tt.flags...), "../cmd/bealerted")...).CombinedOutput(); err != nil { //nolint:gosec // Fixed arguments.
-				t.Fatalf("%v: %s", err, output)
-			}
-			output, err := exec.Command(program, "--version").Output() //nolint:gosec // The program above.
-			if err != nil || !regexp.MustCompile(tt.want).Match(output) {
-				t.Errorf("version = %q, %v, want %s", output, err, tt.want)
-			}
-		})
+		for _, program := range []string{"bealerted", "ba-tool"} {
+			t.Run(name+" "+program, func(t *testing.T) {
+				file := filepath.Join(t.TempDir(), program)
+				if output, err := exec.Command("go", append(append([]string{"build", "-o", file}, tt.flags...), "../cmd/"+program)...).CombinedOutput(); err != nil { //nolint:gosec // Fixed arguments.
+					t.Fatalf("%v: %s", err, output)
+				}
+				output, err := exec.Command(file, "--version").Output() //nolint:gosec // The program above.
+				if want := "^" + program + " " + tt.want + `\n$`; err != nil || !regexp.MustCompile(want).Match(output) {
+					t.Errorf("version = %q, %v, want %s", output, err, want)
+				}
+			})
+		}
 	}
 }
 
@@ -85,7 +108,7 @@ func (failingWriter) Write([]byte) (int, error) {
 }
 
 func TestCLIVersionWriteError(t *testing.T) {
-	if code := cli.Run(context.Background(), []string{"version"}, "1.2.3", failingWriter{}, io.Discard); code != 1 {
+	if code := runProgram(context.Background(), []string{"version"}, "1.2.3", failingWriter{}, io.Discard); code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 }
@@ -97,7 +120,7 @@ func TestCLICheck(t *testing.T) {
 
 	t.Run("valid", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run(context.Background(), []string{"check", good}, "", &stdout, &stderr); code != 0 {
+		if code := runProgram(context.Background(), []string{"check", good}, "", &stdout, &stderr); code != 0 {
 			t.Errorf("exit code = %d, want 0", code)
 		}
 		if want := good + ": valid, groups: 1, rules: 1\n"; stdout.String() != want {
@@ -109,7 +132,7 @@ func TestCLICheck(t *testing.T) {
 	})
 	t.Run("invalid", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run(context.Background(), []string{"check", good, bad}, "", &stdout, &stderr); code != 1 {
+		if code := runProgram(context.Background(), []string{"check", good, bad}, "", &stdout, &stderr); code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}
 		if !strings.Contains(stdout.String(), good) || strings.Contains(stdout.String(), bad) {
@@ -121,7 +144,7 @@ func TestCLICheck(t *testing.T) {
 	})
 	t.Run("no file", func(t *testing.T) {
 		var stderr bytes.Buffer
-		if code := cli.Run(context.Background(), []string{"check"}, "", io.Discard, &stderr); code != 2 {
+		if code := runProgram(context.Background(), []string{"check"}, "", io.Discard, &stderr); code != 2 {
 			t.Errorf("exit code = %d, want 2", code)
 		}
 		if !strings.Contains(stderr.String(), "Usage") {
@@ -131,11 +154,11 @@ func TestCLICheck(t *testing.T) {
 	t.Run("configuration", func(t *testing.T) {
 		config := writeRules(t, dir, "config.yml", inSource())
 		metricsql := writeRules(t, dir, "metricsql.yml", inRule("alert: A", "expr: rate(errors_total) > 0"))
-		if code := cli.Run(context.Background(), []string{"check", metricsql}, "", io.Discard, io.Discard); code != 0 {
+		if code := runProgram(context.Background(), []string{"check", metricsql}, "", io.Discard, io.Discard); code != 0 {
 			t.Errorf("without a configuration: exit code = %d, want 0", code)
 		}
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run(context.Background(), []string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
+		if code := runProgram(context.Background(), []string{"check", "--config", config, metricsql}, "", &stdout, &stderr); code != 1 {
 			t.Errorf("MetricsQL for Prometheus: exit code = %d, want 1", code)
 		}
 		if want := config + ": valid, data sources: 1, Alertmanagers: 0\n"; stdout.String() != want {
@@ -144,21 +167,21 @@ func TestCLICheck(t *testing.T) {
 		if !strings.Contains(stderr.String(), "invalid expr") {
 			t.Errorf("stderr = %q", stderr.String())
 		}
-		if code := cli.Run(context.Background(), []string{"check", "--config", config}, "", io.Discard, io.Discard); code != 0 {
+		if code := runProgram(context.Background(), []string{"check", "--config", config}, "", io.Discard, io.Discard); code != 0 {
 			t.Errorf("configuration alone: exit code = %d, want 0", code)
 		}
-		if code := cli.Run(context.Background(), []string{"check", "--config", config}, "", failingWriter{}, io.Discard); code != 1 {
+		if code := runProgram(context.Background(), []string{"check", "--config", config}, "", failingWriter{}, io.Discard); code != 1 {
 			t.Errorf("write error: exit code = %d, want 1", code)
 		}
-		if code := cli.Run(context.Background(), []string{"check", "--config", bad, good}, "", io.Discard, io.Discard); code != 1 {
+		if code := runProgram(context.Background(), []string{"check", "--config", bad, good}, "", io.Discard, io.Discard); code != 1 {
 			t.Errorf("invalid configuration: exit code = %d, want 1", code)
 		}
-		if code := cli.Run(context.Background(), []string{"check", "--foo", good}, "", io.Discard, io.Discard); code != 2 {
+		if code := runProgram(context.Background(), []string{"check", "--foo", good}, "", io.Discard, io.Discard); code != 2 {
 			t.Errorf("unknown option: exit code = %d, want 2", code)
 		}
 	})
 	t.Run("write error", func(t *testing.T) {
-		if code := cli.Run(context.Background(), []string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
+		if code := runProgram(context.Background(), []string{"check", good}, "", failingWriter{}, io.Discard); code != 1 {
 			t.Errorf("exit code = %d, want 1", code)
 		}
 	})
@@ -180,7 +203,7 @@ func TestCLICheckFiles(t *testing.T) {
 		"notifications": {"cluster: {peers: ['http://b']}\nlog_notifications: true\n", "a cluster cannot be used with --log-notifications"},
 	} {
 		var stderr bytes.Buffer
-		code := cli.Run(context.Background(), []string{"check", "--config", writeRules(t, dir, "c.yml", tt.text)}, "", io.Discard, &stderr)
+		code := runProgram(context.Background(), []string{"check", "--config", writeRules(t, dir, "c.yml", tt.text)}, "", io.Discard, &stderr)
 		if (code == 0) != (tt.want == "") || !strings.Contains(stderr.String(), tt.want) {
 			t.Errorf("%s: exit code = %d, stderr = %s", name, code, &stderr)
 		}

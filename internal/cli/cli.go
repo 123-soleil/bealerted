@@ -3,17 +3,10 @@ package cli
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
-	"log/slog"
-	"time"
 
-	"github.com/bealerted/bealerted/internal/config"
-	"github.com/bealerted/bealerted/internal/evaluation"
-	"github.com/bealerted/bealerted/internal/rules"
-	"github.com/bealerted/bealerted/internal/template"
+	"github.com/bealerted/bealerted/internal/command"
 )
 
 const usage = `Usage: bealerted <command>
@@ -59,137 +52,21 @@ Commands:
            --cluster-ca-file <file> has the authority of the certificates of the
            other instances, if it is private. --cluster-cert-file <file> and
            --cluster-key-file <file> are the certificate to show them.
-  check [--config <file>] [--alertmanager-config <file>]
-        [--web-config-file <file>] [--templates <file>] [<rule file>...]
-           Check the files, without starting anything. With a configuration, the
-           files that it names are checked too, and the expressions in the
-           language of their data source.
-  replay --config <file> --from <time> [--to <time>] [--templates <file>]
-         [<rule file>...]
-           Evaluate the rules in the past, and write the series of the recording
-           rules and the states of the alerts to the remote_write of the
-           configuration. No alert is sent. The times are like
-           2026-01-31T08:00:00Z, and --to is now by default.
-           --max-points <number> is how many evaluations are asked for together,
-           1000 by default. --rules-delay <duration> is the wait after each rule,
-           until the storage shows its series to the next ones, 5s by default.
-  test-rules [--config <file>] [--templates <file>] [--run <regexp>]
-             <test file>...
-           Run the unit tests of rules, in the format of "promtool test rules" or
-           "vmalert-tool unittest", without any server. With a configuration,
-           each rule is evaluated in the language of its data source. --run only
-           runs the tests whose name matches.
-  test-receiver [--config <file>] [--alertmanager-config <file>]
-                [--channel <name>] [--label <name>=<value>]
-                [--annotation <name>=<value>] [--external-url <address>]
-                <receiver>
-           Send a test alert to the channels of a receiver, then its end, and
-           show the result of each one. --channel only tests one, such as
-           'slack[0]'. --label and --annotation, repeated, change the alert.
   version, --version
-           Show the version`
+           Show the version
 
-// Run executes the requested command and returns the exit code of the program:
-// 0 on success, 1 on failure, 2 if the command line is wrong. Canceling the
-// context stops the program properly.
+ba-tool checks the files, tests them and replays the rules.`
+
+// Run is a command.Runner.
 func Run(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
 	switch {
-	case len(args) == 1 && (args[0] == "version" || args[0] == "--version"):
-		if _, err := fmt.Fprintln(stdout, "bealerted", version); err != nil {
-			return 1
-		}
-		return 0
-	case len(args) > 0 && args[0] == "replay":
-		if code, ok := replay(ctx, args[1:], stderr); ok {
-			return code
-		}
-	case len(args) > 0 && args[0] == "test-rules":
-		if code, ok := testRules(ctx, args[1:], stdout, stderr); ok {
-			return code
-		}
-	case len(args) > 0 && args[0] == "test-receiver":
-		if code, ok := testReceiver(ctx, args[1:], version, stdout, stderr); ok {
-			return code
-		}
+	case command.IsVersion(args):
+		return command.PrintVersion(stdout, "bealerted", version)
 	case len(args) > 0 && args[0] == "run":
 		if code, ok := runCommand(ctx, args[1:], version, stderr); ok {
-			return code
-		}
-	case len(args) > 0 && args[0] == "check":
-		if code, ok := checkCommand(args[1:], stdout, stderr); ok {
 			return code
 		}
 	}
 	_, _ = fmt.Fprintln(stderr, usage)
 	return 2
-}
-
-// repeated defines an option that can be given several times.
-func repeated(flags *flag.FlagSet, name string) *[]string {
-	var values []string
-	flags.Func(name, "", func(text string) error {
-		values = append(values, text)
-		return nil
-	})
-	return &values
-}
-
-// replay returns false if the command line is wrong.
-func replay(ctx context.Context, args []string, stderr io.Writer) (int, bool) {
-	flags := flag.NewFlagSet("replay", flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	configFile := flags.String("config", "", "")
-	templatePatterns := repeated(flags, "templates")
-	options := evaluation.ReplayOptions{To: time.Now(), RetryWait: time.Second}
-	for name, value := range map[string]*time.Time{"from": &options.From, "to": &options.To} {
-		flags.Func(name, "", func(text string) error {
-			at, err := time.Parse(time.RFC3339, text)
-			if err != nil {
-				return errors.New("want a time such as 2026-01-31T08:00:00Z")
-			}
-			*value = at
-			return nil
-		})
-	}
-	flags.IntVar(&options.MaxPoints, "max-points", 1000, "")
-	flags.DurationVar(&options.RulesDelay, "rules-delay", 5*time.Second, "")
-	err := flags.Parse(args)
-	switch {
-	case err != nil:
-	case *configFile == "" || options.From.IsZero():
-		return 0, false
-	case !options.From.Before(options.To):
-		err = errors.New("--from must be before --to")
-	case options.MaxPoints < 1:
-		err = errors.New("--max-points must be at least 1")
-	case options.RulesDelay < 0:
-		err = errors.New("--rules-delay must not be negative")
-	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 2, true
-	}
-	c, err := config.Load(*configFile)
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1, true
-	}
-	patterns := c.RulePatterns(flags.Args())
-	if len(patterns) == 0 {
-		_, _ = fmt.Fprintln(stderr, "no rule file is given: set rule_files in the configuration, or name them")
-		return 2, true
-	}
-	templates, err := template.Load(c.TemplatePatterns(*templatePatterns)...)
-	var files []rules.File
-	if err == nil {
-		files, err = rules.Load(c.Resolve, templates, patterns...)
-	}
-	if err == nil {
-		err = evaluation.Replay(ctx, c, files, options, slog.New(slog.NewTextHandler(stderr, nil)))
-	}
-	if err != nil {
-		_, _ = fmt.Fprintln(stderr, err)
-		return 1, true
-	}
-	return 0, true
 }

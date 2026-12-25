@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -254,4 +255,33 @@ func (c Cluster) PeerToken() (string, error) {
 		return "", errors.New(c.TokenFile + " is empty, it must have the token of the cluster")
 	}
 	return token, nil
+}
+
+// The defaults that several programs need.
+const (
+	DefaultListen           = "localhost:8880"
+	DefaultHistoryRetention = 90 * 24 * time.Hour
+)
+
+// ErrLoggingCluster is the error of a cluster that only logs its notifications.
+var ErrLoggingCluster = errors.New("a cluster cannot be used with --log-notifications: the other instances would believe that the notifications are sent")
+
+// ExternalAddress returns the address of bealerted for the people. By default, it is the
+// name of the machine with the port of the API, like in Alertmanager.
+func ExternalAddress(text, listen string) (*url.URL, error) {
+	if text != "" {
+		u, err := BaseAddress(text)
+		if err != nil {
+			return nil, errors.New("invalid --external-url, want an address such as https://alerts.example.com/path")
+		}
+		return u, nil
+	}
+	host, err := os.Hostname()
+	if err != nil {
+		host = "localhost"
+	}
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		host = net.JoinHostPort(host, port)
+	}
+	return &url.URL{Scheme: "http", Host: host}, nil
 }

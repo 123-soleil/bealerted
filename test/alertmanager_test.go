@@ -17,7 +17,6 @@ import (
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
-	"github.com/bealerted/bealerted/internal/cli"
 )
 
 // inReceiver returns a configuration whose receiver has the given channels. The
@@ -726,11 +725,11 @@ func TestAlertmanagerCLI(t *testing.T) {
 		{[]string{"check", "--alertmanager-config", bad, rule}, 1, "rules: 1\n", "url or url_file is required"},
 	} {
 		var stdout, stderr bytes.Buffer
-		if code := cli.Run(context.Background(), tt.args, "", &stdout, &stderr); code != tt.code || !strings.Contains(stdout.String(), tt.stdout) || !strings.Contains(stderr.String(), tt.stderr) {
+		if code := runProgram(context.Background(), tt.args, "", &stdout, &stderr); code != tt.code || !strings.Contains(stdout.String(), tt.stdout) || !strings.Contains(stderr.String(), tt.stderr) {
 			t.Errorf("%v: exit code = %d\n%s\n%s", tt.args, code, stdout.String(), stderr.String())
 		}
 	}
-	if code := cli.Run(context.Background(), []string{"check", "--alertmanager-config", good}, "", failingWriter{}, &bytes.Buffer{}); code != 1 {
+	if code := runProgram(context.Background(), []string{"check", "--alertmanager-config", good}, "", failingWriter{}, &bytes.Buffer{}); code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
 	}
 }

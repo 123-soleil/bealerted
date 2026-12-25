@@ -50,5 +50,7 @@ scripts:
 overrides:
   deb:
     recommends: [systemd, ca-certificates]
+    suggests: [ba-utils]
   rpm:
     recommends: [systemd, ca-certificates]
+    suggests: [ba-utils]

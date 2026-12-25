@@ -1,4 +1,4 @@
-package cli
+package tool
 
 import (
 	"flag"
@@ -9,10 +9,12 @@ import (
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/channels"
+	"github.com/bealerted/bealerted/internal/command"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 // checker reports what is valid on stdout, and the problems on stderr.
@@ -39,7 +41,7 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 	configFile := flags.String("config", "", "")
 	alertmanagerFile := flags.String("alertmanager-config", "", "")
 	webFile := flags.String("web-config-file", "", "")
-	templates := repeated(flags, "templates")
+	templates := command.Repeated(flags, "templates")
 	if err := flags.Parse(args); err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 0, false
@@ -98,7 +100,7 @@ func (c *checker) web(configFile, webFile string, configuration *config.Config, 
 	} else if configuration != nil && configErr == nil {
 		settings = configuration.Settings
 	}
-	web, err := loadWeb(configFile, settings, slog.New(slog.DiscardHandler))
+	web, err := webconfig.LoadFor(configFile, settings.WebFile, settings.WebInline, slog.New(slog.DiscardHandler))
 	switch {
 	case err != nil:
 		c.problem(err)
@@ -114,7 +116,7 @@ func (c *checker) web(configFile, webFile string, configuration *config.Config, 
 // cluster checks what the command line of run cannot complete.
 func (c *checker) cluster(s config.Settings) {
 	if len(s.Cluster.Peers) > 0 && s.LogNotifications {
-		c.problem(errLoggingCluster)
+		c.problem(config.ErrLoggingCluster)
 	}
 	if _, err := s.Cluster.TLS.Load(); err != nil {
 		c.problem(err)
@@ -148,7 +150,7 @@ func (c *checker) digests(configFile string, configuration *config.Config, routi
 	if configuration == nil || len(configuration.Digests) == 0 {
 		return
 	}
-	retention := defaultHistoryRetention
+	retention := config.DefaultHistoryRetention
 	if set := configuration.Settings.HistoryRetention; set != nil {
 		retention = *set
 	}
