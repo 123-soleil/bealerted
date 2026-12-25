@@ -27,7 +27,7 @@ func ReadFile(path string, read func(p *document.Parser, directory string, root 
 		read(p, filepath.Dir(path), root)
 	})
 	if documents == 0 && p.Count() == 0 {
-		p.Errorf(nil, "servers must have at least one server")
+		p.Errorf(nil, "the configuration is empty")
 	}
 	return p.Err()
 }

@@ -3,6 +3,7 @@ package httpclient
 import (
 	"errors"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -92,6 +93,15 @@ func (s *Settings) Check(p *document.Parser, found map[string]*yaml.Node, discov
 			p.Errorf(s.tls, "tls requires an https url")
 		}
 		c.TLS = ParseTLS(p, s.tls)
+	}
+}
+
+// From makes the paths of the files start from a directory, unless they are absolute.
+func (c *Config) From(directory string) {
+	for _, file := range []*string{&c.PasswordFile, &c.BearerTokenFile, &c.TLS.CAFile, &c.TLS.CertFile, &c.TLS.KeyFile} {
+		if *file != "" && !filepath.IsAbs(*file) {
+			*file = filepath.Join(directory, *file)
+		}
 	}
 }
 

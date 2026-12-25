@@ -42,6 +42,9 @@ type Config struct {
 	BearerTokenFile string
 
 	TLS TLS
+	// Follow goes where the server redirects, for pages without any body to send. What identifies
+	// this program never goes to another server.
+	Follow bool
 }
 
 // TLS holds the TLS settings. The zero value uses the system certificates.
@@ -53,6 +56,8 @@ type TLS struct {
 	ServerName         string
 	InsecureSkipVerify bool
 }
+
+const maxRedirects = 5
 
 // Client sends requests to a server. It can be used concurrently.
 type Client struct {
@@ -80,11 +85,20 @@ func New(config Config) (*Client, error) {
 		config.URL = &url.URL{Scheme: "http", Host: "localhost"}
 	}
 	return &Client{config: config, http: &http.Client{
-		Transport: transport,
-		// A redirection would drop the body and could send secret headers to
-		// another server.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport:     transport,
+		CheckRedirect: config.redirect,
 	}}, nil
+}
+
+// redirect refuses the redirections by default: they would drop the body, and could send secret
+// headers to another server.
+func (c *Config) redirect(next *http.Request, before []*http.Request) error {
+	from := before[len(before)-1].URL
+	if !c.Follow || len(before) > maxRedirects || from.Scheme == "https" && next.URL.Scheme != "https" ||
+		next.URL.Host != from.Host && (len(c.Headers) > 0 || c.Username != "" || c.BearerToken != "" || c.BearerTokenFile != "" || c.TLS.CertFile != "") {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // Load reads the certificates. The one of the client is read again at each connection, so
@@ -144,6 +158,7 @@ type Request struct {
 type Response struct {
 	StatusCode int
 	Status     string
+	Header     http.Header
 	Body       []byte
 }
 
@@ -184,7 +199,7 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 	if int64(len(body)) > r.MaxResponse {
 		return nil, fmt.Errorf("the response is larger than %d MiB", r.MaxResponse>>20)
 	}
-	return &Response{StatusCode: response.StatusCode, Status: response.Status, Body: body}, nil
+	return &Response{StatusCode: response.StatusCode, Status: response.Status, Header: response.Header, Body: body}, nil
 }
 
 // explain makes a network error clear. It drops the URL, which may hold a token.

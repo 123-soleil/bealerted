@@ -1,0 +1,454 @@
+// Package inventory is ba-inventory: a web page with the version of each service that runs, and
+// the latest version of its project.
+package inventory
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/watch"
+	"github.com/bealerted/bealerted/internal/web"
+)
+
+const usage = `Usage: ba-inventory <command>
+
+Commands:
+  run --config <file>
+           Show the versions of the services of the configuration on a web
+           page, http://localhost:8885 by default. SIGHUP reloads the file.
+  check --config <file>
+           Check the configuration, without connecting to anything
+  version, --version
+           Show the version`
+
+// Path is the address of the page.
+const Path = "/ba-inventory/"
+
+const apiPath = "/api/ba-inventory/v1/"
+
+const (
+	// maxTogether is how many requests are sent at the same time.
+	maxTogether = 8
+	// retry is when a latest version that cannot be read is asked again, if it is sooner.
+	retry = 10 * time.Minute
+)
+
+//go:embed static
+var embedded embed.FS
+
+// Run is a command.Runner.
+var Run = program.Program[*Config]{Name: "ba-inventory", Usage: usage, Load: Load, New: newInventory}.Run
+
+// States of a service.
+const (
+	Current   = "current"
+	Update    = "update"
+	Unknown   = "unknown"
+	Untracked = "untracked" // Nobody looks for its latest version.
+)
+
+// View is what the page shows.
+type View struct {
+	Version  string   `json:"version"`
+	Services []Status `json:"services"`
+}
+
+// Status is a service with its versions.
+type Status struct {
+	Name   string            `json:"name"`
+	Title  string            `json:"title"`
+	Link   string            `json:"link,omitempty"`
+	Labels map[string]string `json:"labels,omitempty"`
+	State  string            `json:"state"`
+	// Size is major, minor or patch, for an update. The oldest version that runs decides.
+	Size string `json:"size,omitempty"`
+	// Reason tells why the state is unknown.
+	Reason string `json:"reason,omitempty"`
+	// Running has the oldest version first. It is empty until it is read.
+	Running []Version `json:"running"`
+	Latest  *Release  `json:"latest,omitempty"`
+	// RunningCheck and LatestCheck tell how the last reads went. After a failure, the versions are
+	// those of the last success. The latter is nil if nobody looks for the latest version.
+	RunningCheck Check  `json:"runningCheck"`
+	LatestCheck  *Check `json:"latestCheck,omitempty"`
+}
+
+// Check is the result of the last read.
+type Check struct {
+	// ReadAt is the last success.
+	ReadAt time.Time `json:"readAt,omitzero"`
+	Error  string    `json:"error,omitempty"`
+	done   bool
+}
+
+// entry is a service, with what was read.
+type entry struct {
+	service               Service
+	running               []Version
+	latest                *Release
+	runningRead, lastRead Check
+}
+
+type inventory struct {
+	program.Host
+
+	mu      sync.Mutex
+	entries []*entry
+	config  *Config
+	content []byte
+	etag    string
+
+	// stop ends the loops of the current configuration.
+	stop  context.CancelFunc
+	loops sync.WaitGroup
+}
+
+func newInventory(host program.Host) program.Service[*Config] { return &inventory{Host: host} }
+
+// clients are those of a configuration.
+type clients struct {
+	running, latest map[string]*httpclient.Client
+	datasources     map[string]*datasource.Client
+	gitHub          *gitHub
+}
+
+func (c *Config) clients(i *inventory) (*clients, error) {
+	all := &clients{running: map[string]*httpclient.Client{}, latest: map[string]*httpclient.Client{}, datasources: map[string]*datasource.Client{}}
+	var errs []error
+	add := func(to map[string]*httpclient.Client, name string, connection httpclient.Config) {
+		client, err := httpclient.New(connection)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("service %q: %w", name, err))
+		}
+		to[name] = client
+	}
+	for _, s := range c.Services {
+		if s.Running.Datasource == "" {
+			add(all.running, s.Name, s.Running.Connection)
+		}
+		if s.Latest != nil && s.Latest.GitHub == "" {
+			add(all.latest, s.Name, s.Latest.Connection)
+		}
+	}
+	for _, d := range c.Datasources {
+		client, err := datasource.New(d, i.Log)
+		errs = append(errs, err)
+		all.datasources[d.Name] = client
+	}
+	client, err := httpclient.New(c.GitHub)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("github: %w", err))
+	}
+	all.gitHub = &gitHub{client: client, repositories: map[string]*repository{}, keep: min(c.RefreshLatest/2, time.Hour)}
+	return all, errors.Join(errs...)
+}
+
+// Update implements program.Service. The services that did not change keep their versions.
+func (i *inventory) Update(ctx context.Context, c *Config) error {
+	clients, err := c.clients(i)
+	if err != nil {
+		return err
+	}
+	if i.stop != nil {
+		i.stop()
+		i.loops.Wait()
+	}
+	i.mu.Lock()
+	before := map[string]*entry{}
+	for _, e := range i.entries {
+		before[e.service.Name] = e
+	}
+	entries := make([]*entry, len(c.Services))
+	for k, s := range c.Services {
+		e := &entry{service: s}
+		if old := before[s.Name]; old != nil {
+			if reflect.DeepEqual(old.service.Running, s.Running) {
+				e.running, e.runningRead = old.running, old.runningRead
+			}
+			if reflect.DeepEqual(old.service.Latest, s.Latest) {
+				e.latest, e.lastRead = old.latest, old.lastRead
+			}
+		}
+		entries[k] = e
+	}
+	i.entries, i.config = entries, c
+	i.render()
+	i.mu.Unlock()
+
+	ctx, i.stop = context.WithCancel(ctx)
+	room := make(chan struct{}, maxTogether)
+	for _, e := range entries {
+		i.follow(ctx, room, e, &e.runningRead, "the version that runs", c.Refresh, c.Refresh, func(ctx context.Context) (func(), error) {
+			versions, err := clients.readRunning(ctx, &e.service, c.Refresh)
+			return func() { e.running = versions }, err
+		})
+		if e.service.Latest != nil {
+			i.follow(ctx, room, e, &e.lastRead, "the latest version", c.RefreshLatest, min(c.RefreshLatest, retry), func(ctx context.Context) (func(), error) {
+				release, err := clients.readLatest(ctx, &e.service)
+				return func() { e.latest = release }, err
+			})
+		}
+	}
+	return nil
+}
+
+// follow reads a version again and again until the end of the context.
+func (i *inventory) follow(ctx context.Context, room chan struct{}, e *entry, check *Check, what string, interval, again time.Duration, read func(ctx context.Context) (use func(), err error)) {
+	i.mu.Lock()
+	wait := time.Duration(0)
+	if check.done && check.Error == "" { // A reload does not ask everything again.
+		wait = max(0, time.Until(check.ReadAt.Add(interval)))
+	}
+	i.mu.Unlock()
+	i.loops.Go(func() {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		for {
+			select {
+			case <-timer.C:
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case room <- struct{}{}:
+			case <-ctx.Done():
+				return
+			}
+			use, err := read(ctx)
+			<-room
+			if ctx.Err() != nil {
+				return
+			}
+			next := interval
+			i.mu.Lock()
+			before := check.Error
+			check.done = true
+			if err != nil {
+				check.Error, next = watch.OneLine(err.Error()), again
+			} else {
+				check.Error, check.ReadAt = "", time.Now()
+				use()
+			}
+			after := check.Error
+			i.render()
+			i.mu.Unlock()
+			switch {
+			case after != "" && before == "":
+				i.Log.Warn(what+" cannot be read", "service", e.service.Name, "error", after)
+			case after == "" && before != "":
+				i.Log.Info(what+" is read again", "service", e.service.Name)
+			}
+			// Not all at the same time.
+			timer.Reset(next + rand.N(next/10+1))
+		}
+	})
+}
+
+func (c *clients) readRunning(ctx context.Context, s *Service, interval time.Duration) ([]Version, error) {
+	if s.Running.Datasource != "" {
+		return s.Running.query(ctx, c.datasources[s.Running.Datasource], interval)
+	}
+	found, err := s.Running.get(ctx, c.running[s.Name])
+	if err != nil {
+		return nil, err
+	}
+	return []Version{{Version: found[0]}}, nil
+}
+
+func (c *clients) readLatest(ctx context.Context, s *Service) (*Release, error) {
+	var releases []Release
+	if s.Latest.GitHub != "" {
+		var err error
+		if releases, err = c.gitHub.releases(ctx, s.Latest); err != nil {
+			return nil, err
+		}
+	} else {
+		found, err := s.Latest.get(ctx, c.latest[s.Name])
+		if err != nil {
+			return nil, err
+		}
+		for _, version := range found {
+			releases = append(releases, Release{Version: version})
+		}
+	}
+	return s.Latest.newest(releases)
+}
+
+// Wait implements program.Service.
+func (i *inventory) Wait() { i.loops.Wait() }
+
+// status compares the versions. The lock must be held.
+func (e *entry) status() Status {
+	s := &e.service
+	one := Status{
+		Name: s.Name, Title: s.Title, Link: s.Link, Labels: s.Labels, State: Unknown, Running: e.running, Latest: e.latest, RunningCheck: e.runningRead,
+	}
+	if one.Running == nil {
+		one.Running = []Version{}
+	}
+	if s.Latest == nil {
+		one.State = Untracked
+		return one
+	}
+	check := e.lastRead
+	one.LatestCheck = &check
+	if len(e.running) == 0 || e.latest == nil {
+		if e.runningRead.done && e.lastRead.done {
+			one.Reason = "a version was never read"
+		}
+		return one
+	}
+	latest, _ := parse(e.latest.Version) // It was chosen because it is one.
+	one.State = Current
+	for k, version := range e.running { // The oldest is the first, unless one is not a version.
+		running, ok := parse(version.Version)
+		if !ok {
+			one.State, one.Size, one.Reason = Unknown, "", fmt.Sprintf("%q cannot be compared", version.Version)
+			break
+		}
+		if k == 0 && running.compare(latest) < 0 {
+			one.State, one.Size = Update, running.size(latest)
+		}
+	}
+	return one
+}
+
+// render writes the page once for everyone. The lock must be held.
+func (i *inventory) render() {
+	view := View{Version: i.Version, Services: make([]Status, len(i.entries))}
+	for k, e := range i.entries {
+		view.Services[k] = e.status()
+	}
+	slices.SortStableFunc(view.Services, func(a, b Status) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), cmp.Compare(a.Name, b.Name))
+	})
+	content, err := json.Marshal(view)
+	if err != nil {
+		i.Log.Error("the page cannot be written", "error", err)
+		return
+	}
+	sum := sha256.Sum256(content)
+	i.content, i.etag = content, `"`+hex.EncodeToString(sum[:8])+`"`
+}
+
+// Public implements program.Service.
+func (i *inventory) Public(*http.Request) bool { return false }
+
+// Handle implements program.Service.
+func (i *inventory) Handle(mux *http.ServeMux) {
+	mux.Handle("GET /{$}", web.Redirect(Path))
+	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
+	mux.Handle("GET "+Path, web.Interface(Path, embedded))
+	mux.HandleFunc("GET "+apiPath+"services", func(w http.ResponseWriter, r *http.Request) {
+		i.mu.Lock()
+		content, etag := i.content, i.etag
+		i.mu.Unlock()
+		send(w, r, content, etag)
+	})
+	mux.HandleFunc("GET "+apiPath+"session", func(w http.ResponseWriter, r *http.Request) {
+		who := accounts.From(r)
+		content, _ := json.Marshal(map[string]any{"user": who.Name, "canEdit": who.Editor, "accounts": who.Session}) // It cannot fail.
+		send(w, r, content, "")
+	})
+}
+
+func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
+	for name, value := range map[string]string{"Content-Type": "application/json", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"} {
+		w.Header().Set(name, value)
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	_, _ = w.Write(content)
+}
+
+// metrics tells the state of the services, for the rules of anyone.
+type metrics struct {
+	*inventory
+	update, info, up, read *prometheus.Desc
+}
+
+// Metrics implements program.Service.
+func (i *inventory) Metrics(prefix string) prometheus.Collector {
+	desc := func(name, help string, labels ...string) *prometheus.Desc {
+		return prometheus.NewDesc(prefix+name, help, append([]string{"service"}, labels...), nil)
+	}
+	return metrics{
+		i,
+		desc("update_available", "Whether the project has a newer version. There is none if it is unknown."),
+		desc("version_info", "A version that runs, with the latest one.", "running", "latest"),
+		desc("check_up", "Whether the last read of the versions worked.", "check"),
+		desc("check_last_success_timestamp_seconds", "When the versions were read. Zero if they never were.", "check"),
+	}
+}
+
+// Describe implements prometheus.Collector.
+func (m metrics) Describe(descs chan<- *prometheus.Desc) {
+	for _, desc := range []*prometheus.Desc{m.update, m.info, m.up, m.read} {
+		descs <- desc
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (m metrics) Collect(values chan<- prometheus.Metric) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
+		values <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
+	}
+	for _, e := range m.entries {
+		s := e.status()
+		switch s.State {
+		case Update:
+			gauge(m.update, 1, s.Name)
+		case Current:
+			gauge(m.update, 0, s.Name)
+		}
+		latest := ""
+		if s.Latest != nil {
+			latest = s.Latest.Version
+		}
+		for _, one := range s.Running {
+			gauge(m.info, 1, s.Name, one.Version, latest)
+		}
+		check := func(name string, c *Check) {
+			if c == nil || !c.done {
+				return
+			}
+			up, at := 0.0, 0.0
+			if c.Error == "" {
+				up = 1
+			}
+			if !c.ReadAt.IsZero() {
+				at = float64(c.ReadAt.UnixMilli()) / 1000
+			}
+			gauge(m.up, up, s.Name, name)
+			gauge(m.read, at, s.Name, name)
+		}
+		check("running", &s.RunningCheck)
+		check("latest", s.LatestCheck)
+	}
+}

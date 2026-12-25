@@ -1,0 +1,332 @@
+package inventory
+
+import (
+	"fmt"
+	"log/slog"
+	"maps"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/webconfig"
+)
+
+const (
+	defaultListen  = "localhost:8885"
+	defaultTimeout = 10 * time.Second
+	defaultRefresh = 5 * time.Minute
+	defaultLatest  = 6 * time.Hour
+	// minLatest is a courtesy to the servers of the projects.
+	minLatest = time.Minute
+	gitHubURL = "https://api.github.com"
+)
+
+// Config is the configuration of ba-inventory. The services are only there, never in the page.
+type Config struct {
+	Services    []Service
+	Datasources []datasource.Config
+	// GitHub is how to reach its API.
+	GitHub httpclient.Config
+	// Refresh is how often the versions that run are read, and RefreshLatest the latest ones.
+	Refresh, RefreshLatest time.Duration
+	// Users can log in. It is nil without accounts.
+	Users *accounts.Config
+	Web   webconfig.Section
+}
+
+// Service is a program that runs somewhere.
+type Service struct {
+	// Name is unique.
+	Name, Title string
+	// Link is the address of the service for the people. It may be empty.
+	Link   string
+	Labels map[string]string
+	// Running and Latest tell where the versions are. The latter is nil if nobody looks for it.
+	Running Running
+	Latest  *Latest
+}
+
+// Running is where the version that runs is: at an address of the service, or in a data source.
+type Running struct {
+	Page
+	// Datasource is empty for an address. Each series is an instance, whose version is in Label.
+	Datasource, Query, Label string
+}
+
+// Page is an address whose answer has a version.
+type Page struct {
+	Connection httpclient.Config
+	// JSON is the path of the version in the answer, such as build.version or 0.tag_name. A *
+	// takes all the elements of a list. It may be empty.
+	JSON []string
+	// Pattern takes the version in the text, or in the values found by JSON. Its group, if there
+	// is one, is the version. It may be nil.
+	Pattern *regexp.Regexp
+}
+
+// Latest is where the versions of the project are.
+type Latest struct {
+	Page
+	// GitHub is a repository, such as grafana/grafana, or empty for an address.
+	GitHub string
+	// Prereleases also takes the versions that are not final.
+	Prereleases bool
+}
+
+// Section implements program.Config.
+func (c *Config) Section() webconfig.Section { return c.Web }
+
+// Accounts implements program.Config.
+func (c *Config) Accounts() *accounts.Config { return c.Users }
+
+// Summary implements program.Config.
+func (c *Config) Summary() string { return fmt.Sprintf("services: %d", len(c.Services)) }
+
+type parser struct {
+	*document.Parser
+	directory string
+	config    *Config
+}
+
+// Load reads a configuration file.
+func Load(path string) (*Config, error) {
+	c := &Config{}
+	return c, program.ReadFile(path, func(d *document.Parser, directory string, root *yaml.Node) {
+		p := &parser{d, directory, c}
+		var services, datasources, github, users, section *yaml.Node
+		refresh, latest := document.Duration(defaultRefresh), document.Duration(defaultLatest)
+		before := p.Count()
+		found := p.Fields(root, "configuration", map[string]any{
+			"services": &services, "datasources": &datasources, "github": &github, "accounts": &users, "web": &section,
+			"refresh_interval": &refresh, "latest_interval": &latest,
+		})
+		c.Web = program.WebSection(d, directory, section, defaultListen)
+		c.Users = accounts.Parse(d, users)
+		c.Refresh, c.RefreshLatest = time.Duration(refresh), time.Duration(latest)
+		if c.Refresh < time.Second {
+			p.Errorf(found["refresh_interval"], "refresh_interval must be at least 1s")
+		}
+		if c.RefreshLatest < minLatest {
+			p.Errorf(found["latest_interval"], "latest_interval must be at least 1m, as the servers of the projects are not yours")
+		}
+		p.github(github)
+		names := map[string]bool{}
+		for _, item := range p.Items(datasources, "datasources") {
+			one := p.datasource(item)
+			if one.Name != "" && names[one.Name] {
+				p.Errorf(item, "data source %q is defined twice", one.Name)
+			}
+			names[one.Name] = true
+			c.Datasources = append(c.Datasources, one)
+		}
+		items := p.Items(services, "services")
+		if len(items) == 0 && p.Count() == before {
+			p.Errorf(root, "services must have at least one service")
+		}
+		names = map[string]bool{}
+		for _, item := range items {
+			one := p.service(item)
+			if one.Name != "" && names[one.Name] {
+				p.Errorf(item, "service %q is defined twice", one.Name)
+			}
+			names[one.Name] = true
+			c.Services = append(c.Services, one)
+		}
+	})
+}
+
+// connect reads an address, how to connect to it, and other fields.
+func (p *parser) connect(n *yaml.Node, what string, c *httpclient.Config, address string, others map[string]any) map[string]*yaml.Node {
+	settings := httpclient.NewSettings(c, defaultTimeout)
+	fields := map[string]any{"url": &address}
+	maps.Copy(fields, settings.Fields())
+	maps.Copy(fields, others)
+	found := p.Fields(n, what, fields)
+	if address != "" {
+		c.URL = httpclient.ParseAddress(p.Parser, n, map[string]*yaml.Node{"url": withDefault(found["url"], address)}, "url", address)
+	}
+	settings.Check(p.Parser, found, false)
+	c.From(p.directory)
+	return found
+}
+
+// withDefault returns a node for a default value, which is not in the file.
+func withDefault(n *yaml.Node, value string) *yaml.Node {
+	if n == nil {
+		return &yaml.Node{Kind: yaml.ScalarNode, Value: value}
+	}
+	return n
+}
+
+func (p *parser) github(n *yaml.Node) {
+	if document.IsNull(document.Resolve(n)) {
+		n = &yaml.Node{Kind: yaml.MappingNode}
+	}
+	p.connect(n, "github", &p.config.GitHub, gitHubURL, nil)
+}
+
+func (p *parser) datasource(n *yaml.Node) datasource.Config {
+	if name := p.Peek(n, "name"); name != "" {
+		p.Context = fmt.Sprintf("data source %q", name)
+	}
+	defer func() { p.Context = "" }()
+	var d datasource.Config
+	var kind string
+	found := p.connect(n, "data source", &d.Config, "", map[string]any{"name": &d.Name, "type": &kind})
+	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
+		return d
+	}
+	p.Required(n, found, "name", d.Name)
+	if found["url"] == nil {
+		p.Errorf(n, "url is required")
+	}
+	if p.Required(n, found, "type", kind) {
+		if d.Type = datasource.Type(kind); d.Type != datasource.VictoriaMetrics && d.Type != datasource.Prometheus {
+			p.Errorf(found["type"], "unknown type %q, want %s or %s", kind, datasource.VictoriaMetrics, datasource.Prometheus)
+		}
+	}
+	return d
+}
+
+func (p *parser) service(n *yaml.Node) Service {
+	if name := p.Peek(n, "name"); name != "" {
+		p.Context = fmt.Sprintf("service %q", name)
+	}
+	defer func() { p.Context = "" }()
+	var s Service
+	var labels, running, latest *yaml.Node
+	found := p.Fields(n, "service", map[string]any{
+		"name": &s.Name, "title": &s.Title, "link": &s.Link, "labels": &labels, "version": &running, "latest": &latest,
+	})
+	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
+		return s
+	}
+	p.Required(n, found, "name", s.Name)
+	if s.Title == "" {
+		s.Title = s.Name
+	}
+	if s.Link != "" {
+		if u, err := url.Parse(s.Link); err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" || u.User != nil {
+			p.Errorf(found["link"], "invalid link, want an address such as https://grafana.example.com")
+		}
+	}
+	s.Labels = p.Names(labels, "label", nil)
+	if document.IsNull(document.Resolve(running)) {
+		p.Errorf(n, "version is required: it tells where the version that runs is")
+	} else {
+		s.Running = p.running(running)
+	}
+	if !document.IsNull(document.Resolve(latest)) {
+		s.Latest = p.latest(latest)
+	}
+	return s
+}
+
+// page reads an address and how to find the version in its answer.
+func (p *parser) page(n *yaml.Node, what string, page *Page, others map[string]any) map[string]*yaml.Node {
+	var path, pattern string
+	fields := map[string]any{"json": &path, "pattern": &pattern}
+	maps.Copy(fields, others)
+	found := p.connect(n, what, &page.Connection, "", fields)
+	page.Connection.Follow = true
+	if path != "" {
+		page.JSON = strings.Split(strings.TrimPrefix(path, "."), ".")
+		if slices.Contains(page.JSON, "") {
+			p.Errorf(found["json"], "invalid json, want a path such as build.version or *.tag_name")
+		}
+	}
+	if pattern != "" {
+		var err error
+		if page.Pattern, err = regexp.Compile(pattern); err != nil {
+			p.Errorf(found["pattern"], "invalid pattern: %w", err)
+		} else if page.Pattern.NumSubexp() > 1 {
+			p.Errorf(found["pattern"], "pattern must have one group at most, which is the version: write the others (?:...)")
+		}
+	}
+	return found
+}
+
+// addressFields only have a meaning with an address.
+var addressFields = []string{"json", "timeout", "headers", "basic_auth", "bearer_token", "bearer_token_file", "tls"}
+
+// without refuses the fields that have no meaning with another one.
+func (p *parser) without(found map[string]*yaml.Node, with string, names ...string) {
+	for _, name := range names {
+		p.Exclusive(found, with, name)
+	}
+}
+
+func (p *parser) running(n *yaml.Node) Running {
+	r := Running{Label: "version"}
+	found := p.page(n, "version", &r.Page, map[string]any{"datasource": &r.Datasource, "query": &r.Query, "label": &r.Label})
+	if document.Resolve(n).Kind != yaml.MappingNode {
+		return r
+	}
+	switch {
+	case found["query"] == nil && found["datasource"] == nil:
+		if found["url"] == nil {
+			p.Errorf(n, "version needs url or query")
+		}
+		if found["label"] != nil {
+			p.Errorf(found["label"], "label needs query")
+		}
+	default:
+		p.without(found, "query", append(addressFields, "url")...)
+		if !p.Required(n, found, "query", r.Query) {
+			break
+		}
+		p.choose(n, found["datasource"], &r.Datasource)
+		if r.Label == "" {
+			p.Errorf(found["label"], "label must not be empty")
+		}
+	}
+	return r
+}
+
+// choose checks the name of a data source, or takes the only one.
+func (p *parser) choose(n, at *yaml.Node, name *string) {
+	all := p.config.Datasources
+	switch {
+	case *name == "" && len(all) == 1:
+		*name = all[0].Name
+	case *name == "":
+		p.Errorf(n, "datasource is required, as the configuration has %d data sources", len(all))
+	case !slices.ContainsFunc(all, func(d datasource.Config) bool { return d.Name == *name }):
+		p.Errorf(at, "unknown data source %q", *name)
+	}
+}
+
+var validRepository = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+$`)
+
+func (p *parser) latest(n *yaml.Node) *Latest {
+	l := &Latest{}
+	found := p.page(n, "latest", &l.Page, map[string]any{"github": &l.GitHub, "prereleases": &l.Prereleases})
+	if document.Resolve(n).Kind != yaml.MappingNode {
+		return l
+	}
+	switch {
+	case found["github"] == nil && found["url"] == nil:
+		p.Errorf(n, "latest needs github or url")
+	case found["github"] != nil:
+		p.without(found, "github", append(addressFields, "url")...)
+		if name := l.GitHub[strings.LastIndex(l.GitHub, "/")+1:]; !validRepository.MatchString(l.GitHub) || name == "." || name == ".." {
+			p.Errorf(found["github"], "invalid github, want owner/name")
+		}
+	}
+	return l
+}
+
+// Check implements program.Config: it finds the files that cannot be read.
+func (c *Config) Check() error {
+	_, err := c.clients(&inventory{Host: program.Host{Log: slog.New(slog.DiscardHandler)}})
+	return err
+}
