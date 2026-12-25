@@ -166,3 +166,34 @@ func testIncidentSimilar(t *testing.T, database string) {
 		}
 	}
 }
+
+// During a storm, the comparisons must not stop the others, who write what they do.
+func TestIncidentSimilarStorm(t *testing.T) {
+	const current, incidents = 500, 6
+	alerts := make([]string, current)
+	for i := range alerts {
+		alerts[i] = fakeAlert(fmt.Sprintf(`{"alertname":"InstanceDown","cluster":"a","env":"b","job":"c","region":"d","team":"e","namespace":"f","service":"g","instance":"%d","pod":"%d"}`, i, i), "2026-01-01T10:00:00Z", free)
+	}
+	server := newFakeServer(t, "["+fakeGroup("ops", alerts...)+"]")
+	b := startProgram(t, incident.Run, `servers: [{name: a, url: "`+server.URL+`/prefix"}]`+"\ndatabase: {path: \""+filepath.Join(t.TempDir(), "a.db")+"\"}\n")
+	waitFor(t, "the alerts", func() bool { return len(b.incidentAlerts().Alerts) == current })
+	var keys []string
+	for _, a := range b.incidentAlerts().Alerts {
+		keys = append(keys, a.ID)
+	}
+	for range incidents {
+		i := b.must("POST", "incidents", incident.Change{Title: "x", Alerts: keys})
+		b.must("POST", fmt.Sprintf("incidents/%d/messages", i.ID), incident.Change{Status: "resolved"})
+	}
+	// It took more than the 10 s of a request.
+	response, answer := b.ask("GET", incidentAPI+"alerts/similar")
+	var found map[string]incident.Similar
+	if err := json.Unmarshal([]byte(answer), &found); err != nil || response.StatusCode != 200 || len(found) != current {
+		t.Fatalf("status %d, %d alerts, %v", response.StatusCode, len(found), err)
+	}
+	for _, one := range found {
+		if one.ID != incidents || len(one.Reasons) != 1 || !one.Reasons[0].Same || len(one.Reasons[0].Labels) != 9 {
+			t.Fatalf("similar = %+v", one)
+		}
+	}
+}

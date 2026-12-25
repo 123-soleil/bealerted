@@ -3,23 +3,35 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.10.0 - 2026-12-25
+
+`ba-incident`, the fourth of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html): the log of the response
+to each incident. `ba-dashboard` has accounts.
+
+An upgrade needs no change of the configuration, and the instances of a cluster can be upgraded one
+after the other. bealerted never needs `ba-incident`, whose service does not start by itself.
 
 New:
 
+- [`ba-incident`](https://bealerted.github.io/docs/ba-incident.html) turns alerts into an incident,
+  with the messages of the team, its status, and who did what, until someone resolves it. It suggests
+  the similar incidents of the past, with the reason and their last message.
+- Its public messages are sent by the receivers of bealerted that you choose. The title of the team
+  is never sent, and the log tells who got each message.
+- Its planned maintenances create the silences in bealerted or Alertmanager, change them and remove
+  them.
+- All is in SQLite, MySQL, MariaDB or PostgreSQL, with
+  [scheduled backups](https://bealerted.github.io/docs/ba-incident-backups.html) to a directory or to
+  S3, an alert if they fail, and a command to restore one into any of these databases.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-incident`.
 - `ba-dashboard`: `accounts` lists who can log in, with a form on the page instead of the window of the
-  browser. An `editor` changes the silences, a `viewer` only reads.
+  browser. An `editor` changes the silences, a `viewer` only reads. The `basic_auth_users` of `web`
+  still work.
 - `POST /api/bealerted/v1/messages` sends a text to the channels of a receiver, without any alert, and
-  `GET /api/bealerted/v1/receivers` tells which channels can have one. As the tests of the receivers,
-  whoever can use the API can use it: `features: {messages: false}` disables it.
-- `ba-incident`, in development: the log of the response to incidents. A team turns alerts into an
-  incident, then adds messages, for itself or public, and a status until it is resolved.
-  The public ones are sent by the receivers of bealerted. The incidents with similar alerts are
-  suggested, with the reason and their last message. A planned maintenance mutes its alerts: it creates
-  the silences in bealerted or Alertmanager, changes them and removes them. All is in SQLite, MySQL, MariaDB or
-  PostgreSQL, with scheduled backups to a directory or to S3, an alert if they fail, and a command to
-  restore one into any of these databases. The package has its service, and
-  the image is `ghcr.io/bealerted/ba-incident`.
+  `GET /api/bealerted/v1/receivers` tells which channels can have one. Whoever can use the API can use
+  it, as for the tests of the receivers: `features: {messages: false}` disables it.
 
 ## 0.9.0 - 2026-12-25
 

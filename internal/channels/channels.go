@@ -248,6 +248,9 @@ func (e *entry) deliver(ctx context.Context, m *message) (attempts int, problem,
 		if ctx.Err() == nil { // The attempts may last: do not wait for the last one to show it.
 			e.last.failure(err)
 		}
+		if m.once && uncertain(err) {
+			return abandon(fmt.Errorf("%w (attempts: %d)", err, attempts))
+		}
 		if ctx.Err() != nil && last != nil {
 			err = last // It tells more than the end of the time.
 		}
@@ -284,6 +287,8 @@ type failure struct {
 	error
 	// permanent means that the same request will fail again.
 	permanent bool
+	// uncertain means that the message may be sent despite the error.
+	uncertain bool
 	// after is the minimum wait before the next attempt.
 	after time.Duration
 }
@@ -294,6 +299,24 @@ func (f *failure) Unwrap() error { return f.error }
 type partial struct{ error }
 
 func (p *partial) Unwrap() error { return p.error }
+
+// unsent is an error before the message left: nobody has it.
+type unsent struct{ error }
+
+func (u *unsent) Unwrap() error { return u.error }
+
+// uncertain tells whether the message may be sent despite an error. This is the case unless the
+// server said the opposite, or was never reached.
+func uncertain(err error) bool {
+	var f *failure
+	switch {
+	case err == nil || errors.As(err, new(*unsent)):
+		return false
+	case errors.As(err, &f):
+		return f.uncertain
+	}
+	return true
+}
 
 func permanent(err error) error { return &failure{error: err, permanent: true} }
 

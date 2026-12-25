@@ -444,6 +444,30 @@ func TestMaintenanceOutage(t *testing.T) {
 	})
 }
 
+// The end comes closer while the server does not answer: its silence ends later, and must not stay.
+func TestMaintenanceShortened(t *testing.T) {
+	r := startReceiver(t)
+	proxy := newRelay(t, r.url)
+	b := startProgram(t, incident.Run, `servers: [{name: a, url: "`+proxy.URL+`"}]`+"\ndatabase: {path: \""+filepath.Join(t.TempDir(), "a.db")+"\"}\n")
+	c := incident.Change{Title: "a", Servers: []string{"a"}, Matchers: []watch.Matcher{{Name: "a", Value: "b"}}, StartsAt: time.Now(), EndsAt: time.Now().Add(8 * time.Hour)}
+	m := b.maintain("POST", "maintenances", c)
+	b.waitMuting(m.ID, "active a=set")
+	proxy.down.Store(true)
+	c.StartsAt, c.EndsAt = m.StartsAt, time.Now().Add(1500*time.Millisecond)
+	b.maintain("PUT", fmt.Sprintf("maintenances/%d", m.ID), c)
+	for range 600 { // More than the 10 s between two attempts.
+		if strings.HasPrefix(b.muting(m.ID), "over a=removing(") {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	proxy.down.Store(false)
+	b.waitMuting(m.ID, "over a=removed")
+	if list := silencesOf(t, r.url, "a ["); len(list) != 0 {
+		t.Errorf("silences = %+v", list)
+	}
+}
+
 func TestIntegrationMaintenance(t *testing.T) {
 	testMaintenance(t, `{path: "`+filepath.Join(t.TempDir(), "a.db")+`"}`, serverURL(t, "BEALERTED_TEST_ALERTMANAGER_URL"))
 }

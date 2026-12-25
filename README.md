@@ -54,15 +54,15 @@ another program of the package.
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
-| `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [In development](#ba-incident) |
+| `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
-also has `ba-tool`. `ba-dashboard` and `ba-display` have their own, `ghcr.io/bealerted/ba-dashboard`
-and `ghcr.io/bealerted/ba-display`, and `ba-incident` will have one from its first release.
+also has `ba-tool`. `ba-dashboard`, `ba-display` and `ba-incident` have their own, such as
+`ghcr.io/bealerted/ba-dashboard`.
 
 ### ba-dashboard
 
@@ -119,7 +119,8 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
   memory: a restart asks to log in again. Programs, such as the Prometheus that reads `/metrics`,
   send the name and the password of an account with HTTP basic authentication. Use HTTPS, here or on
   a proxy. The `basic_auth_users` of `web` remain possible instead: everyone can then change the
-  silences, and the browser asks for the password.
+  silences, and the browser asks for the password. Two `ba-dashboard` with accounts need two host names: on the same
+  one, even with another port, logging in to one logs out of the other.
 - The filters are in the address of the page, so that each team has its own link.
 - The level of a card comes from the label `level`, or else `severity`: `critical` or `page`,
   `high` or `error`, `medium` or `warning`, `low` or `info`.
@@ -192,7 +193,8 @@ To use a widget and an image in another page:
 
 ### ba-incident
 
-The log of the response to incidents. It is in development, and is not in a release yet.
+The log of the response to incidents, with public messages and planned maintenances.
+[Its documentation](https://bealerted.github.io/docs/ba-incident.html) has all the settings.
 
 ```yaml
 # ba-incident.yml
@@ -242,7 +244,8 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
 - A public message is sent by the receivers of bealerted that you choose among `public_receivers`:
   e-mail, Slack, SMS, webhook... It has its own title, as the one of the incident is for the team, and
   the status. The log tells where it was sent, and it can be sent again where it failed, only by the
-  channels that failed. If the answer is lost, nothing is sent again without you: it may come twice.
+  channels that failed. If the answer of a server is lost, the log says that the message may be sent,
+  and nothing is sent again without you: it may come twice.
 - These receivers are checked every minute, and the page tells which ones cannot work. This needs
   bealerted 0.10.0 or later, not an Alertmanager. The channels that open an incident for each message,
   such as PagerDuty, are left out.

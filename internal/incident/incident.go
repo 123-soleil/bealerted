@@ -125,7 +125,7 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 		for {
 			select {
 			case <-s.states:
-				_ = s.use(ctx, func(ctx context.Context) error { return s.store.follow(ctx, s.current()) })
+				_ = s.use(ctx, func(ctx context.Context) error { return s.store.follow(ctx, s.current) })
 				s.wakeSilences() // A server may answer again, or have lost one.
 			case <-ctx.Done():
 				return
@@ -344,8 +344,15 @@ func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change)
 		if err != nil {
 			return nil, 0, err
 		}
+		// The change is done: a slow database must not make the person send it again.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), queryTimeout)
+		defer cancel()
 		i, err := s.store.get(ctx, id)
-		return i, id, err
+		if err != nil {
+			s.Log.Error("the incident cannot be read after a change", "id", id, "error", watch.OneLine(err.Error()))
+			return nil, id, refusal{http.StatusServiceUnavailable, "your change is saved, but the database no longer answers: do not send it again, and reload the page"}
+		}
+		return i, id, nil
 	})
 }
 

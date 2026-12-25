@@ -139,7 +139,7 @@ func testIncidentBackup(t *testing.T, database string, others ...func(t *testing
 		t.Errorf("mode = %v, %v", info.Mode(), err)
 	}
 	text := unzip(t, readFile(t, last))
-	if !strings.HasPrefix(text, `{"format":"ba-incident","schema":3,"program":"1.2.3","at":"`) {
+	if !strings.HasPrefix(text, `{"format":"ba-incident","schema":4,"program":"1.2.3","at":"`) {
 		t.Errorf("header = %.100s", text)
 	}
 	lines := func(text string) string { _, text, _ = strings.Cut(text, "\n"); return text } // Without the date.

@@ -130,10 +130,18 @@ func (a *Accounts) Handler(next http.Handler, open func(*http.Request) bool) htt
 
 // identify accepts a session, or a name and a password in each request, for the programs.
 func (a *Accounts) identify(r *http.Request) (Identity, bool) {
+	// The session first: a proxy may send its own name and password with each request.
+	if who, ok := a.session(r); ok {
+		return who, true
+	}
 	if name, password, ok := r.BasicAuth(); ok {
 		user, ok := a.check(r.Context(), name, password)
 		return Identity{Name: user.Name, Editor: user.Editor}, ok
 	}
+	return Identity{}, false
+}
+
+func (a *Accounts) session(r *http.Request) (Identity, bool) {
 	cookie, err := r.Cookie(a.cookie())
 	if err != nil {
 		return Identity{}, false

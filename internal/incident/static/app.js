@@ -184,7 +184,7 @@ function askIncident(alerts) {
     field('Title', title), field('Level', level), field('First message (optional)', message), field('For', open.who), open.more,
     alerts.length > 0 && h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts)), similar,
   ], 'Create', async author => {
-    const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, ...message.value.trim() ? open.read() : {}, alerts: alerts.map(a => a.id), author })
+    const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, ...open.read(), alerts: alerts.map(a => a.id), author })
     return () => {
       chosen.clear()
       toast(`The incident #${made.id} is created.`)

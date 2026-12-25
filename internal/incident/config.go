@@ -229,7 +229,7 @@ func parseBackups(p *document.Parser, base string, n *yaml.Node) *Backups {
 var (
 	bucketName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,62}$`)
 	regionName = regexp.MustCompile(`^[a-zA-Z0-9-]*$`)
-	keyPrefix  = regexp.MustCompile(`^([a-zA-Z0-9_.=-]*[a-zA-Z0-9_=-][a-zA-Z0-9_.=-]*/)*$`)
+	keyPrefix  = regexp.MustCompile(`^([a-zA-Z0-9_.-]*[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/)*$`)
 )
 
 func parseS3(p *document.Parser, base string, n *yaml.Node) *S3 {
@@ -250,7 +250,7 @@ func parseS3(p *document.Parser, base string, n *yaml.Node) *S3 {
 		c.Prefix += "/"
 	}
 	if !keyPrefix.MatchString(c.Prefix) {
-		p.Errorf(found["prefix"], "invalid prefix, want letters, digits, -, _, ., = and /")
+		p.Errorf(found["prefix"], "invalid prefix, want letters, digits, -, _, . and /")
 	}
 	if endpoint != "" {
 		c.Endpoint = httpclient.ParseAddress(p, n, found, "endpoint", endpoint)
