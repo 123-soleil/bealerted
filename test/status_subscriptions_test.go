@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,6 +91,10 @@ storage_path: ` + storage + "\n" + twoProducts + "subscriptions:" + emailSetting
 	}
 	if got := b.subscribed("shop", "dave@example.com"); got != 503 {
 		t.Errorf("too many: status %d", got)
+	}
+	// Another answer would tell that this address is there.
+	if got := b.subscribed("shop", "bob@example.com"); got != 503 {
+		t.Errorf("too many, for someone who waits: status %d", got)
 	}
 	if got := b.subscribed("blog", "alice@example.com"); got != 202 {
 		t.Errorf("another product: status %d", got)
@@ -252,6 +257,57 @@ storage_path: ` + storage + "\n" + twoProducts
 			t.Errorf("metrics: %s", metrics)
 		}
 	})
+}
+
+// An email that may have arrived is not sent again.
+func TestStatusSubscriptionsUnknown(t *testing.T) {
+	server, mail := newFakeServer(t, "[]"), newMailServer(t, false)
+	mail.cut = true
+	server.fire(fakeAlert(`{"alertname":"Slow"}`, "2026-01-01T10:00:00Z", free))
+	storage := filepath.Join(t.TempDir(), "kept")
+	b := startProgram(t, status.Run, `servers: [{name: main, url: "`+server.URL+`/prefix"}]
+storage_path: `+storage+"\n"+twoProducts+"subscriptions:"+emailSettings(mail, ", require_tls: false"))
+	b.waitStates("degraded: shop=degraded blog=operational")
+	if got := b.subscribed("shop", "alice@example.com"); got != 202 {
+		t.Fatalf("status %d", got)
+	}
+	server.fire()
+	waitKept(t, storage)
+	b.waitMetric(`ba_status_subscription_messages_total{result="unknown"} 1`)
+	if _, messages := mail.all(); len(messages) != 1 {
+		t.Errorf("messages: %s", messages)
+	}
+	waitFor(t, "the log", func() bool { return strings.Contains(b.logs.String(), "maybe_received=1") })
+}
+
+// Who asks again while the message of the previous problem is sent waits for the end of the new one.
+func TestStatusSubscriptionsAgain(t *testing.T) {
+	server, mail := newFakeServer(t, "[]"), newMailServer(t, false)
+	mail.slow = make(chan struct{})
+	answer := sync.OnceFunc(func() { close(mail.slow) })
+	t.Cleanup(answer)
+	slow := fakeAlert(`{"alertname":"Slow"}`, "2026-01-01T10:00:00Z", free)
+	server.fire(slow)
+	storage := filepath.Join(t.TempDir(), "kept")
+	b := startProgram(t, status.Run, `servers: [{name: main, url: "`+server.URL+`/prefix"}]
+storage_path: `+storage+"\n"+twoProducts+"subscriptions:"+emailSettings(mail, ", require_tls: false"))
+	for i := range 2 {
+		b.waitStates("degraded: shop=degraded blog=operational")
+		if got := b.subscribed("shop", "alice@example.com"); got != 202 {
+			t.Fatalf("status %d", got)
+		}
+		if i == 1 {
+			answer()
+			b.waitMetric(`ba_status_subscription_messages_total{result="sent"} 1`)
+			b.waitMetric(`ba_status_subscriptions{product="shop"} 1`)
+		}
+		server.fire()
+		waitForLong(t, "the message", func() bool { return len(second(mail.all())) == i+1 })
+		if i == 0 {
+			server.fire(slow)
+		}
+	}
+	waitKept(t, storage)
 }
 
 func TestStatusSubscriptionsInBrowser(t *testing.T) {

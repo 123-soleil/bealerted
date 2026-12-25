@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -158,6 +159,15 @@ func (c *Subscriptions) offers(one subscriber) bool {
 	return c != nil && (one.Push == nil || c.Browser) && (one.Email == "" || c.Email != nil)
 }
 
+func (c *Config) has(product string) bool {
+	return slices.ContainsFunc(c.Products, func(p Product) bool { return p.Name == product })
+}
+
+// canTell tells whether the subscriber may still be told one day.
+func (c *Config) canTell(one subscriber) bool {
+	return c.has(one.Product) && c.Subscriptions.offers(one)
+}
+
 // channel is what may not work for all those who use it.
 func (s subscriber) channel() string {
 	if s.Push == nil {
@@ -177,7 +187,11 @@ func (c *Subscriptions) send(ctx context.Context, all *Config, p *Product, one s
 		return key.Send(ctx, *one.Push, c.URL, content, pushLife)
 	}
 	to := &mail.Address{Address: one.Email}
-	return c.Email.Server.Send(ctx, c.Email.From.Address, []*mail.Address{to}, c.Email.write(to, title, title+"\n"+c.URL+"\n\n"+all.Page.Texts.Message+"\n"), log)
+	err := c.Email.Server.Send(ctx, c.Email.From.Address, []*mail.Address{to}, c.Email.write(to, title, title+"\n"+c.URL+"\n\n"+all.Page.Texts.Message+"\n"), log)
+	if err != nil && !errors.As(err, new(*mailer.Error)) && !errors.As(err, new(*textproto.Error)) { // The latter is a refusal.
+		return &unanswered{err}
+	}
+	return err
 }
 
 func (c *Email) write(to *mail.Address, subject, text string) []byte {
@@ -202,6 +216,19 @@ func (c *Email) write(to *mail.Address, subject, text string) []byte {
 	_ = encoder.Close()
 	return b.Bytes()
 }
+
+// uncertain tells that an email may have arrived: the server had all of it, but its answer is lost.
+// It is not sent again, as nobody wants the same one for a day. A browser replaces a notification
+// with the same one, so this is only for the emails.
+func uncertain(err error) bool {
+	var lost *unanswered
+	return errors.As(err, &lost)
+}
+
+// unanswered is the error of an email that may have arrived.
+type unanswered struct{ error }
+
+func (u *unanswered) Unwrap() error { return u.error }
 
 // final tells that no other attempt can work.
 func final(err error) bool {

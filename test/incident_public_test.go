@@ -226,3 +226,26 @@ incidents: {url: "` + relay.URL + `", basic_auth: {username: sam, password: ` + 
 	b.reload()
 	waitFor(t, "the refusal", func() bool { return strings.Contains(b.logs.String(), "it has no public content") })
 }
+
+// Many incidents that are over do not hide an older one that is not.
+func TestIncidentPublicOpenFirst(t *testing.T) {
+	server := newFakeServer(t, "[]")
+	b := startProgram(t, incident.Run, `servers: [{name: a, url: "`+server.URL+`/prefix"}]`+"\n")
+	create := func(title string) int64 {
+		return b.must("POST", "incidents", incident.Change{Title: "x", Text: "Seen", Public: true, PublicTitle: title, Author: "alex"}).ID
+	}
+	create("Still there")
+	for range 100 {
+		b.must("POST", "incidents/"+strconv.FormatInt(create("Over"), 10)+"/messages", incident.Change{Status: "resolved", Author: "alex"})
+	}
+	p := b.public("")
+	if len(p.Incidents) != 100 || p.Incidents[99].Title != "Still there" || p.Incidents[0].ID != 101 {
+		t.Errorf("%d incidents", len(p.Incidents))
+	}
+	if got, want := publicLog(p, "Still there"), "Still there (investigating): investigating Seen"; got != want {
+		t.Errorf("public = %q, want %q", got, want)
+	}
+	if got, want := publicLog(p, "Over"), "Over (resolved, over): investigating Seen"; got != want {
+		t.Errorf("public = %q, want %q", got, want)
+	}
+}

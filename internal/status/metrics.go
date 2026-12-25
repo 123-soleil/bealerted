@@ -11,7 +11,7 @@ func newDescriptions(prefix string) descriptions {
 	return descriptions{
 		describe("incidents_up", "Whether ba-incident answered to the last request."),
 		describe("subscriptions", "Customers who wait to know that a product works again.", "product"),
-		describe("subscription_messages_total", "Messages to the customers, by result. One that failed is sent again later.", "result"),
+		describe("subscription_messages_total", "Messages to the customers, by result. One that failed is sent again later, one that is unknown may have arrived.", "result"),
 		describe("cluster_position", "Rank of this instance to tell the subscribers, from 0."),
 		describe("cluster_peer_up", "Whether the instance of the cluster answers.", "peer"),
 	}
@@ -64,5 +64,6 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		}
 		values <- prometheus.MustNewConstMetric(m.messages, prometheus.CounterValue, float64(s.told), "sent")
 		values <- prometheus.MustNewConstMetric(m.messages, prometheus.CounterValue, float64(s.failed), "failed")
+		values <- prometheus.MustNewConstMetric(m.messages, prometheus.CounterValue, float64(s.unknown), "unknown")
 	}
 }

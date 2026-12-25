@@ -33,6 +33,10 @@ type mailServer struct {
 	answers map[string]string
 	// silent makes the server not answer to DATA.
 	silent bool
+	// cut makes the server close the connection once it has a message, without any answer.
+	cut bool
+	// slow, if any, is what the server waits for before it answers to a message.
+	slow chan struct{}
 
 	mu       sync.Mutex
 	commands []string
@@ -139,7 +143,14 @@ func (s *mailServer) serve(conn net.Conn) {
 			}
 			s.mu.Lock()
 			s.messages = append(s.messages, message.String())
+			cut := s.cut
 			s.mu.Unlock()
+			if s.slow != nil {
+				<-s.slow
+			}
+			if cut {
+				return
+			}
 			say("250 OK")
 		case "QUIT":
 			say("221 bye")

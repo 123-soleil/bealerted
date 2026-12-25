@@ -100,9 +100,9 @@ type status struct {
 	toldElsewhere time.Time
 	// unsaved tells that subscriptions of the other instances are not on the disk yet.
 	unsaved bool
-	// subscriptions are never nil. told and failed count the messages to the subscribers.
-	subscriptions subscriptions
-	told, failed  uint64
+	// subscriptions are never nil. The others count the messages to the subscribers.
+	subscriptions         subscriptions
+	told, failed, unknown uint64
 	// page and view are the answers, for people and for programs.
 	page, view web.File
 	team       TeamView
