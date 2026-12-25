@@ -1,0 +1,27 @@
+# ba-display with Docker Compose. Put ba-display.yml in the directory display, readable by
+# the user 65532 of the image, with:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]
+#   web: {listen: ":8882"}   # the default only listens inside the container
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-display.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-display.yml up -d
+
+services:
+  ba-display:
+    image: ghcr.io/bealerted/ba-display:latest # better: an exact version
+    restart: unless-stopped
+    # Without passwords in the configuration, whoever reaches this port sees all the screens, the
+    # widgets and the images. Screens on other machines need it on another address than this one.
+    ports: ["127.0.0.1:8882:8882"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced.
+      - ./display:/etc/ba-display:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

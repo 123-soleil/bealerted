@@ -41,6 +41,23 @@ EXPOSE 8881
 ENTRYPOINT ["/usr/bin/ba-dashboard"]
 CMD ["run", "--config", "/etc/ba-dashboard/ba-dashboard.yml"]
 
+FROM base AS ba-display
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-display" \
+      org.opencontainers.image.description="Screens, widgets and images with the alerts of one or several bealerted" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-display.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+COPY --from=build /src/bin/ba-display /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-display/
+
+EXPOSE 8882
+ENTRYPOINT ["/usr/bin/ba-display"]
+CMD ["run", "--config", "/etc/ba-display/ba-display.yml"]
+
 # The last one is the default.
 FROM base AS bealerted
 

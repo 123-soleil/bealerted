@@ -9,7 +9,8 @@ New:
 
 - `ba-display` shows the alerts of one or several bealerted, or Alertmanager, where nobody can click
   or scroll: on screens, in small widgets for the `iframe` of another page, and as images for a
-  README. The package `ba-utils` has its systemd service, which does not start by itself.
+  README. The package `ba-utils` has its systemd service, which does not start by itself,
+  and its Docker image is `ghcr.io/bealerted/ba-display`.
 
 ## 0.8.0 - 2026-12-25
 
