@@ -1,0 +1,126 @@
+package watch
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/httpclient"
+)
+
+// maxRefresh is how long a change waits for the result of a new read.
+const maxRefresh = 5 * time.Second
+
+// Matcher is a condition on a label, in the format of Alertmanager.
+type Matcher struct {
+	Name    string `json:"name"`
+	Value   string `json:"value"`
+	IsRegex bool   `json:"isRegex"`
+	// IsEqual is true if it is missing.
+	IsEqual *bool `json:"isEqual,omitempty"`
+}
+
+// ServerSilence is a silence in the format of Alertmanager.
+type ServerSilence struct {
+	ID          string            `json:"id,omitempty"`
+	Matchers    []Matcher         `json:"matchers"`
+	StartsAt    time.Time         `json:"startsAt"`
+	EndsAt      time.Time         `json:"endsAt"`
+	CreatedBy   string            `json:"createdBy"`
+	Comment     string            `json:"comment"`
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Status      struct {
+		State string `json:"state"`
+	} `json:"status,omitzero"`
+}
+
+// Target is a silence of a server. To create one, it has no identifier.
+type Target struct {
+	Server string `json:"server"`
+	ID     string `json:"id"`
+}
+
+// MergedSilence is a silence of one or several servers.
+type MergedSilence struct {
+	Matchers  []Matcher `json:"matchers"`
+	StartsAt  time.Time `json:"startsAt"`
+	EndsAt    time.Time `json:"endsAt"`
+	CreatedBy string    `json:"createdBy"`
+	Comment   string    `json:"comment"`
+	// State is active or pending.
+	State string `json:"state"`
+	// Annotations are those of the bealerted that have some.
+	Annotations map[string]string `json:"annotations,omitempty"`
+	Targets     []Target          `json:"targets"`
+}
+
+// mergeSilences gathers the silences that differ only by their server. Each server has its own
+// start, as it replaces one in the past.
+func mergeSilences(sources []*Source) []*MergedSilence {
+	found := map[string]*MergedSilence{}
+	list := []*MergedSilence{}
+	for _, s := range sources {
+		for _, one := range s.result.silences {
+			matchers := make([]string, len(one.Matchers))
+			for i, m := range one.Matchers {
+				matchers[i] = fmt.Sprintf("%q %q %t %t", m.Name, m.Value, m.IsRegex, m.IsEqual == nil || *m.IsEqual)
+			}
+			slices.Sort(matchers)
+			// An Alertmanager only keeps the milliseconds.
+			key := fmt.Sprintf("%q %d %q %q %q %q", matchers, one.EndsAt.UnixMilli(), one.CreatedBy, one.Comment, one.Status.State, one.Annotations)
+			merged := found[key]
+			if merged == nil {
+				merged = &MergedSilence{
+					Matchers: one.Matchers, StartsAt: one.StartsAt, EndsAt: one.EndsAt, CreatedBy: one.CreatedBy, Comment: one.Comment,
+					State: one.Status.State, Annotations: one.Annotations,
+				}
+				found[key] = merged
+				list = append(list, merged)
+			}
+			if one.StartsAt.Before(merged.StartsAt) {
+				merged.StartsAt = one.StartsAt
+			}
+			merged.Targets = append(merged.Targets, Target{s.server.Name, one.ID})
+		}
+	}
+	slices.SortStableFunc(list, func(a, b *MergedSilence) int {
+		return cmp.Or(a.EndsAt.Compare(b.EndsAt), strings.Compare(a.Targets[0].ID, b.Targets[0].ID))
+	})
+	return list
+}
+
+// Send does a request that changes something. It only tries another instance of a cluster if
+// the first one could not receive it: the same silence must not be created twice.
+func (s *Source) Send(ctx context.Context, request httpclient.Request, answer any) (err error) {
+	used := int(s.used.Load())
+	for i := range s.clients {
+		err = do(ctx, s.clients[(used+i)%len(s.clients)], request, answer)
+		if dial := (*net.OpError)(nil); !errors.As(err, &dial) || dial.Op != "dial" {
+			break
+		}
+	}
+	if err == nil || errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return errors.New(OneLine(err.Error()))
+}
+
+// Refresh reads a server again, and returns once the page has the result.
+func (s *Source) Refresh(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, maxRefresh)
+	defer cancel()
+	done := make(chan struct{})
+	select {
+	case s.wake <- done:
+		select {
+		case <-done:
+		case <-ctx.Done():
+		}
+	case <-ctx.Done():
+	}
+}

@@ -1,0 +1,249 @@
+// Package program is what the services around bealerted have in common: their commands, their
+// configuration file and its reload, their HTTP server and their metrics.
+package program
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"reflect"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/bealerted/bealerted/internal/command"
+	"github.com/bealerted/bealerted/internal/web"
+	"github.com/bealerted/bealerted/internal/webconfig"
+)
+
+// Config is the content of a configuration file.
+type Config interface {
+	// Section returns the settings of the HTTP server.
+	Section() webconfig.Section
+	// Check finds what cannot work, without connecting to anything.
+	Check() error
+	// Summary describes a valid configuration in a few words.
+	Summary() string
+}
+
+// Service is what a program does with its configuration.
+type Service[C Config] interface {
+	// Update uses a configuration, at the start and at each reload. If it fails, nothing changes.
+	// What it starts stops with the context.
+	Update(ctx context.Context, c C) error
+	// Wait returns once everything has stopped.
+	Wait()
+	// Handle adds the addresses of the service.
+	Handle(mux *http.ServeMux)
+	// Metrics returns its own metrics, whose names start with the prefix.
+	Metrics(prefix string) prometheus.Collector
+}
+
+// Host is what a service can ask to its program.
+type Host struct {
+	Version string
+	Log     *slog.Logger
+	// Web is the protection of the HTTP server.
+	Web *webconfig.Web
+}
+
+// Program is a service with a configuration file.
+type Program[C Config] struct {
+	Name, Usage string
+	Load        func(path string) (C, error)
+	New         func(Host) Service[C]
+}
+
+// Run is a command.Runner.
+func (p Program[C]) Run(ctx context.Context, args []string, version string, stdout, stderr io.Writer) int {
+	if command.IsVersion(args) {
+		return command.PrintVersion(stdout, p.Name, version)
+	}
+	wrong := func(err error) int {
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, err)
+		}
+		_, _ = fmt.Fprintln(stderr, p.Usage)
+		return 2
+	}
+	if len(args) == 0 || args[0] != "run" && args[0] != "check" {
+		return wrong(nil)
+	}
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	path := flags.String("config", "", "")
+	if err := flags.Parse(args[1:]); err != nil {
+		return wrong(err)
+	}
+	if *path == "" || flags.NArg() > 0 {
+		return wrong(nil)
+	}
+	var err error
+	if args[0] == "check" {
+		err = p.check(*path, stdout)
+	} else {
+		err = p.run(ctx, *path, version, slog.New(slog.NewTextHandler(stderr, nil)))
+	}
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}
+
+// prepare reads everything that can be wrong in a configuration.
+func (p Program[C]) prepare(path string, log *slog.Logger) (C, *webconfig.Web, error) {
+	c, err := p.Load(path)
+	if err != nil {
+		return c, nil, err
+	}
+	section := c.Section()
+	protection, err := webconfig.LoadFor(path, section.WebFile, section.WebInline, log)
+	return c, protection, errors.Join(err, c.Check())
+}
+
+func (p Program[C]) check(path string, stdout io.Writer) error {
+	c, protection, err := p.prepare(path, slog.New(slog.DiscardHandler))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s: valid, %s, HTTPS: %t, users: %d\n", path, c.Summary(), protection.TLS(), protection.Users())
+	return err
+}
+
+// running is a program that runs.
+type running[C Config] struct {
+	Program[C]
+	path    string
+	web     *webconfig.Web
+	log     *slog.Logger
+	service Service[C]
+	// section has the current settings of the HTTP server.
+	section atomic.Pointer[webconfig.Section]
+	// reloadFailed tells whether the last reload failed.
+	reloadFailed atomic.Bool
+}
+
+func (p Program[C]) run(ctx context.Context, path, version string, log *slog.Logger) error {
+	// First: until then, a signal to reload stops the program.
+	reload := make(chan os.Signal, 1)
+	signal.Notify(reload, syscall.SIGHUP)
+	defer signal.Stop(reload)
+	c, protection, err := p.prepare(path, log)
+	if err != nil {
+		return err
+	}
+	section := c.Section()
+	listeners, err := web.Listen(ctx, section)
+	if err != nil {
+		return err
+	}
+	r := &running[C]{Program: p, path: path, web: protection, log: log, service: p.New(Host{version, log, protection})}
+	r.section.Store(&section)
+	if err := r.service.Update(ctx, c); err != nil {
+		web.CloseAll(listeners)
+		return err
+	}
+	var wg sync.WaitGroup
+	web.Serve(ctx, &wg, r.handler(version), protection, log, listeners...)
+	log.Info("started", "configuration", c.Summary())
+	for {
+		select {
+		case <-reload:
+			if err := r.reload(ctx); err != nil {
+				log.Error("reload failed, the previous configuration remains", "error", err)
+			} else {
+				log.Info("configuration reloaded")
+			}
+		case <-ctx.Done():
+			wg.Wait()
+			r.service.Wait()
+			log.Info("stopped")
+			return nil
+		}
+	}
+}
+
+// reload reads the configuration again. If it is invalid, the previous one remains.
+func (r *running[C]) reload(ctx context.Context) (err error) {
+	defer func() { r.reloadFailed.Store(err != nil) }()
+	c, _, err := r.prepare(r.path, r.log)
+	if err != nil {
+		return err
+	}
+	section := c.Section()
+	before, after := r.section.Load().Values(), section.Values()
+	var changed []string
+	for name := range before {
+		if !reflect.DeepEqual(before[name], after[name]) {
+			changed = append(changed, name)
+		}
+	}
+	if len(changed) > 0 {
+		slices.Sort(changed)
+		return fmt.Errorf("%s: a restart is needed to change %s", r.path, strings.Join(changed, ", "))
+	}
+	if err := r.web.Reload(); err != nil {
+		return err
+	}
+	if err := r.service.Update(ctx, c); err != nil {
+		return err
+	}
+	r.section.Store(&section)
+	return nil
+}
+
+// healthPaths never need a password, for the probes.
+var healthPaths = []string{"/-/healthy", "/-/ready"}
+
+func (r *running[C]) handler(version string) http.Handler {
+	mux := http.NewServeMux()
+	r.service.Handle(mux)
+	mux.Handle("GET /metrics", r.metrics(version))
+	for _, path := range healthPaths {
+		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
+	}
+	open := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
+	// Web pages of other sites must not change anything.
+	protected := http.NewCrossOriginProtection().Handler(mux)
+	return r.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if !open(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
+			web.RefuseHost(w)
+			return
+		}
+		protected.ServeHTTP(w, request)
+	}), open)
+}
+
+func (r *running[C]) metrics(version string) http.Handler {
+	prefix := strings.ReplaceAll(r.Name, "-", "_") + "_"
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(
+		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), r.service.Metrics(prefix),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: prefix + "build_info", Help: "Version of " + r.Name + ".", ConstLabels: prometheus.Labels{"version": version, "goversion": runtime.Version()},
+		}, func() float64 { return 1 }),
+		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+			Name: prefix + "config_last_reload_successful", Help: "Whether the last load of the configuration succeeded.",
+		}, func() float64 {
+			if r.reloadFailed.Load() {
+				return 0
+			}
+			return 1
+		}),
+	)
+	return promhttp.HandlerFor(registry, promhttp.HandlerOpts{})
+}

@@ -1,4 +1,4 @@
-package dashboard
+package watch
 
 import (
 	"cmp"
@@ -30,9 +30,9 @@ const (
 
 var states = []string{firing, silenced, inhibited, muted}
 
-// source reads the alerts of a server, and changes its silences. The watcher protects its
+// Source reads the alerts of a server, and changes its silences. The watcher protects its
 // result.
-type source struct {
+type Source struct {
 	server  Server
 	clients []*httpclient.Client
 	// used is the instance that answered last.
@@ -47,7 +47,7 @@ type answer struct {
 	version string
 	alerts  []sourceAlert
 	// silences are those that are not over. The server has none if it only evaluates rules.
-	silences   []apiSilence
+	silences   []ServerSilence
 	canSilence bool
 }
 
@@ -80,8 +80,8 @@ type Silence struct {
 	EndsAt    time.Time `json:"endsAt,omitzero"`
 }
 
-func newSource(server Server) (*source, error) {
-	s := &source{server: server, wake: make(chan chan struct{})}
+func newSource(server Server) (*Source, error) {
+	s := &Source{server: server, wake: make(chan chan struct{})}
 	for _, address := range server.Addresses {
 		c := server.Connection
 		c.URL = address
@@ -97,9 +97,12 @@ func newSource(server Server) (*source, error) {
 	return s, nil
 }
 
+// Name is the one of the configuration.
+func (s *Source) Name() string { return s.server.Name }
+
 // read asks the instance that answered last, then the others if it fails: they have the same
 // alerts.
-func (s *source) read(ctx context.Context) (answer, error) {
+func (s *Source) read(ctx context.Context) (answer, error) {
 	var errs []error
 	used := int(s.used.Load())
 	for i := range s.clients {
@@ -121,10 +124,12 @@ func (s *source) read(ctx context.Context) (answer, error) {
 	for i, err := range errs {
 		texts[i] = err.Error()
 	}
-	return answer{}, errors.New(oneLine(strings.Join(texts, "; ")))
+	return answer{}, errors.New(OneLine(strings.Join(texts, "; ")))
 }
 
-func oneLine(text string) string {
+// OneLine replaces what is not a visible character, for the texts of a server in the log or on a
+// page.
+func OneLine(text string) string {
 	return strings.Map(func(r rune) rune {
 		if !unicode.IsPrint(r) {
 			return ' '
@@ -133,8 +138,8 @@ func oneLine(text string) string {
 	}, strings.ReplaceAll(text, "\n", " ")) // Not needed, but CodeQL does not understand the function above.
 }
 
-// errNotFound tells that a server does not have an address of the API.
-var errNotFound = errors.New("not found")
+// ErrNotFound tells that a server does not have an address of the API.
+var ErrNotFound = errors.New("not found")
 
 func get(ctx context.Context, client *httpclient.Client, path string, query url.Values, answer any) error {
 	return do(ctx, client, httpclient.Request{Method: http.MethodGet, Path: path, Query: query}, answer)
@@ -148,7 +153,7 @@ func do(ctx context.Context, client *httpclient.Client, request httpclient.Reque
 	case err != nil:
 		return err
 	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusNotImplemented: // Alertmanager uses both.
-		return errNotFound
+		return ErrNotFound
 	case response.StatusCode == http.StatusUnauthorized:
 		return errors.New("it refuses the password or the token: check basic_auth or bearer_token")
 	case response.StatusCode/100 == 3:
@@ -180,11 +185,11 @@ func readAlerts(ctx context.Context, client *httpclient.Client) (a answer, err e
 			a.alerts, err = readRuleAlerts(ctx, client)
 			return a, err
 		}
-	case errors.Is(err, errNotFound):
+	case errors.Is(err, ErrNotFound):
 		var other struct {
 			VersionInfo struct{ Version, Revision string }
 		}
-		if err := get(ctx, client, "/api/v2/status", nil, &other); errors.Is(err, errNotFound) {
+		if err := get(ctx, client, "/api/v2/status", nil, &other); errors.Is(err, ErrNotFound) {
 			return a, errOther
 		} else if err != nil {
 			return a, err
@@ -199,10 +204,10 @@ func readAlerts(ctx context.Context, client *httpclient.Client) (a answer, err e
 	a.canSilence = true
 	if err = get(ctx, client, "/api/v2/silences", url.Values{"expired": {"false"}}, &a.silences); err == nil {
 		// Some servers do not know this parameter.
-		a.silences = slices.DeleteFunc(a.silences, func(s apiSilence) bool { return s.Status.State == "expired" })
+		a.silences = slices.DeleteFunc(a.silences, func(s ServerSilence) bool { return s.Status.State == "expired" })
 		a.alerts, err = readReceivedAlerts(ctx, client, a.silences)
 	}
-	if errors.Is(err, errNotFound) {
+	if errors.Is(err, ErrNotFound) {
 		err = errOther
 	}
 	return a, err
@@ -232,7 +237,7 @@ func readRuleAlerts(ctx context.Context, client *httpclient.Client) ([]sourceAle
 }
 
 // readReceivedAlerts reads the alerts of an Alertmanager, or of a bealerted that notifies.
-func readReceivedAlerts(ctx context.Context, client *httpclient.Client, silences []apiSilence) ([]sourceAlert, error) {
+func readReceivedAlerts(ctx context.Context, client *httpclient.Client, silences []ServerSilence) ([]sourceAlert, error) {
 	type name struct{ Name string }
 	// Only the groups tell which alerts a time interval mutes.
 	var groups []struct {
