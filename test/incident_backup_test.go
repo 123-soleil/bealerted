@@ -545,6 +545,7 @@ func TestIncidentBackupConfig(t *testing.T) {
 		"backups: {s3: {bucket: abc, endpoint: \"ftp://hidden-secret\"}}":    "invalid endpoint",
 		"backups: {s3: {bucket: abc, region: a, access_key: a}}":             "access_key needs secret_key",
 		"backups: {s3: {bucket: abc, region: a, secret_key: hidden-secret}}": "access_key needs secret_key",
+
 		"backups: {s3: {bucket: abc, region: a, access_key: a, secret_key: hidden-secret, secret_key_file: b}}": "secret_key_file",
 		"backups: {s3: {bucket: abc, region: a, access_key: a, secret_key_file: absent}}":                       "backups: open ",
 		"backups: {s3: {bucket: abc, region: a, tls: {ca_file: absent}}}":                                       "backups: open ",
