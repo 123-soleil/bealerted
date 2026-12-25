@@ -3,12 +3,14 @@
 package display
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -23,8 +25,8 @@ const usage = `Usage: ba-display <command>
 
 Commands:
   run --config <file>
-           Show the alerts of the servers of the configuration on screens,
-           http://localhost:8882 by default. SIGHUP reloads the file.
+           Serve the screens, the widgets and the images of the configuration,
+           on http://localhost:8882 by default. SIGHUP reloads the file.
   check --config <file>
            Check the configuration, without connecting to the servers
   version, --version
@@ -32,6 +34,12 @@ Commands:
 
 // Path is the address of the first screen. The name of a screen comes after it.
 const Path = "/ba-display/"
+
+const (
+	widgetPath = Path + "widgets/"
+	imagePath  = Path + "images/"
+	apiPath    = "/api/ba-display/v1/"
+)
 
 //go:embed static
 var embedded embed.FS
@@ -45,18 +53,22 @@ type display struct {
 
 	mu      sync.Mutex
 	current *Config
-	// screens have the content of each screen, by name.
-	screens map[string]content
+	// contents are the answers that change with the alerts, by address.
+	contents map[string]content
+	// public are the addresses that need no password.
+	public map[string]bool
+	files  web.Files
 }
 
-// content is an answer in JSON, and its hash.
+// content is an answer and its hash.
 type content struct {
-	data []byte
-	etag string
+	class string
+	data  []byte
+	etag  string
 }
 
 func newDisplay(host program.Host) program.Service[*Config] {
-	d := &display{Host: host}
+	d := &display{Host: host, files: web.NewFiles(embedded)}
 	d.watcher = watch.New(host.Log, d.render)
 	return d
 }
@@ -67,6 +79,13 @@ func (d *display) Update(ctx context.Context, c *Config) error {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.current = c
+		d.public = map[string]bool{}
+		for _, w := range c.Widgets {
+			d.public[widgetPath+w.Name], d.public[apiPath+"widgets/"+w.Name] = w.Public, w.Public
+		}
+		for _, i := range c.Images {
+			d.public[imagePath+i.Name+".svg"] = i.Public
+		}
 	})
 }
 
@@ -76,61 +95,109 @@ func (d *display) Wait() { d.watcher.Wait() }
 // Metrics implements program.Service.
 func (d *display) Metrics(prefix string) prometheus.Collector { return d.watcher.Metrics(prefix) }
 
-// render writes each screen once for everyone.
+// render writes each answer once for everyone.
 func (d *display) render(state watch.State) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.screens = map[string]content{}
-	for i := range d.current.Screens {
-		s := &d.current.Screens[i]
+	d.contents = map[string]content{}
+	add := func(path, class string, data []byte) {
+		sum := sha256.Sum256(data)
+		d.contents[path] = content{class, data, `"` + hex.EncodeToString(sum[:8]) + `"`}
+	}
+	page := func(path string, s *Screen) {
 		view := s.view(state)
 		view.Version = d.Version
 		data, err := json.Marshal(view)
 		if err != nil {
-			d.Log.Error("a screen cannot be written", "screen", s.Name, "error", err)
-			continue
+			d.Log.Error("a page cannot be written", "address", path, "error", err)
+			return
 		}
-		sum := sha256.Sum256(data)
-		d.screens[s.Name] = content{data, `"` + hex.EncodeToString(sum[:8]) + `"`}
+		add(path, "application/json", data)
+	}
+	for i := range d.current.Screens {
+		page(apiPath+"screens/"+d.current.Screens[i].Name, &d.current.Screens[i])
+	}
+	for i := range d.current.Widgets {
+		page(apiPath+"widgets/"+d.current.Widgets[i].Name, &d.current.Widgets[i].Screen)
+	}
+	for i := range d.current.Images {
+		add(imagePath+d.current.Images[i].Name+".svg", "image/svg+xml", d.current.Images[i].draw(state))
 	}
 }
 
-// screen returns the content of a screen. The one without a name is the first.
-func (d *display) screen(name string) (content, bool) {
+// config returns the current configuration. Nothing changes it.
+func (d *display) config() *Config {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if name == "" {
-		name = d.current.Screens[0].Name
+	return d.current
+}
+
+// Public implements program.Service. The files of the widgets are the same for everyone, and are
+// those of the source code.
+func (d *display) Public(r *http.Request) bool {
+	if name, found := strings.CutPrefix(r.URL.Path, widgetPath); found {
+		if _, exists := d.files[name]; exists {
+			return true
+		}
 	}
-	c, exists := d.screens[name]
-	return c, exists
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.public[r.URL.Path]
 }
 
 // Handle implements program.Service.
 func (d *display) Handle(mux *http.ServeMux) {
-	files := web.Interface(Path, embedded)
 	mux.Handle("GET /{$}", web.Redirect(Path))
 	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
-	mux.Handle("GET "+Path, files)
-	mux.HandleFunc("GET "+Path+"{name}", func(w http.ResponseWriter, r *http.Request) {
-		if _, exists := d.screen(r.PathValue("name")); exists {
-			// The same page for all of them: it reads its name in its address.
+	mux.HandleFunc("GET "+Path+"{$}", d.screen)
+	mux.HandleFunc("GET "+Path+"{name}", d.screen)
+	mux.HandleFunc("GET "+widgetPath+"{name}", d.widget)
+	mux.HandleFunc("GET "+imagePath+"{name}", d.content)
+	mux.HandleFunc("GET "+apiPath+"screens/{name}", d.content)
+	mux.HandleFunc("GET "+apiPath+"widgets/{name}", d.content)
+	// The first screen has the shortest address.
+	mux.HandleFunc("GET "+apiPath+"screens/{$}", func(w http.ResponseWriter, r *http.Request) {
+		if screens := d.config().Screens; len(screens) > 0 {
 			r = r.Clone(r.Context())
-			r.URL.Path = Path
+			r.URL.Path += screens[0].Name
 		}
-		files.ServeHTTP(w, r)
+		d.content(w, r)
 	})
-	mux.HandleFunc("GET /api/ba-display/v1/screens/{name}", d.serve)
-	mux.HandleFunc("GET /api/ba-display/v1/screens/{$}", d.serve)
 }
 
-func (d *display) serve(w http.ResponseWriter, r *http.Request) {
-	c, exists := d.screen(r.PathValue("name"))
+// screen serves the page of the screens, which reads its name in its address, or its files.
+func (d *display) screen(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("name")
+	screens := d.config().Screens
+	if name == "" && len(screens) > 0 || slices.ContainsFunc(screens, func(s Screen) bool { return s.Name == name }) {
+		name = "index.html"
+	}
+	d.files.Serve(w, r, name, "'none'")
+}
+
+// widget is the same for the widgets, which other sites can show.
+func (d *display) widget(w http.ResponseWriter, r *http.Request) {
+	name, sites := r.PathValue("name"), "'none'"
+	widgets := d.config().Widgets
+	if i := slices.IndexFunc(widgets, func(w Widget) bool { return w.Name == name }); i >= 0 {
+		name, sites = "widget.html", cmp.Or(strings.Join(widgets[i].Sites, " "), "*")
+	}
+	d.files.Serve(w, r, name, sites)
+}
+
+func (d *display) content(w http.ResponseWriter, r *http.Request) {
+	d.mu.Lock()
+	c, exists := d.contents[r.URL.Path]
+	d.mu.Unlock()
 	if !exists {
-		http.Error(w, "this screen is not in the configuration", http.StatusNotFound)
+		http.Error(w, "it is not in the configuration", http.StatusNotFound)
 		return
 	}
-	for name, value := range map[string]string{"Content-Type": "application/json", "ETag": c.etag, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"} {
+	for name, value := range map[string]string{
+		"Content-Type": c.class, "ETag": c.etag, "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff",
+		// For an image that is opened alone.
+		"Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+	} {
 		w.Header().Set(name, value)
 	}
 	if r.Header.Get("If-None-Match") == c.etag {

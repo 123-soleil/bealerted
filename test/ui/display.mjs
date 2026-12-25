@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { freePort, open, sleep, tools } from './browser.mjs'
@@ -42,6 +43,10 @@ screens:
   - {name: office, title: Office}
   - {name: web, title: Web team, matchers: ['team="web"'], theme: light}
   - {name: turning, turn_pages: 5s}
+widgets:
+  - {name: web, title: Web team, matchers: ['team="web"']}
+  - {name: closed, sites: ['https://other.example.com']}
+images: [{name: web, label: Web shop, matchers: ['team="web"']}, {name: lab, matchers: ['team="lab"']}]
 web: {listen: "127.0.0.1:${port}"}
 `)
 
@@ -92,6 +97,33 @@ try {
       assert(await fits())
       await shot('team')
     },
+    async 'widgets and images in the page of another site'() {
+      const base = `http://127.0.0.1:${port}/ba-display`
+      const site = http.createServer((_, response) => response.writeHead(200, { 'Content-Type': 'text/html' }).end(`<!DOCTYPE html><title>Wiki</title>
+        <h1>Our wiki</h1><p><img src="${base}/images/web.svg"> <img src="${base}/images/lab.svg"></p>
+        <iframe src="${base}/widgets/web" width="420" height="330"></iframe> <iframe src="${base}/widgets/web" width="420" height="150"></iframe>
+        <iframe src="${base}/widgets/closed" width="420" height="150"></iframe>`))
+      await new Promise(resolve => site.listen(0, '127.0.0.1', resolve))
+      try {
+        await page.go(`http://127.0.0.1:${site.address().port}/`)
+        await page.until(`[...document.images].every(i => i.complete && i.naturalHeight === 20 && i.naturalWidth > 40)`)
+        await page.until('window.length === 3')
+        await sleep(1500)
+        await shot('wiki')
+      } finally {
+        site.close()
+        site.closeAllConnections()
+      }
+      for (const [width, height, rows, more] of [[420, 330, 3, ''], [420, 150, 1, 'And 2 other alerts']]) {
+        await page.size(width, height)
+        await page.go(`${base}/widgets/web`)
+        await has('QueueStuck')
+        assert.deepEqual([(await titles()).length, await page.js('document.getElementById("more").innerText')], [rows, more], `${width}x${height}`)
+        assert(await fits(), `the widget does not fit in ${width}x${height}`)
+      }
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      await page.size(1920, 1080)
+    },
     async 'too many alerts: the most serious ones and a number'() {
       await post(many)
       for (const [width, height] of [[1920, 1080], [3840, 2160], [1080, 1920], [1280, 720], [800, 480]]) {
@@ -134,7 +166,7 @@ try {
     },
     async 'ba-display stops, then comes back'() {
       children.display.kill()
-      await has('This screen is not up to date since')
+      await has('This page is not up to date since')
       await has('QueueStuck')
       await start('server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '')
       await start('display', 'ba-display', port, '--config', config)
@@ -161,7 +193,7 @@ try {
     console.log('ok  ', name)
   }
   // What the browser says of the servers that are stopped on purpose.
-  assert.deepEqual(page.problems.filter(p => !/NetworkError|Cross-Origin|can.t establish/.test(p)), [])
+  assert.deepEqual(page.problems.filter(p => !/NetworkError|Cross-Origin|can.t establish|other\\.example\\.com|frame-ancestors/.test(p)), [])
 } finally {
   await page?.close()
   await Promise.all(Object.values(children).map(child => child.exitCode ?? child.signalCode ?? new Promise(resolve => { child.on('exit', resolve); child.kill() })))

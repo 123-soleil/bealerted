@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -10,9 +11,10 @@ import (
 	"strings"
 )
 
-// policy only allows the files and the API of this server.
+// policy only allows the files and the API of this server. The sites that can show the page come
+// after it.
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-	"base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	"base-uri 'none'; form-action 'none'; frame-ancestors "
 
 // shared has the files that all the interfaces use: their style, their logo and lib.js.
 //
@@ -28,10 +30,12 @@ type file struct {
 	etag, class string
 }
 
-// Interface serves the files of an interface, in the directory static, and the shared ones. The
-// address starts and ends with a slash.
-func Interface(address string, own embed.FS) http.Handler {
-	files := map[string]file{}
+// Files are those of an interface, by name.
+type Files map[string]file
+
+// NewFiles returns the files of the directory static, and the shared ones.
+func NewFiles(own embed.FS) Files {
+	files := Files{}
 	for _, source := range []embed.FS{shared, own} {
 		entries, err := source.ReadDir("static")
 		if err != nil {
@@ -46,30 +50,38 @@ func Interface(address string, own embed.FS) http.Handler {
 			files[entry.Name()] = file{content, `"` + hex.EncodeToString(sum[:8]) + `"`, types[path.Ext(entry.Name())]}
 		}
 	}
+	return files
+}
+
+// Interface serves the files of an interface. The address starts and ends with a slash.
+func Interface(address string, own embed.FS) http.Handler {
+	files := NewFiles(own)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, address)
-		if name == "" {
-			name = "index.html"
-		}
-		f, exists := files[name]
-		if !exists {
-			http.NotFound(w, r)
-			return
-		}
-		for header, value := range map[string]string{
-			"Content-Type": f.class, "ETag": f.etag, "Content-Security-Policy": policy, "X-Content-Type-Options": "nosniff",
-			"Referrer-Policy": "no-referrer",
-			// An upgrade must not mix the files of two versions.
-			"Cache-Control": "no-cache",
-		} {
-			w.Header().Set(header, value)
-		}
-		if r.Header.Get("If-None-Match") == f.etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		_, _ = w.Write(f.content)
+		files.Serve(w, r, cmp.Or(strings.TrimPrefix(r.URL.Path, address), "index.html"), "'none'")
 	})
+}
+
+// Serve answers with a file. The sites are those that can show it inside their own pages, in the
+// format of frame-ancestors.
+func (files Files) Serve(w http.ResponseWriter, r *http.Request, name, sites string) {
+	f, exists := files[name]
+	if !exists {
+		http.NotFound(w, r)
+		return
+	}
+	for header, value := range map[string]string{
+		"Content-Type": f.class, "ETag": f.etag, "Content-Security-Policy": policy + sites, "X-Content-Type-Options": "nosniff",
+		"Referrer-Policy": "no-referrer",
+		// An upgrade must not mix the files of two versions.
+		"Cache-Control": "no-cache",
+	} {
+		w.Header().Set(header, value)
+	}
+	if r.Header.Get("If-None-Match") == f.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(f.content)
 }
 
 // Redirect sends the browser to an interface. The address is relative, so that it works

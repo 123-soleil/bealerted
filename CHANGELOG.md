@@ -7,8 +7,9 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 New:
 
-- `ba-display`, first part: screens that show the alerts of one or several bealerted, or
-  Alertmanager, where nobody can click or scroll.
+- `ba-display` shows the alerts of one or several bealerted, or Alertmanager, where nobody can click
+  or scroll: on screens, in small widgets for the `iframe` of another page, and as images for a
+  README.
 
 ## 0.8.0 - 2026-12-25
 

@@ -41,8 +41,8 @@ export const settings = {
   },
 }
 
-// The program that serves the page has its name in the address.
-export const program = location.pathname.split('/').at(-2) === 'ba-ui' ? 'bealerted' : location.pathname.split('/').at(-2)
+// The program that serves the page has its name in the address, before the one of the page.
+export const program = location.pathname.split('/').slice(0, -1).findLast(part => part.startsWith('ba-'))?.replace('ba-ui', 'bealerted') ?? 'The server'
 
 // The addresses are relative, as a proxy may add a prefix. A browser refuses them if the one
 // of the page has a password, so it is left out.

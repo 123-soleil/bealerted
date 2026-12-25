@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
@@ -178,23 +179,32 @@ func TestDisplayCheck(t *testing.T) {
 	for content, want := range map[string]string{
 		one: "",
 		one + "screens: [{name: a}, {name: b-2_c, min_level: low, turn_pages: 0, theme: light, group_by: [], matchers: ['a=\"b\", c!~\"d.*\"', '{e=\"f\"}']}]": "",
-		"screens: [{name: a}]":                               "servers must have at least one server",
-		one + "screens: []":                                  "screens must have at least one screen, or be left out",
-		one + "screens: a":                                   "screens must be a list",
-		one + "screens: [a]":                                 "screen must be a mapping",
-		one + "screens: [{title: a}]":                        "2:11: name is required",
-		one + "screens: [{name: a}, {name: a}]":              `screen "a" is defined twice`,
-		one + "screens: [{name: style.css}]":                 "invalid name, want lowercase letters",
-		one + "screens: [{name: a/b}]":                       "invalid name",
-		one + "screens: [{name: a, min_level: page}]":        `screen "a": invalid min_level, want critical, high, medium, low`,
-		one + "screens: [{name: a, matchers: ['a']}]":        "invalid matchers",
-		one + "screens: [{name: a, matchers: ['a=~\"(\"']}]": "invalid matchers",
-		one + "screens: [{name: a, group_by: [b, b]}]":       "group_by must have different names",
-		one + "screens: [{name: a, turn_pages: 1s}]":         "turn_pages must be at least 5s",
-		one + "screens: [{name: a, turn_pages: -10s}]":       "turn_pages",
-		one + "screens: [{name: a, theme: blue}]":            "invalid theme, want dark or light",
-		one + "screens: [{name: a, color: red}]":             `unknown field "color" in screen`,
-		one + "web: {listen: ''}":                            "web needs listen or socket",
+		"screens: [{name: a}]": "servers must have at least one server",
+		one + "screens: []":    "screens must have at least one screen, or be left out",
+		one + "widgets: [{name: a, theme: system, public: true, sites: ['https://a.example.com', 'http://*.b.example.com:8080']}]\nimages: [{name: a, label: 'A & B', ok_text: up, firing_text: down, min_level: high, public: true}]": "",
+		one + "widgets: [{name: a}, {name: a}]":                          `widget "a" is defined twice`,
+		one + "widgets: [{name: a, turn_pages: 10s}]":                    `unknown field "turn_pages" in widget`,
+		one + "widgets: [{name: a, sites: ['https://a; script-src *']}]": `widget "a": invalid site`,
+		one + "widgets: [{name: a, sites: ['*']}]":                       "invalid site",
+		one + "widgets: [{name: a, sites: ['https://a/b']}]":             "invalid site",
+		one + "images: [{label: a}]":                                     "name is required",
+		one + "images: [{name: a.svg}]":                                  "invalid name",
+		one + "images: [{name: a, title: b}]":                            `unknown field "title" in image`,
+		one + "screens: a":                                               "screens must be a list",
+		one + "screens: [a]":                                             "screen must be a mapping",
+		one + "screens: [{title: a}]":                                    "2:11: name is required",
+		one + "screens: [{name: a}, {name: a}]":                          `screen "a" is defined twice`,
+		one + "screens: [{name: style.css}]":                             "invalid name, want lowercase letters",
+		one + "screens: [{name: a/b}]":                                   "invalid name",
+		one + "screens: [{name: a, min_level: page}]":                    `screen "a": invalid min_level, want critical, high, medium, low`,
+		one + "screens: [{name: a, matchers: ['a']}]":                    "invalid matchers",
+		one + "screens: [{name: a, matchers: ['a=~\"(\"']}]":             "invalid matchers",
+		one + "screens: [{name: a, group_by: [b, b]}]":                   "group_by must have different names",
+		one + "screens: [{name: a, turn_pages: 1s}]":                     "turn_pages must be at least 5s",
+		one + "screens: [{name: a, turn_pages: -10s}]":                   "turn_pages",
+		one + "screens: [{name: a, theme: blue}]":                        "invalid theme, want dark, light or system",
+		one + "screens: [{name: a, color: red}]":                         `unknown field "color" in screen`,
+		one + "web: {listen: ''}":                                        "web needs listen or socket",
 	} {
 		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
@@ -215,5 +225,94 @@ func TestDisplayCheck(t *testing.T) {
 	logs := &safeBuffer{}
 	if code, _ := baDisplay(t.Context(), logs); code != 2 || !strings.Contains(logs.String(), "Usage: ba-display <command>") {
 		t.Errorf("no command: code %d: %s", code, logs)
+	}
+}
+
+func TestDisplayWidgetsAndImages(t *testing.T) {
+	const at = "2026-01-01T10:00:00Z"
+	server := newFakeServer(t, "["+fakeGroup("ops",
+		fakeAlert(`{"alertname":"Disk","team":"infra","level":"critical"}`, at, free),
+		fakeAlert(`{"alertname":"Disk","team":"infra","host":"b","level":"low"}`, at, free),
+		fakeAlert(`{"alertname":"Slow","team":"web","level":"medium"}`, at, free),
+		fakeAlert(`{"alertname":"Quiet","team":"lab","level":"high"}`, at, oneSilence),
+	)+"]")
+	b := startProgram(t, display.Run, `servers: [{name: a, url: "`+server.URL+`/prefix"}]
+widgets:
+  - {name: open, title: Web, matchers: ['team="web"'], public: true, sites: ["https://wiki.example.com", "https://*.example.org"]}
+  - {name: closed}
+images:
+  - {name: infra, matchers: ['team="infra"'], public: true}
+  - {name: web, label: 'Web & "co"', matchers: ['team="web"'], firing_text: <down>, public: true}
+  - {name: lab, matchers: ['team="lab"'], ok_text: works, public: true}
+  - {name: closed}
+`, `, basic_auth_users: {alex: "`+hashed(t, "hello")+`"}`)
+	image := func(name string) string {
+		t.Helper()
+		response, body := b.ask("GET", "/ba-display/images/"+name+".svg")
+		if response.StatusCode != 200 || response.Header.Get("Content-Type") != "image/svg+xml" || response.Header.Get("Cache-Control") != "no-cache" {
+			t.Fatalf("%s: status %d, %v", name, response.StatusCode, response.Header)
+		}
+		var svg struct {
+			Title string   `xml:"title"`
+			Text  []string `xml:"g>text"`
+			Rects []struct {
+				Fill string `xml:"fill,attr"`
+			} `xml:"g>rect"`
+		}
+		if err := xml.Unmarshal([]byte(body), &svg); err != nil {
+			t.Fatalf("%s: %v\n%s", name, err, body)
+		}
+		if strings.Join(svg.Text, ": ") != svg.Title {
+			t.Errorf("title = %q, texts = %q", svg.Title, svg.Text)
+		}
+		return svg.Title + " " + svg.Rects[len(svg.Rects)-1].Fill
+	}
+	waitFor(t, "the alerts", func() bool { return image("infra") == "infra: 2 alerts #b3261e" })
+	if got := image("web"); got != `Web & "co": <down> #8a5f00` {
+		t.Errorf("web = %s", got)
+	}
+	if got := image("lab"); got != "lab: works #2e7d4f" { // Muted is not firing.
+		t.Errorf("lab = %s", got)
+	}
+
+	// Only what is public needs no password, and there is no screen as none is declared.
+	addresses := map[string][2]int{
+		"/ba-display/widgets/open": {200, 200}, "/api/ba-display/v1/widgets/open": {200, 200}, "/ba-display/widgets/widget.js": {200, 200},
+		"/ba-display/widgets/closed": {401, 200}, "/api/ba-display/v1/widgets/closed": {401, 200}, "/ba-display/images/closed.svg": {401, 200},
+		"/ba-display/images/gone.svg": {401, 404}, "/ba-display/images/infra": {401, 404}, "/ba-display/widgets/gone": {401, 404},
+		"/ba-display/": {401, 404}, "/ba-display/open": {401, 404}, "/metrics": {401, 200},
+		"/api/ba-display/v1/screens/": {401, 404}, "/api/ba-display/v1/screens/open": {401, 404}, "/api/ba-display/v1/screens/main": {401, 404},
+	}
+	for i, user := range []string{"", "alex"} {
+		b.user, b.passwd = user, "hello"
+		for path, want := range addresses {
+			if response, _ := b.ask("GET", path); response.StatusCode != want[i] {
+				t.Errorf("%s for %q: status %d, want %d", path, user, response.StatusCode, want[i])
+			}
+		}
+	}
+	for path, want := range map[string]string{
+		"/ba-display/widgets/open": "frame-ancestors https://wiki.example.com https://*.example.org", "/ba-display/widgets/closed": "frame-ancestors *",
+		"/ba-display/widgets/widget.js": "frame-ancestors 'none'",
+	} {
+		if response, _ := b.ask("GET", path); !strings.HasSuffix(response.Header.Get("Content-Security-Policy"), want) {
+			t.Errorf("%s: %v", path, response.Header)
+		}
+	}
+	_, body := b.ask("GET", "/api/ba-display/v1/widgets/open")
+	var v display.View
+	if err := json.Unmarshal([]byte(body), &v); err != nil || len(v.Cards) != 1 || v.Cards[0].Name != "Slow" || v.Title != "Web" || v.Theme != "light" || strings.Contains(body, "Disk") {
+		t.Errorf("widget = %s", body)
+	}
+	response, _ := b.ask("GET", "/ba-display/images/web.svg")
+	if again, _ := b.ask("GET", "/ba-display/images/web.svg", "If-None-Match", response.Header.Get("ETag")); again.StatusCode != 304 {
+		t.Errorf("same image: status %d", again.StatusCode)
+	}
+
+	// Nobody knows during an outage.
+	server.status.Store(500)
+	waitFor(t, "the outage", func() bool { return image("lab") == "lab: unknown #55615b" })
+	if got := image("infra"); got != "infra: unknown #55615b" {
+		t.Errorf("infra = %s", got)
 	}
 }
