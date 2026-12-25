@@ -8,6 +8,9 @@
 .services small { display: block; color: var(--text-2); font-size: inherit; }
 .services small.failure { color: var(--firing); }
 .services .chips { margin-top: 0.35rem; }
+.services .badge + .badge { margin-left: 0.35rem; }
+.vulnerabilities { margin: 0.35rem 0 0; padding-left: 1.1rem; }
+.vulnerabilities li { margin-bottom: 0.35rem; }
 .version { font-family: var(--mono); }
 details summary { cursor: pointer; color: var(--text-2); }
 @media (max-width: 40rem) {

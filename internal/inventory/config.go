@@ -37,6 +37,8 @@ type Config struct {
 	Datasources []datasource.Config
 	// GitHub is how to reach its API.
 	GitHub httpclient.Config
+	// OSV is how to reach the database of the vulnerabilities.
+	OSV httpclient.Config
 	// Servers are the bealerted, or the Alertmanagers, that receive the alerts. There may be none.
 	Servers []watch.Server
 	// Labels are added to all the alerts.
@@ -58,15 +60,17 @@ type Service struct {
 	// Running and Latest tell where the versions are. The latter is nil if nobody looks for it.
 	Running Running
 	Latest  *Latest
+	// Vulnerabilities is nil if nobody looks for them.
+	Vulnerabilities *Vulnerabilities
 	// Levels are those of the alerts, by size of the update. An empty one sends no alert.
 	Levels Levels
 }
 
-// Levels are the levels of the alerts, by reason: major, minor and patch.
+// Levels are the levels of the alerts, by reason: major, minor, patch and vulnerability.
 type Levels map[string]string
 
-// defaultLevels are low: an update can wait.
-var defaultLevels = Levels{"major": "low", "minor": "low", "patch": "low"}
+// defaultLevels tell that an update can wait, but not a known vulnerability.
+var defaultLevels = Levels{"major": "low", "minor": "low", "patch": "low", vulnerability: "high"}
 
 // noAlert is written instead of a level.
 const noAlert = "none"
@@ -120,11 +124,11 @@ func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(d *document.Parser, directory string, root *yaml.Node) {
 		p := &parser{Parser: d, directory: directory, config: c}
-		var services, datasources, github, servers, alerts, users, section *yaml.Node
+		var services, datasources, github, osv, servers, alerts, users, section *yaml.Node
 		refresh, latest := document.Duration(defaultRefresh), document.Duration(defaultLatest)
 		before := p.Count()
 		found := p.Fields(root, "configuration", map[string]any{
-			"services": &services, "datasources": &datasources, "servers": &servers, "alerts": &alerts, "github": &github, "accounts": &users, "web": &section,
+			"services": &services, "datasources": &datasources, "servers": &servers, "alerts": &alerts, "github": &github, "osv": &osv, "accounts": &users, "web": &section,
 			"refresh_interval": &refresh, "latest_interval": &latest,
 		})
 		c.Web = program.WebSection(d, directory, section, defaultListen)
@@ -136,7 +140,8 @@ func Load(path string) (*Config, error) {
 		if c.RefreshLatest < minLatest {
 			p.Errorf(found["latest_interval"], "latest_interval must be at least 1m, as the servers of the projects are not yours")
 		}
-		p.github(github)
+		p.api(github, "github", &c.GitHub, gitHubURL)
+		p.api(osv, "osv", &c.OSV, osvURL)
 		c.Servers = watch.Servers(d, directory, servers)
 		if len(c.Servers) == 0 && found["alerts"] != nil {
 			p.Errorf(found["alerts"], "alerts needs servers: they receive them")
@@ -192,11 +197,12 @@ func withDefault(n *yaml.Node, value string) *yaml.Node {
 	return n
 }
 
-func (p *parser) github(n *yaml.Node) {
+// api reads how to reach a public API, or a copy of it.
+func (p *parser) api(n *yaml.Node, name string, c *httpclient.Config, address string) {
 	if document.IsNull(document.Resolve(n)) {
 		n = &yaml.Node{Kind: yaml.MappingNode}
 	}
-	p.connect(n, "github", &p.config.GitHub, gitHubURL, nil)
+	p.connect(n, name, c, address, nil)
 }
 
 func (p *parser) datasource(n *yaml.Node) datasource.Config {
@@ -228,9 +234,9 @@ func (p *parser) service(n *yaml.Node) Service {
 	}
 	defer func() { p.Context = "" }()
 	var s Service
-	var labels, running, latest, alerts *yaml.Node
+	var labels, running, latest, vulnerabilities, alerts *yaml.Node
 	found := p.Fields(n, "service", map[string]any{
-		"name": &s.Name, "title": &s.Title, "link": &s.Link, "labels": &labels, "version": &running, "latest": &latest, "alerts": &alerts,
+		"name": &s.Name, "title": &s.Title, "link": &s.Link, "labels": &labels, "version": &running, "latest": &latest, "vulnerabilities": &vulnerabilities, "alerts": &alerts,
 	})
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return s
@@ -254,7 +260,35 @@ func (p *parser) service(n *yaml.Node) Service {
 	if !document.IsNull(document.Resolve(latest)) {
 		s.Latest = p.latest(latest)
 	}
+	if !document.IsNull(document.Resolve(vulnerabilities)) {
+		s.Vulnerabilities = p.vulnerabilities(vulnerabilities)
+	}
 	return s
+}
+
+func (p *parser) vulnerabilities(n *yaml.Node) *Vulnerabilities {
+	v := &Vulnerabilities{}
+	found := p.Fields(n, "vulnerabilities", map[string]any{"ecosystem": &v.Ecosystem, "package": &v.Package, "github": &v.GitHub, "min_severity": &v.MinSeverity, "ignore": &v.Ignore})
+	if document.Resolve(n).Kind != yaml.MappingNode {
+		return v
+	}
+	if found["github"] != nil {
+		p.repository(found["github"], v.GitHub)
+	}
+	switch {
+	case v.Package == "" && v.GitHub == "":
+		p.Errorf(n, "vulnerabilities needs package, github or both")
+	case v.Package == "" && found["ecosystem"] != nil:
+		p.Errorf(found["ecosystem"], "ecosystem needs package")
+	case found["ecosystem"] == nil && v.Package != "":
+		v.Ecosystem = defaultEcosystem
+	case found["ecosystem"] != nil && !slices.Contains(ecosystems, v.Ecosystem):
+		p.Errorf(found["ecosystem"], "invalid ecosystem, want %s", strings.Join(ecosystems, ", "))
+	}
+	if v.MinSeverity != "" && !slices.Contains(severities, v.MinSeverity) {
+		p.Errorf(found["min_severity"], "invalid min_severity, want %s", strings.Join(severities, ", "))
+	}
+	return v
 }
 
 // alerts reads the levels of the alerts. Those that are missing are the ones of before.
@@ -387,11 +421,15 @@ func (p *parser) latest(n *yaml.Node) *Latest {
 		p.Errorf(n, "latest needs github or url")
 	case found["github"] != nil:
 		p.without(found, "github", append(addressFields, "url")...)
-		if name := l.GitHub[strings.LastIndex(l.GitHub, "/")+1:]; !validRepository.MatchString(l.GitHub) || name == "." || name == ".." {
-			p.Errorf(found["github"], "invalid github, want owner/name")
-		}
+		p.repository(found["github"], l.GitHub)
 	}
 	return l
+}
+
+func (p *parser) repository(n *yaml.Node, name string) {
+	if last := name[strings.LastIndex(name, "/")+1:]; !validRepository.MatchString(name) || last == "." || last == ".." {
+		p.Errorf(n, "invalid github, want owner/name")
+	}
 }
 
 // Check implements program.Config: it finds the files that cannot be read.

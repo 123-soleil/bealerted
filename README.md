@@ -469,9 +469,16 @@ services:
       json: version # where it is in the answer
     latest:
       github: grafana/grafana # its releases, or its tags if it has none
+    vulnerabilities: { package: grafana, github: grafana/grafana } # optional: the known ones
   - name: prometheus
     version: { query: prometheus_build_info } # the one of each instance, in the label version
     latest: { github: prometheus/prometheus, pattern: '^v(3\.5\..*)' } # only a branch
+    vulnerabilities:
+      ecosystem: Go # Bitnami by default
+      package: github.com/prometheus/prometheus
+      github: prometheus/prometheus
+      min_severity: medium # optional: critical, high, medium or low
+      ignore: [CVE-2026-1234] # optional: those that do not matter for you
     alerts: { minor: high } # optional: other levels for this service
   - name: billing
     version: { url: "http://billing:8080/version" } # an answer that is only the version
@@ -487,6 +494,7 @@ servers: # optional: the bealerted, or the Alertmanagers, that receive the alert
 alerts: # optional: the levels, critical, high, medium, low, or none for no alert
   major: medium # low by default, as the others
   patch: none
+  vulnerability: critical # high by default
   labels: { env: prod } # added to all the alerts
 web:
   listen: localhost:8885
@@ -508,12 +516,24 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
 - `1.2` is the same as `v1.2.0`, and what a package adds, such as `-1.el9`, does not count. A text
   that is not a version is `Unknown`, never up to date.
 - If something does not answer, the last known versions remain, with the error and since when.
+- `vulnerabilities` finds those of the versions that run. `package` is the name in [OSV](https://osv.dev), a
+  public database. Its ecosystem `Bitnami` has many programs for servers, such as `postgresql`, `redis` or
+  `nginx`; the others are `Go`, `npm`, `PyPI`, `crates.io`, `RubyGems`, `Packagist`, `NuGet`, `Maven`, `Hex` and
+  `Pub`. `github` reads the advisories that the project publishes on GitHub: OSV can have them weeks
+  later, so use both if you can.
+- OSV and GitHub only receive the names: the versions are compared here. `osv: { url: … }` uses a copy of OSV.
+- If one of them does not answer, if OSV does not know the package, or if a version cannot be compared, the page says it
+  and never `None`. But `None` only means that they know nothing about this version: it is not a proof.
+- The projects write the versions of their advisories by hand. One that does not tell where it ends counts for all the
+  versions that follow: `ignore` is for it, with its CVE or its GHSA.
 - With `servers`, each update is an alert, `ServiceUpdateAvailable`, with the labels `service` and `level`, those of the
   service, and the versions in its texts. The routes of bealerted, which it needs, decide who is told. A
   newer version changes the texts, not the alert, so nobody is notified again before the time to repeat.
-- The alert ends once the service is up to date. If ba-inventory stops, it remains for one hour. If a
+- The known vulnerabilities of a service are another alert, `ServiceVulnerable`, of a high level by
+  default. There is one for the service, not one for each vulnerability: the texts name the most serious ones.
+- The alert ends once the service is up to date, or has no known vulnerability. If ba-inventory stops, it remains for one hour. If a
   service does not answer, it remains too.
-- `/metrics` has `ba_inventory_update_available`, for your own rules, and `ba_inventory_check_up`, which
+- `/metrics` has `ba_inventory_update_available` and `ba_inventory_vulnerabilities`, for your own rules, and `ba_inventory_check_up`, which
   is 0 when a version cannot be read. `/api/ba-inventory/v1/services` has all the page as JSON.
 - `accounts` works as in ba-dashboard.
 

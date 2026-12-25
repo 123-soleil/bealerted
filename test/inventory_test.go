@@ -40,6 +40,11 @@ func newProjects(t *testing.T, answers map[string]string) *projects {
 		if paged, ok := p.answers[r.URL.Path+"#"+r.URL.Query().Get("page")]; ok {
 			answer, exists = paged, true
 		}
+		if after := r.URL.Query().Get("after"); after != "" {
+			answer, exists = p.answers[r.URL.Path+"#"+after]
+		} else if _, more := p.answers[r.URL.Path+"#a+b="]; more {
+			w.Header().Set("Link", `<https://api.github.com/x?per_page=100&after=a%2Bb%3D>; rel="next"`)
+		}
 		p.mu.Unlock()
 		if to, moved := strings.CutPrefix(answer, "to "); moved {
 			http.Redirect(w, r, to, http.StatusFound)
@@ -413,14 +418,24 @@ func TestInventoryConfiguration(t *testing.T) {
 		"github: {url: x}\n" + service(version):                                              "invalid url",
 		"datasources: [{name: l, type: victorialogs, url: 'http://m'}]\n" + service(version): `unknown type "victorialogs", want victoriametrics or prometheus`,
 		servers + "alerts: {major: high, patch: none, labels: {severity: info}}\n" + service(version+", alerts: {minor: critical}"): "",
-		"alerts: {major: high}\n" + service(version):                      "alerts needs servers",
-		servers + "alerts: {major: urgent}\n" + service(version):          "invalid major, want critical, high, medium, low or none",
-		servers + "alerts: {x: low}\n" + service(version):                 `unknown field "x" in alerts`,
-		servers + "alerts: {labels: {level: x}}\n" + service(version):     "the label level is the one of ba-inventory",
-		service(version + ", labels: {service: x}"):                       "the label service is the one of ba-inventory",
-		service(version + ", alerts: {labels: {a: b}}"):                   `unknown field "labels" in alerts`,
-		"servers: [{name: a}]\n" + service(version):                       "url is required",
-		"datasources: [{name: m, type: prometheus}]\n" + service(version): "url is required",
+		"alerts: {major: high}\n" + service(version):                                                           "alerts needs servers",
+		servers + "alerts: {major: urgent}\n" + service(version):                                               "invalid major, want critical, high, medium, low or none",
+		servers + "alerts: {x: low}\n" + service(version):                                                      `unknown field "x" in alerts`,
+		servers + "alerts: {labels: {level: x}}\n" + service(version):                                          "the label level is the one of ba-inventory",
+		service(version + ", labels: {service: x}"):                                                            "the label service is the one of ba-inventory",
+		service(version + ", alerts: {labels: {a: b}}"):                                                        `unknown field "labels" in alerts`,
+		service(version + ", vulnerabilities: {package: grafana, min_severity: medium, ignore: [CVE-2026-1]}"): "",
+		service(version + ", vulnerabilities: {}"):                                                             "vulnerabilities needs package, github or both",
+		service(version + ", vulnerabilities: {github: a/b}"):                                                  "",
+		service(version + ", vulnerabilities: {github: a}"):                                                    "invalid github, want owner/name",
+		service(version + ", vulnerabilities: {github: a/b, ecosystem: Go}"):                                   "ecosystem needs package",
+		service(version + ", vulnerabilities: grafana"):                                                        "vulnerabilities must be a mapping",
+		service(version + ", vulnerabilities: {package: a, ecosystem: go}"):                                    "invalid ecosystem, want Bitnami, Go",
+		service(version + ", vulnerabilities: {package: a, min_severity: 7}"):                                  "invalid min_severity, want critical, high, medium, low",
+		"osv: {url: x}\n" + service(version):                                                                   "invalid url",
+		servers + "alerts: {vulnerability: x}\n" + service(version):                                            "invalid vulnerability, want critical, high, medium, low or none",
+		"servers: [{name: a}]\n" + service(version):                                                            "url is required",
+		"datasources: [{name: m, type: prometheus}]\n" + service(version):                                      "url is required",
 	} {
 		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 			t.Fatal(err)
@@ -574,5 +589,349 @@ github: {url: "` + project.URL + `"}
 	waitFor(t, "the end", func() bool { return two.firing() == "" })
 	if strings.Contains(b.logs.String(), one.URL) {
 		t.Errorf("logs: %s", b.logs)
+	}
+}
+
+// osvServer has the pages of each package, and refuses while it is down.
+type osvServer struct {
+	*httptest.Server
+	mu     sync.Mutex
+	pages  map[string][]string
+	down   bool
+	bodies []string
+}
+
+func newOSV(t *testing.T, pages map[string][]string) *osvServer {
+	t.Helper()
+	s := &osvServer{pages: pages}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		body, _ := io.ReadAll(r.Body)
+		s.bodies = append(s.bodies, string(body))
+		var query struct {
+			Package struct{ Ecosystem, Name string }
+			Page    int `json:"page_token,string"`
+		}
+		if err := json.Unmarshal(body, &query); err != nil || r.URL.Path != "/v1/query" || r.Method != http.MethodPost {
+			t.Errorf("%s %s: %s", r.Method, r.URL.Path, body)
+		}
+		if s.down {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		pages := s.pages[query.Package.Ecosystem+" "+query.Package.Name]
+		if len(pages) == 0 {
+			_, _ = io.WriteString(w, "{}") // As OSV does for an unknown name.
+			return
+		}
+		next := ""
+		if query.Page+1 < len(pages) {
+			next = fmt.Sprintf(`,"next_page_token":"%d"`, query.Page+1)
+		}
+		_, _ = fmt.Fprintf(w, `{"vulns":[%s]%s}`, pages[query.Page], next)
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *osvServer) set(down bool, name string, pages ...string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.down, s.pages[name] = down, pages
+}
+
+// osvEntry is a vulnerability. The events are such as "introduced 1.0, fixed 1.2".
+func osvEntry(id, aliases, severity, where, events, more string) string {
+	var list []string
+	for event := range strings.SplitSeq(events, ", ") {
+		kind, version, _ := strings.Cut(event, " ")
+		list = append(list, fmt.Sprintf(`{%q:%q}`, kind, version))
+	}
+	ecosystem, name, _ := strings.Cut(where, " ")
+	names, _ := json.Marshal(strings.Fields(aliases))
+	return fmt.Sprintf(`{"id":%q,"aliases":%s,"summary":"About %s","database_specific":{"severity":%q},"affected":[{"package":{"ecosystem":%q,"name":%q},"ranges":[{"type":"SEMVER","events":[%s]}]%s}]}`,
+		id, names, id, severity, ecosystem, name, strings.Join(list, ","), more)
+}
+
+// waitVulnerabilities waits for those of a service: "CVE-1 high 1.0 < 1.2" for each one.
+func (b *board) waitVulnerabilities(service, want string) {
+	b.t.Helper()
+	got := ""
+	defer func() {
+		if b.t.Failed() {
+			b.t.Logf("%s: %s, want %s", service, got, want)
+		}
+	}()
+	waitFor(b.t, "the vulnerabilities of "+service, func() bool {
+		s := b.inventory()[service]
+		switch {
+		case s.VulnerabilitiesCheck == nil:
+			got = "untracked"
+		case s.Vulnerabilities == nil:
+			got = "unknown"
+		default:
+			var all []string
+			for _, v := range s.Vulnerabilities {
+				all = append(all, strings.TrimSpace(fmt.Sprintf("%s %s %s < %s", v.ID, v.Severity, strings.Join(v.Versions, "+"), v.Fixed)))
+			}
+			got = strings.Join(all, ", ")
+		}
+		return got == want
+	})
+}
+
+func TestInventoryVulnerabilities(t *testing.T) {
+	const app, lib = "Bitnami app", "Go example.com/lib"
+	entry := func(id, severity, events string) string { return osvEntry(id, "", severity, app, events, "") }
+	osv := newOSV(t, map[string][]string{
+		app: {
+			strings.Join([]string{
+				osvEntry("BIT-app-1", "CVE-2026-1", "Medium", app, "introduced 0, fixed 1.4.0, introduced 2.0.0, fixed 2.1.0", ""),
+				entry("BIT-app-2", "Critical", "introduced 1.0.0, last_affected 1.2.0"),
+				entry("BIT-app-3", "High", "introduced 2.0.0"),
+				entry("BIT-app-4", "Low", "fixed 1.3.0, introduced 1.2.1"), // The order of the events does not count.
+				strings.Replace(entry("BIT-app-5", "Critical", "introduced 0"), `"id"`, `"withdrawn":"2026-01-02T00:00:00Z","id"`, 1),
+				osvEntry("BIT-app-6", "", "High", "Bitnami other", "introduced 0", ""),
+			}, ","),
+			osvEntry("BIT-app-7", "", "strange", app, "introduced 3.0.0", `,"versions":["1.2.3"]`),
+		},
+		lib: {
+			// The one of Go does not know the end, but GitHub does.
+			osvEntry("GO-2026-1", "CVE-2026-11 GHSA-1", "", lib, "introduced 0", "") + "," + osvEntry("GHSA-1", "CVE-2026-11", "MODERATE", lib, "introduced 0, fixed 1.1.0", "") + "," +
+				osvEntry("GHSA-2", "", "HIGH", lib, "introduced 1.0.0", `,"database_specific":{"last_known_affected_version_range":"< 1.2.0"}`) + "," +
+				osvEntry("GHSA-3", "", "HIGH", lib, "introduced 1.0.0", `,"database_specific":{"last_known_affected_version_range":"<= 1.3.0"}`) + "," +
+				osvEntry("GO-2026-2", "CVE-2026-12", "", lib, "introduced 1.3.0-rc.1, fixed 1.5.0", "") + "," +
+				osvEntry("GHSA-4", "", "LOW", lib, "introduced strange, fixed 1.3.1", ""),
+		},
+		"Bitnami many": slices.Repeat([]string{entry("BIT-x", "Low", "introduced 0")}, 11),
+	})
+	versions := map[string]string{"/a": "1.2.3", "/b": "1.2", "/c": "2.0.5", "/d": "4.0", "/e": "latest", "/lib": "v1.3.0", "/old": "1.0.9", "/fine": "1.5"}
+	project := newProjects(t, versions)
+	config := `osv: {url: "` + osv.URL + `"}` + "\nservices:\n"
+	for _, s := range []string{
+		"a app", "b app", "c app", "d app", "e app", "lib example.com/lib, ecosystem: Go", "old example.com/lib, ecosystem: Go", "fine example.com/lib, ecosystem: Go",
+	} {
+		name, what, _ := strings.Cut(s, " ")
+		config += fmt.Sprintf("  - {name: %s, version: {url: %q}, vulnerabilities: {package: %s}}\n", name, project.URL+"/"+name, what)
+	}
+	config += fmt.Sprintf(`  - {name: important, version: {url: %[1]q}, vulnerabilities: {package: app, min_severity: medium, ignore: [cve-2026-1]}}
+  - {name: wrong, version: {url: %[1]q}, vulnerabilities: {package: ap}}
+  - {name: many, version: {url: %[1]q}, vulnerabilities: {package: many}}
+  - {name: none, version: {url: %[1]q}}
+  - {name: down, version: {url: %[2]q}, vulnerabilities: {package: app}}
+`, project.URL+"/a", project.URL+"/down")
+	b := startProgram(t, inventory.Run, config)
+	for service, want := range map[string]string{
+		"a":         "CVE-2026-1 medium 1.2.3 < 1.4.0, BIT-app-4 low 1.2.3 < 1.3.0, BIT-app-7  1.2.3 <",
+		"b":         "BIT-app-2 critical 1.2 <, CVE-2026-1 medium 1.2 < 1.4.0",
+		"c":         "BIT-app-3 high 2.0.5 <, CVE-2026-1 medium 2.0.5 < 2.1.0",
+		"d":         "BIT-app-3 high 4.0 <, BIT-app-7  4.0 <",
+		"e":         "unknown", // It must not be told as safe.
+		"lib":       "GHSA-3 high v1.3.0 <, GHSA-4 low v1.3.0 < 1.3.1, CVE-2026-12  v1.3.0 < 1.5.0",
+		"old":       "GHSA-3 high 1.0.9 <, GHSA-2 high 1.0.9 < 1.2.0, CVE-2026-11 medium 1.0.9 < 1.1.0, GHSA-4 low 1.0.9 < 1.3.1",
+		"fine":      "",
+		"important": "BIT-app-7  1.2.3 <", // An unknown severity may be a high one.
+		"wrong":     "unknown", "many": "unknown", "down": "unknown", "none": "untracked",
+	} {
+		b.waitVulnerabilities(service, want)
+	}
+	all := b.inventory()
+	if got := all["wrong"].VulnerabilitiesCheck.Error; got != "OSV knows nothing about ap in Bitnami: the name may be wrong" {
+		t.Errorf("wrong: %s", got)
+	}
+	if got := all["many"].VulnerabilitiesCheck.Error; got != "the package has too many vulnerabilities to read them all" {
+		t.Errorf("many: %s", got)
+	}
+	if got := all["a"].Vulnerabilities[0]; got.Link != "https://osv.dev/vulnerability/BIT-app-1" || got.Summary != "About BIT-app-1" {
+		t.Errorf("vulnerability: %+v", got)
+	}
+	_, body := b.ask("GET", inventoryAPI+"services")
+	if !strings.Contains(body, `"vulnerabilities":[],`) { // An unknown one has no list at all.
+		t.Errorf("no empty list: %s", body)
+	}
+	osv.mu.Lock()
+	asked := map[string]int{}
+	for _, body := range osv.bodies {
+		asked[body]++
+		if strings.Contains(body, "1.2") {
+			t.Errorf("the version is told: %s", body)
+		}
+	}
+	osv.mu.Unlock()
+	if n := asked[`{"package":{"ecosystem":"Bitnami","name":"app"}}`]; n != 1 {
+		t.Errorf("app was asked %d times: %v", n, asked)
+	}
+	metrics := b.metrics()
+	for _, want := range []string{
+		`ba_inventory_vulnerabilities{service="a",severity="medium"} 1`, `ba_inventory_vulnerabilities{service="a",severity="critical"} 0`,
+		`ba_inventory_vulnerabilities{service="a",severity="unknown"} 1`, `ba_inventory_vulnerabilities{service="fine",severity="high"} 0`,
+		`ba_inventory_check_up{check="vulnerabilities",service="wrong"} 0`,
+	} {
+		if !strings.Contains(metrics, want+"\n") {
+			t.Errorf("no %s in %s", want, metrics)
+		}
+	}
+	if strings.Contains(metrics, `ba_inventory_vulnerabilities{service="e"`) {
+		t.Error("an unknown version has a number of vulnerabilities")
+	}
+}
+
+func TestInventoryVulnerabilityAlerts(t *testing.T) {
+	const app = "Bitnami app"
+	first := osvEntry("BIT-app-1", "CVE-2026-1", "High", app, "introduced 0, fixed 1.4.0", "")
+	osv := newOSV(t, map[string][]string{app: {first}})
+	project := newProjects(t, map[string]string{"/app": "1.2.3", "/latest": "1.5"})
+	server := newAlertServer(t)
+	head := `servers: [{name: main, url: "` + server.URL + `"}]
+osv: {url: "` + osv.URL + `"}
+`
+	service := `services: [{name: app, title: My app, version: {url: "` + project.URL + `/app"}, latest: {url: "` + project.URL + `/latest"}, vulnerabilities: {package: app}}]` + "\n"
+	b := startProgram(t, inventory.Run, head+service)
+	waitFor(t, "both alerts", func() bool { return server.firing() == "app high, app low" })
+	one := server.get("app high")
+	if one.Labels["alertname"] != "ServiceVulnerable" || one.Annotations["summary"] != "My app: 1.2.3 has a known vulnerability, high" ||
+		one.Annotations["description"] != "CVE-2026-1: About BIT-app-1 Fixed in 1.4.0." || one.GeneratorURL != "https://osv.dev/vulnerability/BIT-app-1" {
+		t.Errorf("alert: %+v", one)
+	}
+	if got := b.inventory()["app"].Level; got != "high" {
+		t.Errorf("level: %s", got)
+	}
+
+	// Without OSV, or with a text that is not a version, the alert remains. A reload asks again,
+	// as nothing was read since the previous one failed.
+	osv.set(true, app)
+	project.set("/app", "strange")
+	waitFor(t, "the unknown state", func() bool { return b.inventory()["app"].Vulnerabilities == nil })
+	b.reload()
+	time.Sleep(1500 * time.Millisecond)
+	if got := server.firing(); got != "app high, app low" {
+		t.Errorf("firing: %s", got)
+	}
+
+	// Another level, then none at all.
+	project.set("/app", "1.2.3")
+	b.configure(head + "alerts: {vulnerability: critical}\n" + service)
+	b.reload()
+	waitFor(t, "the next level", func() bool { return server.firing() == "app critical, app low" })
+	b.configure(head + "alerts: {vulnerability: none}\n" + service)
+	b.reload()
+	waitFor(t, "no alert", func() bool { return server.firing() == "app low" })
+	b.waitVulnerabilities("app", "CVE-2026-1 high 1.2.3 < 1.4.0")
+	b.configure(head + service)
+	b.reload()
+	waitFor(t, "the alert again", func() bool { return server.firing() == "app high, app low" })
+	project.set("/app", "1.4")
+	waitFor(t, "the end", func() bool { return server.firing() == "app low" })
+}
+
+// published is an advisory of a project, with a package, a range and the corrected versions for each part.
+func published(id, cve, severity string, parts ...[3]string) string {
+	type object = map[string]any
+	var packages []object
+	for _, part := range parts {
+		ecosystem, name, _ := strings.Cut(part[0], " ")
+		packages = append(packages, object{"package": object{"ecosystem": ecosystem, "name": name}, "vulnerable_version_range": part[1], "patched_versions": part[2]})
+	}
+	one := object{"ghsa_id": id, "cve_id": nil, "severity": severity, "summary": "About " + id, "html_url": "https://github.com/advisories/" + id, "withdrawn_at": nil, "vulnerabilities": packages}
+	if cve != "" {
+		one["cve_id"] = cve
+	}
+	text, _ := json.Marshal(one)
+	return string(text)
+}
+
+func TestInventoryAdvisoryRanges(t *testing.T) {
+	answers := map[string]string{}
+	project := newProjects(t, answers)
+	config, want := `github: {url: "`+project.URL+`"}`+"\nservices:\n", map[string]string{}
+	// These are written as real projects do.
+	for i, tt := range []struct{ version, name, text, patched, fixed string }{
+		{"3.7.20", "", ">= v3.0.0, <= v3.7.20", "v3.7.21", "3.7.21"},
+		{"3.7.21", "", ">= v3.0.0, <= v3.7.20", "v3.7.21", "no"},
+		{"28.4", "", "<= 28.4.0", "28.5.0", "28.5.0"},
+		{"3.5.12", "", ">= 3.0.0, < 3.4.19 || >= 3.5.0, < 3.5.13 || = 3.6.0-rc1", "", "3.5.13"},
+		{"3.4.20", "", ">= 3.0.0, < 3.4.19 || >= 3.5.0, < 3.5.13 || = 3.6.0-rc1", "", "no"},
+		{"3.6.0-rc1", "", ">= 3.0.0, < 3.4.19 || >= 3.5.0, < 3.5.13 || = 3.6.0-rc1", "", "last"},
+		{"3.10.0", "", ">= 2.48.0 and < 3.5.3 ; >= 3.6.0 and <3.11.3", "", "3.11.3"},
+		{"3.5.4", "", ">= 2.48.0 and < 3.5.3 ; >= 3.6.0 and <3.11.3", "", "no"},
+		{"9.3.1", "", ">=9.2.0 <9.2.10 >=9.3.0 <9.3.4", "", "9.3.4"},
+		{"9.2.11", "", ">=9.2.0 <9.2.10 >=9.3.0 <9.3.4", "", "no"},
+		{"1.5", "", "< 2, >= 1", "", "2"},
+		{"0.9", "", "< 2, >= 1", "", "no"},
+		{"3.11.1", "", "3.10.0, 3.11.0, 3.11.1", "3.12.0", "3.12.0"},
+		{"1.8.7", "", "1.2.0 through 1.8.7", "N/A", "last"},
+		{"3.6.7", "", "1.2.0 through 1.8.7", "N/A", "no"},
+		{"8.3.2", "", "8.0.0-beta3 - 8.3.1", "", "no"},
+		{"3.10.1", "", "3.10.0, 3.11.0, 3.11.1", "3.12.0", "no"},
+		// Without an end, or as a sentence: the corrected versions tell it, each one for its branch.
+		{"8.2.2", "", ">= 8.2.0", "8.2.3", "8.2.3"},
+		{"8.1.0", "", ">= 8.2.0", "8.2.3", "no"},
+		{"7.0.4", "", "All", "6.2.20, 7.2.11, 8.0.4 and 8.2.2", "7.2.11"},
+		{"7.2.11", "", "All", "6.2.20, 7.2.11, 8.0.4 and 8.2.2", "no"},
+		{"8.1.1", "", "All", "6.2.20, 7.2.11, 8.0.4 and 8.2.2", "8.2.2"},
+		{"9.0", "", "All", "6.2.20, 7.2.11, 8.0.4 and 8.2.2", "no"},
+		{"2.13.3", "", "<=v2.13.3, <=v2.12.9", "v2.13.4, v2.12.10", "2.13.4"},
+		{"2.14.20", "", "2.9.0-rc1 through 2.14.19", "2.14.20", "no"},
+		{"RELEASE.2025-01-01T00-00-00Z", "", ">= RELEASE.2023-05-18T00-05-36Z", ">= RELEASE.2026-04-11T03-20-12Z", "2026-04-11T03-20-12Z"},
+		{"RELEASE.2026-04-11T03-20-12Z", "", "all", "RELEASE.2026-04-11T03-20-12Z", "no"},
+		// Nobody knows where it ends: it is better to tell too much.
+		{"9.9", "", ">= 7.0.0", "TBD", "last"},
+		{"9.9", "", "see below", "", "last"},
+		{"9.9", "", "", "", "last"},
+		{"2.5.0", "go example.com/lib/v2", ">= 2.0.0", "", "last"},
+		{"3.5.0", "go example.com/lib/v2", ">= 2.0.0", "", "no"}, // It cannot be this module.
+	} {
+		name := fmt.Sprintf("s%d", i)
+		answers["/"+name], answers["/repos/acme/"+name+"/security-advisories"] = tt.version, "["+published("GHSA-1", "", "high", [3]string{tt.name, tt.text, tt.patched})+"]"
+		config += fmt.Sprintf("  - {name: %s, version: {url: %q}, vulnerabilities: {github: acme/%[1]s}}\n", name, project.URL+"/"+name)
+		switch tt.fixed {
+		case "no":
+			want[name] = ""
+		case "last": // The range has no first version without it.
+			want[name] = "GHSA-1 high " + tt.version + " <"
+		default:
+			want[name] = "GHSA-1 high " + tt.version + " < " + tt.fixed
+		}
+	}
+	b := startProgram(t, inventory.Run, config)
+	for name, vulnerabilities := range want {
+		b.waitVulnerabilities(name, vulnerabilities)
+	}
+}
+
+func TestInventoryPublishedAdvisories(t *testing.T) {
+	const path, lib = "/repos/acme/lib/security-advisories", "go example.com/lib"
+	all := func(text string) [3]string { return [3]string{lib, text, ""} }
+	project := newProjects(t, map[string]string{
+		"/lib": "1.2", "/repos/acme/quiet/security-advisories": "[]",
+		path: "[" + strings.Join([]string{
+			published("GHSA-1", "CVE-1", "critical", all("<= 1.9")), // GitHub has checked it since: 1.1 is the last one.
+			published("GHSA-2", "", "high", all("< 1.3"), [3]string{"go example.com/tool", "", ""}),
+			published("GHSA-3", "", "high", [3]string{"go example.com/tool", "", ""}),
+			strings.Replace(published("GHSA-4", "", "high", all("< 9")), `"withdrawn_at":null`, `"withdrawn_at":"2026-12-01T00:00:00Z"`, 1),
+		}, ",") + "]",
+		path + "#a+b=": "[" + published("GHSA-5", "CVE-5", "medium", all("< 1.4")) + "]",
+	})
+	osv := newOSV(t, map[string][]string{"Go example.com/lib": {
+		osvEntry("GHSA-1", "CVE-1", "HIGH", "Go example.com/lib", "introduced 0, last_affected 1.1", "") + "," +
+			osvEntry("GO-5", "CVE-5", "", "Go example.com/lib", "introduced 0", "") + "," + osvEntry("GO-6", "", "", "Go example.com/lib", "introduced 0, fixed 1.5", ""),
+	}})
+	config := `github: {url: "` + project.URL + `"}` + "\n" + `osv: {url: "` + osv.URL + `"}` + "\nservices:\n"
+	for name, source := range map[string]string{
+		"both": "github: acme/lib, package: example.com/lib, ecosystem: Go", "alone": "github: acme/lib", "gone": "github: acme/gone, package: example.com/lib, ecosystem: Go", "quiet": "github: acme/quiet",
+	} {
+		config += fmt.Sprintf("  - {name: %s, version: {url: %q}, vulnerabilities: {%s}}\n", name, project.URL+"/lib", source)
+	}
+	b := startProgram(t, inventory.Run, config)
+	b.waitVulnerabilities("both", "GHSA-2 high 1.2 < 1.3, CVE-5 medium 1.2 < 1.4, GO-6  1.2 < 1.5")
+	b.waitVulnerabilities("alone", "CVE-1 critical 1.2 <, GHSA-3 high 1.2 <, GHSA-2 high 1.2 < 1.3, CVE-5 medium 1.2 < 1.4")
+	b.waitVulnerabilities("quiet", "")
+	b.waitVulnerabilities("gone", "unknown") // A part of the sources is not enough.
+	if got := b.inventory()["gone"].VulnerabilitiesCheck.Error; got != "the advisories of the project: this repository does not exist, or the token cannot read it" {
+		t.Errorf("gone: %s", got)
+	}
+	if n := project.asked(path); n != 2 { // Its two pages, once for both services.
+		t.Errorf("%d requests", n)
 	}
 }

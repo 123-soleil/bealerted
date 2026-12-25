@@ -202,21 +202,14 @@ func (l *Latest) newest(releases []Release) (*Release, error) {
 	return best, nil
 }
 
-// gitHub reads the releases of the projects.
+// gitHub reads the releases and the advisories of the projects.
 type gitHub struct {
 	client *httpclient.Client
 	mu     sync.Mutex
 	// closedUntil is when it answers again, once it has refused.
 	closedUntil time.Time
-	// repositories are kept for a while: several services may be the same program.
-	repositories map[string]*repository
-	keep         time.Duration
-}
-
-type repository struct {
-	mu   sync.Mutex
-	list []gitHubRelease
-	at   time.Time
+	cache       *cache[[]gitHubRelease]
+	published   *cache[[]repositoryAdvisory]
 }
 
 type gitHubRelease struct {
@@ -228,7 +221,21 @@ type gitHubRelease struct {
 	PublishedAt time.Time `json:"published_at"`
 }
 
+// errNotGitHub is for another server, such as a proxy with a page to log in.
+var errNotGitHub = errors.New("the answer is not the one of GitHub")
+
 func (g *gitHub) get(ctx context.Context, repository, kind string, page int) (list []gitHubRelease, err error) {
+	response, err := g.ask(ctx, repository, kind, url.Values{"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}})
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(response.Body, &list); err != nil {
+		return nil, errNotGitHub
+	}
+	return list, nil
+}
+
+func (g *gitHub) ask(ctx context.Context, repository, kind string, query url.Values) (*httpclient.Response, error) {
 	g.mu.Lock()
 	closedUntil := g.closedUntil
 	g.mu.Unlock()
@@ -237,7 +244,7 @@ func (g *gitHub) get(ctx context.Context, repository, kind string, page int) (li
 	}
 	response, err := g.client.Do(ctx, httpclient.Request{
 		Method: http.MethodGet, Path: "/repos/" + repository + "/" + kind, MaxResponse: maxAnswer,
-		Query:   url.Values{"per_page": {strconv.Itoa(pageSize)}, "page": {strconv.Itoa(page)}},
+		Query:   query,
 		Headers: []document.Header{{Name: "Accept", Value: "application/vnd.github+json"}, {Name: "User-Agent", Value: "ba-inventory"}},
 	})
 	if err != nil {
@@ -270,10 +277,7 @@ func (g *gitHub) get(ctx context.Context, repository, kind string, page int) (li
 	case code != http.StatusOK:
 		return nil, fmt.Errorf("HTTP status %s", response.Status)
 	}
-	if err := json.Unmarshal(response.Body, &list); err != nil {
-		return nil, errors.New("the answer is not the one of GitHub")
-	}
-	return list, nil
+	return response, nil
 }
 
 func limited(until time.Time) error {
@@ -282,44 +286,32 @@ func limited(until time.Time) error {
 
 // list returns the releases of a repository, or its tags if it has none.
 func (g *gitHub) list(ctx context.Context, name string) ([]gitHubRelease, error) {
-	g.mu.Lock()
-	known := g.repositories[name]
-	if known == nil {
-		known = &repository{}
-		g.repositories[name] = known
-	}
-	g.mu.Unlock()
-	known.mu.Lock()
-	defer known.mu.Unlock()
-	if !known.at.IsZero() && time.Since(known.at) < g.keep {
-		return known.list, nil
-	}
 	list, err := g.get(ctx, name, "releases", 1)
 	if err != nil {
 		return nil, err
 	}
 	list = slices.DeleteFunc(list, func(r gitHubRelease) bool { return r.Draft })
-	if len(list) == 0 {
-		for page := 1; page <= maxPages; page++ {
-			tags, err := g.get(ctx, name, "tags", page)
-			if err != nil {
-				return nil, err
-			}
-			for _, tag := range tags {
-				list = append(list, gitHubRelease{Tag: tag.Name})
-			}
-			if len(tags) < pageSize {
-				break
-			}
+	if len(list) > 0 {
+		return list, nil
+	}
+	for page := 1; page <= maxPages; page++ {
+		tags, err := g.get(ctx, name, "tags", page)
+		if err != nil {
+			return nil, err
+		}
+		for _, tag := range tags {
+			list = append(list, gitHubRelease{Tag: tag.Name})
+		}
+		if len(tags) < pageSize {
+			break
 		}
 	}
-	known.list, known.at = list, time.Now()
 	return list, nil
 }
 
 // releases returns the versions of a repository.
 func (g *gitHub) releases(ctx context.Context, l *Latest) ([]Release, error) {
-	list, err := g.list(ctx, l.GitHub)
+	list, err := g.cache.get(l.GitHub, func() ([]gitHubRelease, error) { return g.list(ctx, l.GitHub) })
 	if err != nil {
 		return nil, err
 	}
