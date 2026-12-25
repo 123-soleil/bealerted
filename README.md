@@ -116,14 +116,14 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
 
 ### ba-display
 
-The same alerts for the screens where nobody can click or scroll. The widgets and the images for
-other web pages come next. It is not released yet: build it with `make build`.
+The same alerts for the screens where nobody can click or scroll, and small widgets and images for
+other web pages. It is not released yet: build it with `make build`.
 
 ```yaml
 # ba-display.yml
 servers: # as for ba-dashboard
   - { name: paris, url: "http://localhost:8880" }
-screens: # without them, a single one with all the alerts
+screens: # without screens, widgets and images, a single screen has all the alerts
   - name: office # http://localhost:8882/ba-display/office
     title: Office
   - name: web
@@ -132,15 +132,36 @@ screens: # without them, a single one with all the alerts
     min_level: medium # hides the low ones, and those without a level
     group_by: [alertname, service] # the labels that make a card
     turn_pages: 20s # shows all the cards, one page after the other
-    theme: light # or dark, the default
+    theme: light # or dark, the default, or system
+widgets: # small pages for an iframe, with the settings of a screen, except turn_pages
+  - name: shop # http://localhost:8882/ba-display/widgets/shop
+    title: Shop
+    matchers: ['service="shop"']
+    sites: ["https://wiki.example.com"] # that can show it; all of them by default
+images: # small images for a README
+  - name: shop # http://localhost:8882/ba-display/images/shop.svg
+    label: shop # on the left; on the right: ok, 2 alerts, or unknown
+    matchers: ['service="shop"']
+    ok_text: up # optional, as firing_text
+    public: true # no password for this one
 web:
   listen: localhost:8882
+```
+
+```html
+<iframe src="https://display.example.com/ba-display/widgets/shop" width="420" height="300"></iframe>
+<img src="https://display.example.com/ba-display/images/shop.svg" alt="State of the shop">
 ```
 
 - The cards are as large as they can be while all of them fit. If there are too many, the most
   serious ones stay and a number tells how many others there are, unless `turn_pages` is set.
 - The screen says when a server, or ba-display itself, no longer answers. It never shows an address.
 - A screen stays open for months: after an upgrade, it loads its new files by itself.
+- An image is `unknown`, never `ok`, when no alert fires but a server does not answer.
+- Only what the configuration declares can be reached. If `web` has passwords, the widgets and the
+  images ask for them too, unless they are `public`. GitHub can only show a public image that it can
+  reach from the internet. Everyone can then read what a public widget shows: the names of the
+  servers, and the labels and the summaries of its alerts.
 
 ## Fully open source
 

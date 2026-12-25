@@ -63,8 +63,8 @@ type Label struct {
 	Value string `json:"value"`
 }
 
-// wants tells whether an alert is for a screen, muted or not.
-func (s *Screen) wants(a *watch.Alert) bool {
+// wants tells whether an alert is chosen, muted or not.
+func (s *Selection) wants(a *watch.Alert) bool {
 	if s.MinLevel != "" && (a.Level == "" || slices.Index(watch.Levels, a.Level) > slices.Index(watch.Levels, s.MinLevel)) {
 		return false
 	}

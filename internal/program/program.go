@@ -46,6 +46,8 @@ type Service[C Config] interface {
 	Update(ctx context.Context, c C) error
 	// Wait returns once everything has stopped.
 	Wait()
+	// Public tells whether a request needs no password.
+	Public(r *http.Request) bool
 	// Handle adds the addresses of the service.
 	Handle(mux *http.ServeMux)
 	// Metrics returns its own metrics, whose names start with the prefix.
@@ -216,16 +218,16 @@ func (r *running[C]) handler(version string) http.Handler {
 	for _, path := range healthPaths {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "OK\n") })
 	}
-	open := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
+	health := func(r *http.Request) bool { return slices.Contains(healthPaths, r.URL.Path) }
 	// Web pages of other sites must not change anything.
 	protected := http.NewCrossOriginProtection().Handler(mux)
 	return r.web.Handler(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if !open(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
+		if !health(request) && !web.KnownHost(request.Host, r.section.Load().AllowedHosts) {
 			web.RefuseHost(w)
 			return
 		}
 		protected.ServeHTTP(w, request)
-	}), open)
+	}), func(request *http.Request) bool { return health(request) || r.service.Public(request) })
 }
 
 func (r *running[C]) metrics(version string) http.Handler {

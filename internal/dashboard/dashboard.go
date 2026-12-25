@@ -101,6 +101,9 @@ func (d *dashboard) render(state watch.State) {
 	d.content, d.etag = content, `"`+hex.EncodeToString(sum[:8])+`"`
 }
 
+// Public implements program.Service.
+func (d *dashboard) Public(*http.Request) bool { return false }
+
 // Handle implements program.Service.
 func (d *dashboard) Handle(mux *http.ServeMux) {
 	mux.Handle("GET /{$}", web.Redirect(Path))
