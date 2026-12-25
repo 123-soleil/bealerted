@@ -17,6 +17,7 @@ import (
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
@@ -36,6 +37,10 @@ type Config struct {
 	Datasources []datasource.Config
 	// GitHub is how to reach its API.
 	GitHub httpclient.Config
+	// Servers are the bealerted, or the Alertmanagers, that receive the alerts. There may be none.
+	Servers []watch.Server
+	// Labels are added to all the alerts.
+	Labels map[string]string
 	// Refresh is how often the versions that run are read, and RefreshLatest the latest ones.
 	Refresh, RefreshLatest time.Duration
 	// Users can log in. It is nil without accounts.
@@ -53,7 +58,18 @@ type Service struct {
 	// Running and Latest tell where the versions are. The latter is nil if nobody looks for it.
 	Running Running
 	Latest  *Latest
+	// Levels are those of the alerts, by size of the update. An empty one sends no alert.
+	Levels Levels
 }
+
+// Levels are the levels of the alerts, by reason: major, minor and patch.
+type Levels map[string]string
+
+// defaultLevels are low: an update can wait.
+var defaultLevels = Levels{"major": "low", "minor": "low", "patch": "low"}
+
+// noAlert is written instead of a level.
+const noAlert = "none"
 
 // Running is where the version that runs is: at an address of the service, or in a data source.
 type Running struct {
@@ -95,18 +111,20 @@ type parser struct {
 	*document.Parser
 	directory string
 	config    *Config
+	// levels are those of the services that do not have their own.
+	levels Levels
 }
 
 // Load reads a configuration file.
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(d *document.Parser, directory string, root *yaml.Node) {
-		p := &parser{d, directory, c}
-		var services, datasources, github, users, section *yaml.Node
+		p := &parser{Parser: d, directory: directory, config: c}
+		var services, datasources, github, servers, alerts, users, section *yaml.Node
 		refresh, latest := document.Duration(defaultRefresh), document.Duration(defaultLatest)
 		before := p.Count()
 		found := p.Fields(root, "configuration", map[string]any{
-			"services": &services, "datasources": &datasources, "github": &github, "accounts": &users, "web": &section,
+			"services": &services, "datasources": &datasources, "servers": &servers, "alerts": &alerts, "github": &github, "accounts": &users, "web": &section,
 			"refresh_interval": &refresh, "latest_interval": &latest,
 		})
 		c.Web = program.WebSection(d, directory, section, defaultListen)
@@ -119,6 +137,13 @@ func Load(path string) (*Config, error) {
 			p.Errorf(found["latest_interval"], "latest_interval must be at least 1m, as the servers of the projects are not yours")
 		}
 		p.github(github)
+		c.Servers = watch.Servers(d, directory, servers)
+		if len(c.Servers) == 0 && found["alerts"] != nil {
+			p.Errorf(found["alerts"], "alerts needs servers: they receive them")
+		}
+		var labels *yaml.Node
+		p.levels = p.alerts(alerts, defaultLevels, map[string]any{"labels": &labels})
+		c.Labels = p.alertLabels(labels)
 		names := map[string]bool{}
 		for _, item := range p.Items(datasources, "datasources") {
 			one := p.datasource(item)
@@ -203,9 +228,9 @@ func (p *parser) service(n *yaml.Node) Service {
 	}
 	defer func() { p.Context = "" }()
 	var s Service
-	var labels, running, latest *yaml.Node
+	var labels, running, latest, alerts *yaml.Node
 	found := p.Fields(n, "service", map[string]any{
-		"name": &s.Name, "title": &s.Title, "link": &s.Link, "labels": &labels, "version": &running, "latest": &latest,
+		"name": &s.Name, "title": &s.Title, "link": &s.Link, "labels": &labels, "version": &running, "latest": &latest, "alerts": &alerts,
 	})
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return s
@@ -219,7 +244,8 @@ func (p *parser) service(n *yaml.Node) Service {
 			p.Errorf(found["link"], "invalid link, want an address such as https://grafana.example.com")
 		}
 	}
-	s.Labels = p.Names(labels, "label", nil)
+	s.Labels = p.alertLabels(labels)
+	s.Levels = p.alerts(alerts, p.levels, nil)
 	if document.IsNull(document.Resolve(running)) {
 		p.Errorf(n, "version is required: it tells where the version that runs is")
 	} else {
@@ -229,6 +255,49 @@ func (p *parser) service(n *yaml.Node) Service {
 		s.Latest = p.latest(latest)
 	}
 	return s
+}
+
+// alerts reads the levels of the alerts. Those that are missing are the ones of before.
+func (p *parser) alerts(n *yaml.Node, before Levels, others map[string]any) Levels {
+	levels := maps.Clone(before)
+	if document.IsNull(document.Resolve(n)) {
+		return levels
+	}
+	read := map[string]*string{}
+	fields := maps.Clone(others)
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	for reason := range before {
+		read[reason] = new(string)
+		fields[reason] = read[reason]
+	}
+	found := p.Fields(n, "alerts", fields)
+	for reason, level := range read {
+		switch {
+		case found[reason] == nil:
+		case *level == noAlert:
+			levels[reason] = ""
+		case slices.Contains(watch.Levels, *level):
+			levels[reason] = *level
+		default:
+			p.Errorf(found[reason], "invalid %s, want %s or %s", reason, strings.Join(watch.Levels, ", "), noAlert)
+		}
+	}
+	return levels
+}
+
+// ownLabels are those that ba-inventory gives to its alerts.
+var ownLabels = []string{"alertname", "service", "level"}
+
+func (p *parser) alertLabels(n *yaml.Node) map[string]string {
+	labels := p.Names(n, "label", nil)
+	for _, name := range ownLabels {
+		if _, exists := labels[name]; exists {
+			p.Errorf(n, "the label %s is the one of ba-inventory: choose another name", name)
+		}
+	}
+	return labels
 }
 
 // page reads an address and how to find the version in its answer.
@@ -327,6 +396,6 @@ func (p *parser) latest(n *yaml.Node) *Latest {
 
 // Check implements program.Config: it finds the files that cannot be read.
 func (c *Config) Check() error {
-	_, err := c.clients(&inventory{Host: program.Host{Log: slog.New(slog.DiscardHandler)}})
+	_, err := c.clients(slog.New(slog.DiscardHandler))
 	return err
 }

@@ -81,7 +81,8 @@ type Silence struct {
 	EndsAt    time.Time `json:"endsAt,omitzero"`
 }
 
-func newSource(server Server) (*Source, error) {
+// NewSource returns a server to send requests to. It fails if its certificates cannot be read.
+func NewSource(server Server) (*Source, error) {
 	s := &Source{server: server, wake: make(chan chan struct{})}
 	for _, address := range server.Addresses {
 		c := server.Connection

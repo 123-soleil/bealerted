@@ -472,6 +472,7 @@ services:
   - name: prometheus
     version: { query: prometheus_build_info } # the one of each instance, in the label version
     latest: { github: prometheus/prometheus, pattern: '^v(3\.5\..*)' } # only a branch
+    alerts: { minor: high } # optional: other levels for this service
   - name: billing
     version: { url: "http://billing:8080/version" } # an answer that is only the version
     latest: { url: "https://downloads.example.com/billing/", pattern: 'billing-([0-9.]+)\.tar' }
@@ -481,6 +482,12 @@ github: # optional
   bearer_token_file: token.txt # without a token, GitHub accepts 60 requests per hour
 refresh_interval: 5m # for the versions that run, by default
 latest_interval: 6h # for the latest ones, by default
+servers: # optional: the bealerted, or the Alertmanagers, that receive the alerts, as for ba-dashboard
+  - { name: main, url: "http://localhost:8880" }
+alerts: # optional: the levels, critical, high, medium, low, or none for no alert
+  major: medium # low by default, as the others
+  patch: none
+  labels: { env: prod } # added to all the alerts
 web:
   listen: localhost:8885
 ```
@@ -501,8 +508,13 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
 - `1.2` is the same as `v1.2.0`, and what a package adds, such as `-1.el9`, does not count. A text
   that is not a version is `Unknown`, never up to date.
 - If something does not answer, the last known versions remain, with the error and since when.
-- `/metrics` has `ba_inventory_update_available`, for a rule of bealerted, and
-  `ba_inventory_check_up`. `/api/ba-inventory/v1/services` has all the page as JSON.
+- With `servers`, each update is an alert, `ServiceUpdateAvailable`, with the labels `service` and `level`, those of the
+  service, and the versions in its texts. The routes of bealerted, which it needs, decide who is told. A
+  newer version changes the texts, not the alert, so nobody is notified again before the time to repeat.
+- The alert ends once the service is up to date. If ba-inventory stops, it remains for one hour. If a
+  service does not answer, it remains too.
+- `/metrics` has `ba_inventory_update_available`, for your own rules, and `ba_inventory_check_up`, which
+  is 0 when a version cannot be read. `/api/ba-inventory/v1/services` has all the page as JSON.
 - `accounts` works as in ba-dashboard.
 
 ## Fully open source

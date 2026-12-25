@@ -62,10 +62,11 @@ const row = s => h('tr', {},
   h('td', {}, h('span', { class: 'name' }, s.link ? h('a', { href: s.link, rel: 'noreferrer' }, s.title) : s.title), s.title !== s.name && h('small', {}, s.name), s.labels && labelChips(s.labels, addLabel)),
   h('td', { 'data-label': 'Running' }, running(s)),
   h('td', { 'data-label': 'Latest' }, latest(s)),
-  h('td', { 'data-label': 'State' }, badge(names[kind(s)] ?? kind(s), colors[kind(s)]), s.reason && h('small', {}, s.reason)))
+  h('td', { 'data-label': 'State' }, badge(names[kind(s)] ?? kind(s), colors[kind(s)]), s.level && h('small', {}, 'Alert: ' + s.level), s.reason && h('small', {}, s.reason)))
 
 function draw() {
-  notices.replaceChildren(failure ? h('p', { class: 'notice error' }, `${failure} ${data ? `This is what it said ${since(failedAt)} ago.` : ''}`) : '')
+  const deaf = (data?.servers ?? []).filter(s => s.error)
+  notices.replaceChildren(...deaf.map(s => h('p', { class: 'notice error' }, `${s.name} does not receive the alerts: ${s.error}`)), failure ? h('p', { class: 'notice error' }, `${failure} ${data ? `This is what it said ${since(failedAt)} ago.` : ''}`) : '')
   if (!data || selecting(content)) return
   const opened = new Set([...content.querySelectorAll('details[open]')].map(e => e.dataset.instances))
   const giveBack = [keepFocus(summary), keepFocus(content)]
@@ -96,13 +97,14 @@ function drawToolbar() {
 
 async function refresh() {
   const mine = ++turn
+  const failing = failure !== undefined
   try {
     const answer = await api(root + 'services')
     if (mine !== turn) return
     failure = undefined
     failedAt = Date.now()
     const next = JSON.stringify(answer)
-    if (next === text && !notices.textContent) return
+    if (next === text && !failing) return
     data = answer
     text = next
   } catch (e) {

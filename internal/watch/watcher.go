@@ -147,7 +147,7 @@ func (w *Watcher) Update(ctx context.Context, c Config, before func()) error {
 	sources := make([]*Source, len(c.Servers))
 	for i, server := range c.Servers {
 		var err error
-		if sources[i], err = newSource(server); err != nil {
+		if sources[i], err = NewSource(server); err != nil {
 			return err
 		}
 	}

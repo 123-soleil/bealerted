@@ -57,25 +57,30 @@ func (s *Settings) Fields() map[string]any {
 // Read checks the settings, once the fields of root are read. Before is how many problems there
 // were until then. Relative paths start from the directory.
 func (s *Settings) Read(d *document.Parser, directory string, root *yaml.Node, found map[string]*yaml.Node, before int) Config {
-	p := &parser{d, directory}
 	c := Config{Refresh: time.Duration(s.refresh)}
 	if c.Refresh < time.Second {
-		p.Errorf(found["refresh_interval"], "refresh_interval must be at least 1s")
+		d.Errorf(found["refresh_interval"], "refresh_interval must be at least 1s")
 	}
-	items := p.Items(s.servers, "servers")
-	if len(items) == 0 && p.Count() == before {
-		p.Errorf(root, "servers must have at least one server")
+	if c.Servers = Servers(d, directory, s.servers); len(c.Servers) == 0 && d.Count() == before {
+		d.Errorf(root, "servers must have at least one server")
 	}
+	return c
+}
+
+// Servers reads a list of servers, which may be empty.
+func Servers(d *document.Parser, directory string, list *yaml.Node) []Server {
+	p := &parser{d, directory}
+	var all []Server
 	names := map[string]bool{}
-	for _, item := range items {
+	for _, item := range p.Items(list, "servers") {
 		one := p.server(item)
 		if one.Name != "" && names[one.Name] {
 			p.Errorf(item, "server %q is defined twice", one.Name)
 		}
 		names[one.Name] = true
-		c.Servers = append(c.Servers, one)
+		all = append(all, one)
 	}
-	return c
+	return all
 }
 
 // GroupBy reads the labels that make a card: the name of the alert by default.
@@ -123,7 +128,7 @@ func Matchers(p *document.Parser, n *yaml.Node) labels.Matchers {
 func (c *Config) Check() error {
 	var errs []error
 	for _, server := range c.Servers {
-		_, err := newSource(server)
+		_, err := NewSource(server)
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)

@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -376,6 +378,7 @@ services: [{name: a, version: {url: "`+server.URL+`/v"}}]
 func TestInventoryConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "c.yml")
 	const version, sources = "version: {url: 'http://a'}", "datasources: [{name: m, type: prometheus, url: 'http://m'}]\n"
+	const servers = "servers: [{name: s, url: 'http://s'}]\n"
 	service := func(fields string) string { return "services: [{name: a, " + fields + "}]\n" }
 	for config, want := range map[string]string{
 		service(version): "",
@@ -409,7 +412,15 @@ func TestInventoryConfiguration(t *testing.T) {
 		"latest_interval: 1s\n" + service(version):                                           "latest_interval must be at least 1m",
 		"github: {url: x}\n" + service(version):                                              "invalid url",
 		"datasources: [{name: l, type: victorialogs, url: 'http://m'}]\n" + service(version): `unknown type "victorialogs", want victoriametrics or prometheus`,
-		"datasources: [{name: m, type: prometheus}]\n" + service(version):                    "url is required",
+		servers + "alerts: {major: high, patch: none, labels: {severity: info}}\n" + service(version+", alerts: {minor: critical}"): "",
+		"alerts: {major: high}\n" + service(version):                      "alerts needs servers",
+		servers + "alerts: {major: urgent}\n" + service(version):          "invalid major, want critical, high, medium, low or none",
+		servers + "alerts: {x: low}\n" + service(version):                 `unknown field "x" in alerts`,
+		servers + "alerts: {labels: {level: x}}\n" + service(version):     "the label level is the one of ba-inventory",
+		service(version + ", labels: {service: x}"):                       "the label service is the one of ba-inventory",
+		service(version + ", alerts: {labels: {a: b}}"):                   `unknown field "labels" in alerts`,
+		"servers: [{name: a}]\n" + service(version):                       "url is required",
+		"datasources: [{name: m, type: prometheus}]\n" + service(version): "url is required",
 	} {
 		if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 			t.Fatal(err)
@@ -419,5 +430,149 @@ func TestInventoryConfiguration(t *testing.T) {
 		if want == "" && (code != 0 || !strings.Contains(out.String(), "valid, services: 1")) || want != "" && (code != 1 || !strings.Contains(logs.String(), want)) {
 			t.Errorf("%s: code %d, want %q: %s", config, code, want, logs.String())
 		}
+	}
+}
+
+// alertServer keeps the alerts that it receives.
+type alertServer struct {
+	*httptest.Server
+	mu     sync.Mutex
+	status int
+	last   map[string]receivedAlert
+	bodies int
+}
+
+type receivedAlert struct {
+	Labels       map[string]string
+	Annotations  map[string]string
+	StartsAt     time.Time
+	EndsAt       time.Time
+	GeneratorURL string
+}
+
+func newAlertServer(t *testing.T) *alertServer {
+	t.Helper()
+	s := &alertServer{status: 200, last: map[string]receivedAlert{}}
+	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var list []receivedAlert
+		if r.URL.Path != "/api/v2/alerts" || r.Method != http.MethodPost || s.status != 200 {
+			w.WriteHeader(max(s.status, 400))
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&list); err != nil || list == nil {
+			t.Errorf("alerts: %v", err)
+		}
+		s.bodies++
+		for _, one := range list {
+			s.last[one.Labels["service"]+" "+one.Labels["level"]] = one
+		}
+	}))
+	t.Cleanup(s.Close)
+	return s
+}
+
+func (s *alertServer) answer(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.status = status
+}
+
+// firing returns the alerts that are not over, such as "app low".
+func (s *alertServer) firing() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var names []string
+	for name, one := range s.last {
+		if one.EndsAt.After(time.Now()) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
+}
+
+func (s *alertServer) get(name string) receivedAlert {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.last[name]
+}
+
+func TestInventoryAlerts(t *testing.T) {
+	const releases = "/repos/acme/app/releases"
+	project := newProjects(t, map[string]string{
+		"/app": "1.2.0", "/lib": "2.0.0", "/lib/latest": "2.0.1", "/quiet": "1.0", "/quiet/latest": "2.0", "/fine": "1.0",
+		releases: `[{"tag_name":"v1.3.0","html_url":"https://github.com/acme/app/releases/tag/v1.3.0","published_at":"2026-12-02T23:00:00Z"}]`,
+	})
+	one, two, lost := newAlertServer(t), newAlertServer(t), newAlertServer(t)
+	lost.answer(404)
+	at := func(path string) string { return `{url: "` + project.URL + path + `"}` }
+	head := `servers:
+  - {name: cluster, urls: ["` + one.URL + `", "` + two.URL + `"]}
+  - {name: rules, url: "` + lost.URL + `"}
+github: {url: "` + project.URL + `"}
+`
+	app := `  - {name: app, title: My app, labels: {team: web}, version: ` + at("/app") + `, latest: {github: acme/app}}` + "\n"
+	lib := `  - {name: lib, version: ` + at("/lib") + `, latest: ` + at("/lib/latest") + `, alerts: {patch: medium}}` + "\n"
+	others := `  - {name: quiet, version: ` + at("/quiet") + `, latest: ` + at("/quiet/latest") + `, alerts: {major: none}}
+  - {name: fine, version: ` + at("/fine") + `, latest: ` + at("/fine") + "}\n"
+	b := startProgram(t, inventory.Run, head+"alerts: {labels: {env: prod}, minor: high}\nservices:\n"+app+lib+others)
+	for _, s := range []*alertServer{one, two} { // The instances do not share the alerts.
+		waitFor(t, "the alerts", func() bool { return s.firing() == "app high, lib medium" })
+	}
+	first := one.get("app high")
+	want := map[string]string{"alertname": "ServiceUpdateAvailable", "service": "app", "level": "high", "team": "web", "env": "prod"}
+	if !maps.Equal(first.Labels, want) {
+		t.Errorf("labels: %v", first.Labels)
+	}
+	if got := first.Annotations; got["summary"] != "My app: 1.2.0 can be updated to v1.3.0" || got["description"] != "Minor update. Published on 2026-12-02." || first.GeneratorURL != "https://github.com/acme/app/releases/tag/v1.3.0" {
+		t.Errorf("alert: %+v", first)
+	}
+	if life := time.Until(first.EndsAt); life < 50*time.Minute || life > time.Hour {
+		t.Errorf("it lasts %s", life)
+	}
+	waitFor(t, "the refusal", func() bool {
+		_, body := b.ask("GET", inventoryAPI+"services")
+		return strings.Contains(body, `{"name":"rules","error":"it accepts no alerts: its configuration needs a route"}`) && strings.Contains(body, `"name":"cluster"}`)
+	})
+	b.waitMetric(`ba_inventory_server_up{server="cluster"} 1`)
+	b.waitMetric(`ba_inventory_server_up{server="rules"} 0`)
+	if s := b.inventory(); s["app"].Level != "high" || s["quiet"].Level != "" || s["quiet"].Size != "major" {
+		t.Errorf("levels: %+v", s)
+	}
+
+	// A service that no longer answers is not up to date.
+	project.set("/app", "500")
+	waitFor(t, "the failure", func() bool { return b.inventory()["app"].RunningCheck.Error != "" })
+	project.set("/lib", "2.0.1") // Only this one is over.
+	waitFor(t, "the end of lib", func() bool { return one.firing() == "app high" })
+	// Nor is a text that is not a version.
+	project.set("/app", "unknown")
+	waitFor(t, "the unknown state", func() bool { return b.inventory()["app"].State == "unknown" })
+	time.Sleep(1500 * time.Millisecond)
+	if got := one.firing(); got != "app high" {
+		t.Errorf("firing: %s", got)
+	}
+
+	// An older version again, with another level: the alert of before is over.
+	one.answer(503)
+	two.answer(503)
+	project.set("/app", "0.9")
+	waitFor(t, "the servers are down", func() bool { return strings.Contains(b.logs.String(), `msg="the alerts are not sent" server=cluster`) })
+	two.answer(200)
+	b.configure(head + "services:\n" + app) // The levels by default, and a service less.
+	b.reload()
+	waitFor(t, "the next level", func() bool { return two.firing() == "app low" })
+	if again := two.get("app low"); !again.StartsAt.Equal(first.StartsAt) || again.Labels["env"] != "" {
+		t.Errorf("after a reload: %+v, before: %+v", again, first)
+	}
+
+	// The end is also sent when the service leaves the configuration.
+	b.configure(head + "services:\n" + others)
+	b.reload()
+	waitFor(t, "the end", func() bool { return two.firing() == "" })
+	if strings.Contains(b.logs.String(), one.URL) {
+		t.Errorf("logs: %s", b.logs)
 	}
 }
