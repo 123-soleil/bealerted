@@ -73,6 +73,7 @@ incident_api() { # <path> [body]
 	curl -fsS --max-time 5 ${2:+-H 'Content-Type: application/json' -d "$2"} "$INCIDENT/api/ba-incident/v1/$1"
 }
 incident_shows() { grep -qF "$2" <<<"$(incident_api "$1")"; }
+two_backups() { [ "$(find "$1" -name 'ba-incident-*' | wc -l)" = 2 ]; } # <directory>
 # ba-display
 DISPLAY_URL=http://127.0.0.1:18883
 display_configuration() { # <name of the server> <address>

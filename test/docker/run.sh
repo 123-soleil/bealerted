@@ -2,19 +2,22 @@
 # Checks the images the way the documentation runs them: without privileges, on a read-only
 # system. It needs Docker, curl and python3.
 #
-#   test/docker/run.sh <image of bealerted> <image of ba-dashboard> <image of ba-display>
+#   test/docker/run.sh <image of bealerted> <image of ba-dashboard> <image of ba-display> \
+#       <image of ba-incident>
 set -euo pipefail
 
-IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
-DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
-DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display>}
+IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident>}
+DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident>}
+DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident>}
+INCIDENT_IMAGE=${4:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident>}
 NAME=bealerted-image-test
 DASHBOARD_NAME=ba-dashboard-image-test
 DISPLAY_NAME=ba-display-image-test
+INCIDENT_NAME=ba-incident-image-test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; }
-trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; docker logs "$INCIDENT_NAME"; }
+trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" "$INCIDENT_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" "$INCIDENT_NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
@@ -22,7 +25,7 @@ version=$(docker run --rm "$IMAGE" --version)
 [ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
-for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE"; do
+for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE" "$INCIDENT_IMAGE"; do
 	title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$name")
 	[ "$(docker run --rm "$name" --version)" = "$title ${version#* }" ] || fail "$name has another version"
 	[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$name")" = "${version#* } 65532:65532" ] || fail "wrong version or user of $name"
@@ -86,8 +89,38 @@ mv "$WORK/display/new" "$WORK/display/ba-display.yml"
 docker kill -s HUP "$DISPLAY_NAME" >/dev/null
 wait_for "new configuration of ba-display" screen_shows '"renamed"'
 
+step "ba-incident"
+mkdir "$WORK/incident" "$WORK/backups"
+chmod 0755 "$WORK/incident"
+chmod 0777 "$WORK/backups" # The user of the image is not the one of this script.
+incident_configuration here "http://127.0.0.1:18880" /var/backups/ba-incident >"$WORK/incident/ba-incident.yml"
+chmod 0644 "$WORK/incident/ba-incident.yml"
+incident_options=(--network host --read-only --cap-drop ALL --security-opt no-new-privileges
+	-v "$WORK/incident:/etc/ba-incident:ro" -v "$INCIDENT_NAME:/var/lib/ba-incident" -v "$WORK/backups:/var/backups/ba-incident")
+docker run -d --name "$INCIDENT_NAME" "${incident_options[@]}" "$INCIDENT_IMAGE" >/dev/null
+wait_for "ba-incident has the alert" incident_shows alerts '"alertname":"Muted"'
+incident_api incidents '{"title":"First","author":"test"}' >/dev/null
+sleep 1 # Another name for the second backup.
+incident_api backups '{"author":"test"}' >/dev/null
+wait_for "two backups" two_backups "$WORK/backups"
+incident_configuration renamed "http://127.0.0.1:18880" /var/backups/ba-incident >"$WORK/incident/new"
+chmod 0644 "$WORK/incident/new"
+mv "$WORK/incident/new" "$WORK/incident/ba-incident.yml"
+docker kill -s HUP "$INCIDENT_NAME" >/dev/null
+wait_for "new configuration of ba-incident" incident_shows alerts '"renamed"'
+docker restart -t 60 "$INCIDENT_NAME" >/dev/null
+wait_for "ba-incident keeps its incidents" incident_shows incidents '"title":"First"'
+
+step "Restore a backup of ba-incident, as in the documentation"
+docker stop -t 60 "$INCIDENT_NAME" >/dev/null
+echo 'database: {path: /var/lib/ba-incident/restored.db}' >>"$WORK/incident/ba-incident.yml"
+backup=$(docker run --rm "${incident_options[@]}" "$INCIDENT_IMAGE" backups --config /etc/ba-incident/ba-incident.yml | awk 'NR == 1 { print $2 }')
+docker run --rm "${incident_options[@]}" "$INCIDENT_IMAGE" restore --config /etc/ba-incident/ba-incident.yml "$backup"
+docker start "$INCIDENT_NAME" >/dev/null
+wait_for "the incident is back" incident_shows incidents '"title":"First"'
+
 step "Stop"
-for name in "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
+for name in "$INCIDENT_NAME" "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
 	docker stop -t 60 "$name" >/dev/null
 	code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 	[ "$code" = 0 ] || fail "exit code $code of $name"

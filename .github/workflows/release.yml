@@ -162,7 +162,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [bealerted, ba-dashboard, ba-display]
+        target: [bealerted, ba-dashboard, ba-display, ba-incident]
     permissions:
       contents: read
       packages: write # push the image to ghcr.io
@@ -182,10 +182,10 @@ jobs:
 
       - name: Test the images
         run: |
-          for target in bealerted ba-dashboard ba-display; do
+          for target in bealerted ba-dashboard ba-display ba-incident; do
             docker buildx build --load -t $target:test --target $target --build-arg VERSION="${TAG#v}" .
           done
-          test/docker/run.sh bealerted:test ba-dashboard:test ba-display:test
+          test/docker/run.sh bealerted:test ba-dashboard:test ba-display:test ba-incident:test
 
       - name: Log in to ghcr.io
         env:

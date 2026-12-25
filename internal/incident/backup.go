@@ -208,6 +208,7 @@ func (s *service) backup(ctx context.Context, config *Backups, places map[string
 			_ = file.Close()
 			_ = os.Remove(file.Name())
 		}()
+		_ = os.Remove(file.Name()) // At once where the system allows it: a crash leaves nothing.
 		if err = s.store.db.dump(ctx, file, s.Version, at); err != nil {
 			err = fmt.Errorf("the database cannot be copied: %w", withoutPath(err))
 		}
