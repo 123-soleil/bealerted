@@ -57,3 +57,10 @@ configuration() { # the same, for the configuration of bealerted
 	routing "$1"
 }
 reloaded() { curl -fsS --max-time 5 "$API/api/v2/receivers" | grep -q "\"$1\""; }
+# ba-dashboard
+DASHBOARD=http://127.0.0.1:18882
+dashboard_configuration() { # <name of the server> <address>
+	printf 'servers: [{name: %s, url: "%s"}]\nrefresh_interval: 1s\nweb: {listen: "127.0.0.1:18882"%s}\n' "$1" "$2" "${DASHBOARD_SOCKET:+, socket: $DASHBOARD_SOCKET}"
+}
+page() { curl -fsS --max-time 5 "$DASHBOARD/api/ba-dashboard/v1/alerts"; }
+shows() { grep -qF "$1" <<<"$(page)"; }

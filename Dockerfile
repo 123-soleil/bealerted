@@ -1,6 +1,7 @@
-# Image of bealerted:
+# Images of bealerted, by default, and of the services that go with it:
 #
 #   docker build -t bealerted --build-arg VERSION="$(git describe --tags --always)" .
+#   docker build -t ba-dashboard --target ba-dashboard --build-arg VERSION=... .
 #
 # The build stage runs on the platform of the machine and compiles for the others, so no
 # emulation is needed.
@@ -19,7 +20,29 @@ RUN export GOOS=$TARGETOS GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} && \
     make build licenses VERSION="$VERSION" && mkdir /state
 
 # No shell and no package manager. It has the certificate authorities.
-FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS base
+
+USER 65532:65532
+
+FROM base AS ba-dashboard
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-dashboard" \
+      org.opencontainers.image.description="Web page with the alerts of one or several bealerted" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-dashboard.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+COPY --from=build /src/bin/ba-dashboard /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-dashboard/
+
+EXPOSE 8881
+ENTRYPOINT ["/usr/bin/ba-dashboard"]
+CMD ["run", "--config", "/etc/ba-dashboard/ba-dashboard.yml"]
+
+# The last one is the default.
+FROM base AS bealerted
 
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="bealerted" \
@@ -35,7 +58,6 @@ COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES /src/bin/THIRD_PART
 # The state is in "data" by default. A new volume takes this owner.
 COPY --from=build --chown=65532:65532 /state /var/lib/bealerted
 
-USER 65532:65532
 WORKDIR /var/lib/bealerted
 EXPOSE 8880
 ENTRYPOINT ["/usr/bin/bealerted"]

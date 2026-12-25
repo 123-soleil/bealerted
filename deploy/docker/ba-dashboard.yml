@@ -1,0 +1,27 @@
+# ba-dashboard with Docker Compose. Put ba-dashboard.yml in the directory dashboard, readable by
+# the user 65532 of the image, with:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]
+#   web: {listen: ":8881"}   # the default only listens inside the container
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-dashboard.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-dashboard.yml up -d
+
+services:
+  ba-dashboard:
+    image: ghcr.io/bealerted/ba-dashboard:latest # better: an exact version
+    restart: unless-stopped
+    # Without passwords in the configuration, do not open the page to everybody: whoever sees it
+    # can change the silences, unless it has read_only.
+    ports: ["127.0.0.1:8881:8881"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced.
+      - ./dashboard:/etc/ba-dashboard:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

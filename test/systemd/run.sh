@@ -9,10 +9,7 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-DASHBOARD=http://127.0.0.1:18882
 logs() { journalctl -u bealerted -u ba-dashboard --no-pager -n 100; }
-page() { curl -fsS --max-time 5 "$DASHBOARD/api/ba-dashboard/v1/alerts"; }
-shows() { grep -qF "$1" <<<"$(page)"; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
@@ -55,11 +52,8 @@ wait_for "new configuration" reloaded after
 [ "$(systemctl show -p MainPID --value bealerted)" = "$pid" ] || fail "it restarted"
 
 step "ba-dashboard"
-cat >"$WORK/ba-dashboard.yml" <<END
-servers: [{name: here, url: "unix://$SOCKET"}]
-refresh_interval: 1s
-web: {listen: "127.0.0.1:18882", socket: /run/ba-dashboard/ba-dashboard.sock}
-END
+DASHBOARD_SOCKET=/run/ba-dashboard/ba-dashboard.sock
+dashboard_configuration here "unix://$SOCKET" >"$WORK/ba-dashboard.yml"
 install -m 0640 -g ba-dashboard "$WORK/ba-dashboard.yml" /etc/ba-dashboard/ba-dashboard.yml
 usermod -aG bealerted ba-dashboard # For the socket of bealerted.
 systemctl enable --now ba-dashboard
@@ -67,7 +61,7 @@ wait_for "the alert is on the page" shows '"alertname":"Muted"'
 dashboard=$(systemctl show -p MainPID --value ba-dashboard)
 [ "$(ps -o user= -p "$dashboard")" = ba-dashboard ] || fail "wrong user"
 grep -q '^CapEff:	0000000000000000$' "/proc/$dashboard/status" || fail "it has capabilities"
-curl -fsS --unix-socket /run/ba-dashboard/ba-dashboard.sock http://localhost/-/healthy
+curl -fsS --unix-socket "$DASHBOARD_SOCKET" http://localhost/-/healthy
 systemd-analyze security ba-dashboard --no-pager | tail -1
 sed -i 's/name: here/name: renamed/' /etc/ba-dashboard/ba-dashboard.yml
 systemctl reload ba-dashboard

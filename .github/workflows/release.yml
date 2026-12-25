@@ -90,9 +90,9 @@ jobs:
         env:
           TARGET: ${{ github.event.release.tag_name }}_${{ matrix.goos }}_${{ matrix.suffix }}
         run: |
-          mkdir -p package utils/deploy/systemd utils/deploy/sysusers dist
+          mkdir -p package utils/deploy/systemd utils/deploy/sysusers utils/deploy/docker dist
           cp -R bin/bealerted bin/THIRD_PARTY_LICENSES README.md CHANGELOG.md LICENSE deploy package/
-          for directory in systemd sysusers; do
+          for directory in systemd sysusers docker; do
             mv package/deploy/$directory/ba-* utils/deploy/$directory/
           done
           tar -czf "dist/bealerted_$TARGET.tar.gz" -C package .
@@ -156,16 +156,21 @@ jobs:
         run: gh release upload "$TAG" sha256sums.txt --clobber --repo "${{ github.repository }}"
 
   image:
-    name: Docker image
+    name: Docker image (${{ matrix.target }})
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [bealerted, ba-dashboard]
     permissions:
       contents: read
       packages: write # push the image to ghcr.io
       id-token: write # sign the provenance attestation (Sigstore)
       attestations: write # store the attestation
     env:
-      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.target }}
+      TARGET: ${{ matrix.target }}
       TAG: ${{ github.event.release.tag_name }}
       PRERELEASE: ${{ github.event.release.prerelease }}
     steps:
@@ -175,10 +180,12 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Test the image
+      - name: Test the images
         run: |
-          docker buildx build --load -t bealerted:test --build-arg VERSION="${TAG#v}" .
-          test/docker/run.sh bealerted:test
+          for target in bealerted ba-dashboard; do
+            docker buildx build --load -t $target:test --target $target --build-arg VERSION="${TAG#v}" .
+          done
+          test/docker/run.sh bealerted:test ba-dashboard:test
 
       - name: Log in to ghcr.io
         env:
@@ -191,7 +198,7 @@ jobs:
         run: |
           tags=(-t "$IMAGE:${TAG#v}")
           if [ "$PRERELEASE" != true ]; then tags+=(-t "$IMAGE:latest"); fi
-          docker buildx build --push --platform linux/amd64,linux/arm64,linux/arm/v7 \
+          docker buildx build --push --platform linux/amd64,linux/arm64,linux/arm/v7 --target "$TARGET" \
             --build-arg VERSION="${TAG#v}" --metadata-file metadata.json "${tags[@]}" .
           echo "digest=$(jq -r '."containerimage.digest"' metadata.json)" >> "$GITHUB_OUTPUT"
 
