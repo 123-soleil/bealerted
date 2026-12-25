@@ -56,7 +56,7 @@ another program of the package.
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | [Available from 0.11.0](#ba-status) |
-| `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
+| `ba-inventory` | Versions of your internal services, and alerts for the updates | [In development](#ba-inventory) |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
@@ -451,6 +451,59 @@ sudo usermod -aG bealerted ba-status # only to use the Unix socket of bealerted,
 
 The image `ghcr.io/bealerted/ba-status` reads the same file, and keeps its storage in the volume
 `/var/lib/ba-status`. There is an [example for Docker Compose](deploy/docker/ba-status.yml).
+
+### ba-inventory
+
+The services that you run, with the version of each one and the latest version of its project.
+It is in development: it is not in a published version yet.
+
+```yaml
+# ba-inventory.yml
+services:
+  - name: grafana
+    title: Grafana # optional
+    link: https://grafana.example.com # optional, for the people
+    labels: { team: infra } # optional, to filter the page
+    version: # the one that runs, at an address
+      url: https://grafana.example.com/api/health
+      json: version # where it is in the answer
+    latest:
+      github: grafana/grafana # its releases, or its tags if it has none
+  - name: prometheus
+    version: { query: prometheus_build_info } # the one of each instance, in the label version
+    latest: { github: prometheus/prometheus, pattern: '^v(3\.5\..*)' } # only a branch
+  - name: billing
+    version: { url: "http://billing:8080/version" } # an answer that is only the version
+    latest: { url: "https://downloads.example.com/billing/", pattern: 'billing-([0-9.]+)\.tar' }
+datasources: # only for query, with the settings of those of bealerted
+  - { name: main, type: victoriametrics, url: "http://localhost:8428" } # or prometheus
+github: # optional
+  bearer_token_file: token.txt # without a token, GitHub accepts 60 requests per hour
+refresh_interval: 5m # for the versions that run, by default
+latest_interval: 6h # for the latest ones, by default
+web:
+  listen: localhost:8885
+```
+
+```sh
+ba-inventory check --config ba-inventory.yml
+ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
+```
+
+- The page has the most important updates first: major, minor, then patch. With several instances, the
+  oldest version decides.
+- The services are only declared in the file. A page cannot add one.
+- `url` accepts the settings of a server of ba-dashboard, such as `basic_auth`, `headers` or `tls`. `json` is a path,
+  such as `data.version`, `0.tag_name` or `*.version` for all the elements of a list. `pattern` is a
+  regular expression, whose group is the version.
+- For `latest`, the highest final version is the one that counts, even if the project published an older one since.
+  `prereleases: true` also takes the others, such as `2.0.0-rc.1`.
+- `1.2` is the same as `v1.2.0`, and what a package adds, such as `-1.el9`, does not count. A text
+  that is not a version is `Unknown`, never up to date.
+- If something does not answer, the last known versions remain, with the error and since when.
+- `/metrics` has `ba_inventory_update_available`, for a rule of bealerted, and
+  `ba_inventory_check_up`. `/api/ba-inventory/v1/services` has all the page as JSON.
+- `accounts` works as in ba-dashboard.
 
 ## Fully open source
 

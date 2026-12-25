@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -180,13 +179,7 @@ func (p *parser) server(n *yaml.Node) Server {
 	}
 	settings.Check(p.Parser, found, secure)
 	s.Connection.URL = nil
-	for _, file := range []*string{
-		&s.Connection.PasswordFile, &s.Connection.BearerTokenFile, &s.Connection.TLS.CAFile, &s.Connection.TLS.CertFile, &s.Connection.TLS.KeyFile,
-	} {
-		if *file != "" && !filepath.IsAbs(*file) {
-			*file = filepath.Join(p.directory, *file)
-		}
-	}
+	s.Connection.From(p.directory)
 	return s
 }
 

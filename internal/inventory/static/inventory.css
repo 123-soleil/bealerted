@@ -1,0 +1,19 @@
+/* Only what style.css does not have. */
+.summary { display: flex; flex-wrap: wrap; gap: 0.75rem; padding: 0.75rem; }
+.summary .figure { border: 0; border-left: 5px solid var(--state, var(--border)); background: none; text-align: left; cursor: pointer; }
+.summary .figure[aria-pressed="true"] { background: var(--item); }
+.services td:first-child { min-width: 9rem; }
+.services td { overflow-wrap: anywhere; }
+.services .name { font-weight: 700; }
+.services small { display: block; color: var(--text-2); font-size: inherit; }
+.services small.failure { color: var(--firing); }
+.services .chips { margin-top: 0.35rem; }
+.version { font-family: var(--mono); }
+details summary { cursor: pointer; color: var(--text-2); }
+@media (max-width: 40rem) {
+  .services thead { position: absolute; left: -999px; }
+  .services tr, .services td { display: block; }
+  .services tr { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+  .services td { padding: 0.2rem 0.75rem; border: 0; }
+  .services td[data-label]::before { content: attr(data-label) ": "; color: var(--text-2); }
+}

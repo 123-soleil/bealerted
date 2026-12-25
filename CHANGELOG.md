@@ -3,6 +3,11 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- `ba-inventory`, in development: a page with the version of each service that you run, read at an address
+  or in the metrics, and the latest version of its project, on GitHub or at another address.
+
 ## 0.11.0 - 2026-12-26
 
 `ba-status`, the fifth of the

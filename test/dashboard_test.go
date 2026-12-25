@@ -517,7 +517,7 @@ servers:
 
 	one := "servers: [{name: a, url: 'http://a'}]\n"
 	for content, want := range map[string]string{
-		"":                                "servers must have at least one server",
+		"":                                "the configuration is empty",
 		"servers: []":                     "servers must have at least one server",
 		"group_by: [a]\n---\nservers: []": "single YAML document",
 		"servers: [{url: 'http://a'}]":    "1:11: name is required",
