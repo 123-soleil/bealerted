@@ -154,7 +154,11 @@ func (s *status) correct(w http.ResponseWriter, r *http.Request) {
 		if c == nil {
 			s.Log.Info("correction removed", "product", product, "by", watch.OneLine(who.Name))
 		} else {
-			s.Log.Info("correction set", "product", product, "state", c.State, "until", c.Until, "by", watch.OneLine(who.Name), "comment", c.Comment)
+			until := "removed"
+			if !c.Until.IsZero() {
+				until = c.Until.UTC().Format(time.RFC3339)
+			}
+			s.Log.Info("correction set", "product", product, "state", watch.OneLine(c.State), "until", watch.OneLine(until), "by", watch.OneLine(who.Name), "comment", watch.OneLine(c.Comment))
 		}
 		reply(w, http.StatusOK, map[string]any{})
 	}
