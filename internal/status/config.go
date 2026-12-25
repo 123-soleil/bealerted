@@ -3,6 +3,7 @@ package status
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	defaultListen = "localhost:8884"
 	// defaultDelay is how long an alert lasts before the customers see it.
 	defaultDelay = 5 * time.Minute
+	// defaultStorage is next to the configuration.
+	defaultStorage = "ba-status-data"
 )
 
 // Config is the configuration of ba-status.
@@ -30,7 +33,11 @@ type Config struct {
 	// Products has at least one element. Names are unique.
 	Products []Product
 	Page     Page
-	Web      webconfig.Section
+	// Users can log in to correct the page. It is nil without accounts.
+	Users *accounts.Config
+	// StoragePath is a directory for the corrections.
+	StoragePath string
+	Web         webconfig.Section
 }
 
 // Product is something that the customers use.
@@ -101,8 +108,8 @@ func (t *Texts) fields() map[string]*string {
 // Section implements program.Config.
 func (c *Config) Section() webconfig.Section { return c.Web }
 
-// Accounts implements program.Config: the customers do not log in.
-func (c *Config) Accounts() *accounts.Config { return nil }
+// Accounts implements program.Config. They are for the team: the customers do not log in.
+func (c *Config) Accounts() *accounts.Config { return c.Users }
 
 // Summary implements program.Config.
 func (c *Config) Summary() string {
@@ -117,14 +124,21 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var products, page, section *yaml.Node
+		var products, page, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"products": &products, "page": &page, "web": &section}
+		fields := map[string]any{"products": &products, "page": &page, "accounts": &users, "storage_path": &c.StoragePath, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
 		c.Page = parsePage(p, page)
+		c.Users = accounts.Parse(p, users)
+		if c.StoragePath == "" {
+			c.StoragePath = defaultStorage
+		}
+		if !filepath.IsAbs(c.StoragePath) {
+			c.StoragePath = filepath.Join(directory, c.StoragePath)
+		}
 		c.Config = watched.Read(p, directory, root, found, before)
 		var servers []string
 		for _, s := range c.Servers {

@@ -342,6 +342,11 @@ page: # optional
     some_unknown: L'état de certains services est inconnu
     since: depuis le {time}
     outdated: Cette page n'est plus à jour depuis le {time}.
+accounts: # optional: who can correct the page
+  users:
+    - { name: alice, password_hash: "$2y$10$...", role: editor }
+    - { name: bob, password_hash: "$2y$10$..." } # a viewer only reads
+storage_path: ba-status-data # by default, next to this file: the corrections
 web:
   listen: localhost:8884
 ```
@@ -360,8 +365,15 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
   that is when the condition became true, so the `for` of the rule is a part of it.
 - The page works without JavaScript, which only keeps it up to date every 30 seconds and shows the
   times of the customer. `/api/ba-status/v1/status` gives the same as JSON.
-- On the internet, only let your proxy reach `/ba-status/` and `/api/ba-status/`, or set
-  `basic_auth_users` in `web`: `/metrics` has the names of the servers.
+- `/ba-status/team` is for your team: it tells which alert explains each state, and an `editor` can
+  correct what the customers see, with a comment that they do not see. A correction to operational always
+  has an end, so that a forgotten one does not hide the next problem. The others can also last until
+  someone removes them. They remain after a restart.
+- Without `accounts`, nor `basic_auth_users` in `web`, nobody can correct the page nor open the one of the
+  team, and `/metrics` is open to everyone: it has the names of the servers.
+- On the internet, the customers only need `/ba-status/` and `/api/ba-status/v1/status`. Your proxy can
+  keep `/ba-status/team` and the rest of `/api/ba-status/` for your own network.
+- With `public: false`, the page of the customers asks for one of these accounts too.
 
 ## Fully open source
 

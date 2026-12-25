@@ -8,6 +8,7 @@ change the configuration or the behavior: read its notes before an upgrade.
 - `ba-status`, in development: a page for your customers with the state of each product, operational,
   degraded or unavailable, that the alerts of one or several bealerted give. It never shows the alerts,
   waits for a delay before it changes, says when the state is unknown, and can be translated.
+  Your team can correct it by hand, with accounts.
 
 ## 0.10.0 - 2026-12-25
 

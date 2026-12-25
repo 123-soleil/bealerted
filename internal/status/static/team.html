@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <title>ba-status</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="team.css">
+  <script type="module" src="team.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="header">
+    <a class="logo" href="team" aria-label="BeAlerted, corrections">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <rect class="brand-fill" y="4" width="28" height="28" rx="6"/>
+        <path d="M3.5 22.5h5l4-10 4.5 14.5 3-7.5h4.5" fill="none" stroke="#fff" stroke-width="2.8" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle class="brand-ring" cx="23.5" cy="8.5" r="7.5" fill="#fff" stroke-width="2"/>
+        <path d="M23.5 4.7v4.3M23.5 12.3v.01" stroke="#000" stroke-width="2.6" stroke-linecap="round"/>
+      </svg>
+      <span class="wordmark"><b>Be</b>Alerted</span> <small>ba-status</small>
+    </a>
+    <div class="controls" id="controls"></div>
+  </header>
+  <main id="main" tabindex="-1">
+    <noscript><p class="notice error">This page needs JavaScript.</p></noscript>
+  </main>
+  <footer class="footer">
+    <a href="https://bealerted.github.io/docs/">Documentation</a>
+    <a href="https://github.com/bealerted/bealerted">Source code</a>
+    <a href="https://github.com/bealerted/bealerted/issues">Create an issue</a>
+    <span id="version"></span>
+  </footer>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

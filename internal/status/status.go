@@ -1,5 +1,6 @@
 // Package status is ba-status: a page for the customers, with the state of the products that the
-// alerts of one or several bealerted give. It never shows the alerts.
+// alerts of one or several bealerted give. It never shows the alerts. Another page lets the team
+// correct it.
 package status
 
 import (
@@ -7,6 +8,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"html/template"
 	"net/http"
 	"slices"
@@ -17,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/storage"
 	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/web"
 )
@@ -35,7 +38,11 @@ Commands:
 // Path is the address of the page.
 const Path = "/ba-status/"
 
-const apiPath = "/api/ba-status/v1/"
+const (
+	teamPath = Path + "team"
+	apiPath  = "/api/ba-status/v1/"
+	viewPath = apiPath + "status"
+)
 
 var (
 	//go:embed static
@@ -54,12 +61,23 @@ type status struct {
 	watcher *watch.Watcher
 	files   web.Files
 
+	// changing is held during a change of the corrections, which is written to the disk.
+	changing sync.Mutex
+	// storage is nil if nobody can correct the page.
+	storage     *storage.Directory
+	storagePath string
+
 	mu      sync.Mutex
 	current *Config
+	// known is what the servers tell.
+	known watch.State
+	// corrections are found by the name of the product. Some may be over.
+	corrections map[string]Correction
 	// states are the last ones, by the name of the product.
 	states map[string]string
 	// page and view are the answers, for people and for programs.
 	page, view web.File
+	team       TeamView
 }
 
 func newStatus(host program.Host) program.Service[*Config] {
@@ -70,6 +88,9 @@ func newStatus(host program.Host) program.Service[*Config] {
 
 // Update implements program.Service.
 func (s *status) Update(ctx context.Context, c *Config) error {
+	if err := s.open(c); err != nil {
+		return err
+	}
 	return s.watcher.Update(ctx, c.Config, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -77,8 +98,34 @@ func (s *status) Update(ctx context.Context, c *Config) error {
 	})
 }
 
+// open reads the corrections at the start, if someone can log in to change them.
+func (s *status) open(c *Config) error {
+	switch {
+	case s.storagePath != "" && s.storagePath != c.StoragePath:
+		return errors.New("a restart is needed to change storage_path")
+	case s.storagePath != "" || c.Users == nil && s.Web.Users() == 0:
+		return nil
+	}
+	directory, err := storage.Open(c.StoragePath)
+	if err != nil {
+		return err
+	}
+	if _, err := directory.Read(correctionsFile, &s.corrections); err != nil {
+		return errors.Join(err, directory.Close())
+	}
+	s.storage, s.storagePath = directory, c.StoragePath
+	return nil
+}
+
 // Wait implements program.Service.
-func (s *status) Wait() { s.watcher.Wait() }
+func (s *status) Wait() {
+	s.watcher.Wait()
+	if s.storage != nil {
+		if err := s.storage.Close(); err != nil {
+			s.Log.Error("the storage is not closed", "error", err)
+		}
+	}
+}
 
 // Metrics implements program.Service.
 func (s *status) Metrics(prefix string) prometheus.Collector { return s.watcher.Metrics(prefix) }
@@ -102,28 +149,41 @@ type ProductView struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
-// render writes the answers once for everyone. The watcher calls it at each read of a server, even
-// one that fails, so the delays need no other clock.
+// render uses what the servers tell. The watcher calls it at each read of a server, even one that
+// fails, so the delays and the end of the corrections need no other clock.
 func (s *status) render(state watch.State) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.known = state
+	s.write()
+}
+
+// write makes the answers once for everyone. The lock must be held.
+func (s *status) write() {
 	c := s.current
 	now := time.Now()
 	view := View{Title: c.Page.Title, State: Operational, Products: []ProductView{}}
+	team := TeamView{Version: s.Version, Title: c.Page.Title, Products: []TeamProduct{}}
 	states := map[string]string{}
 	for i := range c.Products {
 		p := &c.Products[i]
-		r := p.evaluate(state, now)
+		r := p.evaluate(s.known, now)
+		member := TeamProduct{Computed: r.state, Cause: r.cause}
+		if correction, exists := s.corrections[p.Name]; exists && !correction.over(now) {
+			r, member.Correction = correction.apply(r), &correction
+		}
 		if before := s.states[p.Name]; before != "" && before != r.state {
-			s.Log.Info("the state of a product changes", "product", p.Name, "before", before, "after", r.state, "cause", r.cause)
+			s.Log.Info("the state of a product changes", "product", p.Name, "before", watch.OneLine(before), "after", watch.OneLine(r.state), "cause", watch.OneLine(r.cause))
 		}
 		states[p.Name] = r.state
-		view.Products = append(view.Products, ProductView{p.Name, p.Title, p.Description, r.state, r.since.UTC().Truncate(time.Second)})
+		member.ProductView = ProductView{p.Name, p.Title, p.Description, r.state, r.since.UTC().Truncate(time.Second)}
+		view.Products = append(view.Products, member.ProductView)
+		team.Products = append(team.Products, member)
 		if slices.Index(worst, r.state) < slices.Index(worst, view.State) {
 			view.State = r.state
 		}
 	}
-	s.states = states
+	s.states, s.team = states, team
 	data, err := json.Marshal(view)
 	var page bytes.Buffer
 	if err == nil {
@@ -155,23 +215,33 @@ func around(text string) []string {
 	return []string{before, after}
 }
 
-// Public implements program.Service: a password may still protect the metrics.
+// Public implements program.Service: a password may still protect the metrics and the page of the
+// team.
 func (s *status) Public(r *http.Request) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := r.URL.Path
-	return s.current.Page.Public && (path == "/" || strings.HasPrefix(path+"/", Path) || strings.HasPrefix(path, apiPath))
+	return s.current.Page.Public && (path == "/" || path == viewPath || strings.HasPrefix(path+"/", Path) && path != teamPath)
 }
+
+// Private implements program.Closed: with accounts, the files of the page are open, but this one
+// has the state of the products.
+func (s *status) Private(r *http.Request) bool { return r.URL.Path == Path && !s.Public(r) }
 
 // Handle implements program.Service.
 func (s *status) Handle(mux *http.ServeMux) {
 	mux.Handle("GET /{$}", web.Redirect(Path))
 	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
 	mux.HandleFunc("GET "+Path+"{$}", s.serve(func() web.File { return s.page }))
-	mux.HandleFunc("GET "+apiPath+"status", s.serve(func() web.File { return s.view }))
+	mux.HandleFunc("GET "+viewPath, s.serve(func() web.File { return s.view }))
 	mux.HandleFunc("GET "+Path+"{name}", func(w http.ResponseWriter, r *http.Request) {
 		s.files.Serve(w, r, r.PathValue("name"), "'none'")
 	})
+	mux.HandleFunc("GET "+teamPath, func(w http.ResponseWriter, r *http.Request) { s.files.Serve(w, r, "team.html", "'none'") })
+	mux.HandleFunc("GET "+apiPath+"session", s.session)
+	mux.HandleFunc("GET "+apiPath+"team", s.showTeam)
+	mux.HandleFunc("PUT "+apiPath+"corrections/{product}", s.correct)
+	mux.HandleFunc("DELETE "+apiPath+"corrections/{product}", s.correct)
 }
 
 func (s *status) serve(current func() web.File) http.HandlerFunc {
