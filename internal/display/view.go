@@ -7,8 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/prometheus/common/model"
-
 	"github.com/bealerted/bealerted/internal/watch"
 )
 
@@ -68,11 +66,7 @@ func (s *Selection) wants(a *watch.Alert) bool {
 	if s.MinLevel != "" && (a.Level == "" || slices.Index(watch.Levels, a.Level) > slices.Index(watch.Levels, s.MinLevel)) {
 		return false
 	}
-	set := make(model.LabelSet, len(a.Labels))
-	for name, value := range a.Labels {
-		set[model.LabelName(name)] = model.LabelValue(value)
-	}
-	return s.Matchers.Matches(set)
+	return a.Matches(s.Matchers)
 }
 
 // view returns what the screen shows, without the version.

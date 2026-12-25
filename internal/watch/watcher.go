@@ -15,6 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/common/model"
 )
 
 // Levels are those of the label level of bealerted, from the most serious one. The other words
@@ -58,6 +61,15 @@ type Alert struct {
 	// Outdated tells that none of the servers with this alert answers now.
 	Outdated bool          `json:"outdated"`
 	Servers  []AlertServer `json:"servers"`
+}
+
+// Matches tells whether all the matchers match the labels of the alert.
+func (a *Alert) Matches(matchers labels.Matchers) bool {
+	set := make(model.LabelSet, len(a.Labels))
+	for name, value := range a.Labels {
+		set[model.LabelName(name)] = model.LabelValue(value)
+	}
+	return matchers.Matches(set)
 }
 
 // AlertServer is what one server tells of an alert.

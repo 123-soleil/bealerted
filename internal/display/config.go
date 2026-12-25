@@ -12,7 +12,6 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
-	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -146,19 +145,7 @@ func selection(p *document.Parser, n *yaml.Node, what string, s *Selection, othe
 	if p.Required(n, found, "name", s.Name) && !validName.MatchString(s.Name) {
 		p.Errorf(found["name"], "invalid name, want lowercase letters, digits, - and _: it is in the address")
 	}
-	for _, item := range p.Items(matchers, "matchers") {
-		var text string
-		if err := item.Decode(&text); err != nil {
-			p.FieldError(item, "matchers", err)
-			continue
-		}
-		list, err := alertmanager.ParseMatchers(text)
-		if err != nil {
-			p.Errorf(item, "invalid matchers: %w", err)
-			continue
-		}
-		s.Matchers = append(s.Matchers, list...)
-	}
+	s.Matchers = watch.Matchers(p, matchers)
 	if s.MinLevel != "" && !slices.Contains(watch.Levels, s.MinLevel) {
 		p.Errorf(found["min_level"], "invalid min_level, want %s", strings.Join(watch.Levels, ", "))
 	}

@@ -9,8 +9,10 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/alertmanager/pkg/labels"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
 )
@@ -96,6 +98,25 @@ func GroupBy(p *document.Parser, n *yaml.Node) []string {
 		names = append(names, name)
 	}
 	return names
+}
+
+// Matchers reads a list of matchers, in the format of Alertmanager. All of them must match.
+func Matchers(p *document.Parser, n *yaml.Node) labels.Matchers {
+	var all labels.Matchers
+	for _, item := range p.Items(n, "matchers") {
+		var text string
+		if err := item.Decode(&text); err != nil {
+			p.FieldError(item, "matchers", err)
+			continue
+		}
+		list, err := alertmanager.ParseMatchers(text)
+		if err != nil {
+			p.Errorf(item, "invalid matchers: %w", err)
+			continue
+		}
+		all = append(all, list...)
+	}
+	return all
 }
 
 // Check creates the clients of the servers, to find what cannot work, such as a missing

@@ -55,7 +55,7 @@ another program of the package.
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
-| `ba-status` | Public status page of your products, driven by the alerts | Planned |
+| `ba-status` | Public status page of your products, driven by the alerts | [In development](#ba-status) |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
 
@@ -306,6 +306,62 @@ docker compose -f ba-incident.yml run --rm ba-incident backups --config /etc/ba-
 docker compose -f ba-incident.yml run --rm ba-incident restore --config /etc/ba-incident/ba-incident.yml <backup>
 docker compose -f ba-incident.yml up -d
 ```
+
+### ba-status
+
+A page for your customers, on the internet or on your own network, with the state of your products.
+It is in development: it is not in a published version yet.
+
+```yaml
+# ba-status.yml
+servers: # as for ba-dashboard
+  - { name: paris, url: "http://localhost:8880" }
+products:
+  - name: shop # for the API and the logs
+    title: Online shop # for the customers
+    description: Orders and payments # optional
+    delay: 5m # how long an alert must last to change the state, 5m by default
+    unavailable: # one element is enough, and all its matchers must match
+      - matchers: [alertname="ShopDown"]
+      - matchers: [alertname="NetworkDown", 'site=~"paris|lyon"']
+    degraded:
+      - matchers: [alertname="ShopSlow"]
+    servers: [paris] # optional: only these ones know the product
+page: # optional
+  title: Example status
+  public: true # by default: no password for the page, even if web has some
+  language: fr # for the dates; the texts below are in English by default
+  texts:
+    operational: Opérationnel
+    degraded: Dégradé
+    unavailable: Indisponible
+    unknown: Inconnu
+    all_operational: Tous les services fonctionnent
+    some_degraded: Certains services sont dégradés
+    some_unavailable: Certains services sont indisponibles
+    some_unknown: L'état de certains services est inconnu
+    since: depuis le {time}
+    outdated: Cette page n'est plus à jour depuis le {time}.
+web:
+  listen: localhost:8884
+```
+
+```sh
+ba-status check --config ba-status.yml # also counts the texts that are still in English
+ba-status run --config ba-status.yml # then open http://localhost:8884
+```
+
+- The customers never see the alerts, their labels, the names of the servers or an error. The log of
+  ba-status tells which alert changed the state of a product.
+- Muted alerts count: a silence stops the notifications, not the problem of the customers.
+- The page never says that all is well when a server does not answer. After the delay of the product,
+  its state is unknown, unless an alert that was there before the outage tells more.
+- The delay starts when the alert does. For a bealerted that only evaluates rules, without a `route`,
+  that is when the condition became true, so the `for` of the rule is a part of it.
+- The page works without JavaScript, which only keeps it up to date every 30 seconds and shows the
+  times of the customer. `/api/ba-status/v1/status` gives the same as JSON.
+- On the internet, only let your proxy reach `/ba-status/` and `/api/ba-status/`, or set
+  `basic_auth_users` in `web`: `/metrics` has the names of the servers.
 
 ## Fully open source
 

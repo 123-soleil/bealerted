@@ -22,16 +22,23 @@ const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src
 var shared embed.FS
 
 var types = map[string]string{
-	".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
+	".html": "text/html; charset=utf-8", ".json": "application/json", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml",
 }
 
-type file struct {
+// File is an answer that is the same for everyone.
+type File struct {
 	content     []byte
 	etag, class string
 }
 
+// NewFile returns a file with a content. The extension, such as .html, gives its type.
+func NewFile(extension string, content []byte) File {
+	sum := sha256.Sum256(content)
+	return File{content, `"` + hex.EncodeToString(sum[:8]) + `"`, types[extension]}
+}
+
 // Files are those of an interface, by name.
-type Files map[string]file
+type Files map[string]File
 
 // NewFiles returns the files of the directory static, and the shared ones.
 func NewFiles(own embed.FS) Files {
@@ -46,8 +53,7 @@ func NewFiles(own embed.FS) Files {
 			if err != nil {
 				panic(err)
 			}
-			sum := sha256.Sum256(content)
-			files[entry.Name()] = file{content, `"` + hex.EncodeToString(sum[:8]) + `"`, types[path.Ext(entry.Name())]}
+			files[entry.Name()] = NewFile(path.Ext(entry.Name()), content)
 		}
 	}
 	return files
@@ -69,6 +75,11 @@ func (files Files) Serve(w http.ResponseWriter, r *http.Request, name, sites str
 		http.NotFound(w, r)
 		return
 	}
+	f.Serve(w, r, sites)
+}
+
+// Serve is the same for a single file.
+func (f File) Serve(w http.ResponseWriter, r *http.Request, sites string) {
 	for header, value := range map[string]string{
 		"Content-Type": f.class, "ETag": f.etag, "Content-Security-Policy": policy + sites, "X-Content-Type-Options": "nosniff",
 		"Referrer-Policy": "no-referrer",

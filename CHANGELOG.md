@@ -3,6 +3,12 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- `ba-status`, in development: a page for your customers with the state of each product, operational,
+  degraded or unavailable, that the alerts of one or several bealerted give. It never shows the alerts,
+  waits for a delay before it changes, says when the state is unknown, and can be translated.
+
 ## 0.10.0 - 2026-12-25
 
 `ba-incident`, the fourth of the
