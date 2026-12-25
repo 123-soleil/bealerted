@@ -22,12 +22,26 @@ contents:
   - src: bin/ba-dashboard
     dst: /usr/bin/ba-dashboard
     file_info: { mode: 0755 }
+  - src: deploy/systemd/ba-dashboard.service
+    dst: /usr/lib/systemd/system/ba-dashboard.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/ba-dashboard.conf
+    dst: /usr/lib/sysusers.d/ba-dashboard.conf
+    file_info: { mode: 0644 }
+  - dst: /etc/ba-dashboard
+    type: dir
+    file_info: { mode: 0755 }
   - src: LICENSE
     dst: /usr/share/doc/ba-utils/copyright
     file_info: { mode: 0644 }
   - src: bin/THIRD_PARTY_LICENSES.ba-utils
     dst: /usr/share/doc/ba-utils/THIRD_PARTY_LICENSES
     file_info: { mode: 0644 }
+
+scripts:
+  postinstall: packaging/ba-utils-postinstall.sh
+  preremove: packaging/ba-utils-preremove.sh
+  postremove: packaging/postremove.sh
 
 overrides:
   deb:

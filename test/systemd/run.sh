@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks the Debian package under a real systemd. It installs the package and removes it:
+# Checks the Debian packages under a real systemd. It installs the packages and removes them:
 # run it as root on a machine that can be thrown away, such as a runner of the CI.
 #
 #   sudo test/systemd/run.sh <package of bealerted> <package of ba-utils>
@@ -9,15 +9,19 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
 
 step "Install"
-apt-get install -y "$PACKAGE" "$UTILS"
+apt-get install -y "$UTILS"
+[ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
+id ba-dashboard
+if systemctl is-active --quiet ba-dashboard; then fail "ba-dashboard starts without a configuration"; fi
+apt-get install -y "$PACKAGE"
 id bealerted
 if systemctl is-active --quiet bealerted; then fail "it starts without a configuration"; fi
 
@@ -47,19 +51,41 @@ systemctl reload bealerted
 wait_for "new configuration" reloaded after
 [ "$(systemctl show -p MainPID --value bealerted)" = "$pid" ] || fail "it restarted"
 
+step "ba-dashboard"
+DASHBOARD_SOCKET=/run/ba-dashboard/ba-dashboard.sock
+dashboard_configuration here "unix://$SOCKET" >"$WORK/ba-dashboard.yml"
+install -m 0640 -g ba-dashboard "$WORK/ba-dashboard.yml" /etc/ba-dashboard/ba-dashboard.yml
+usermod -aG bealerted ba-dashboard # For the socket of bealerted.
+systemctl enable --now ba-dashboard
+wait_for "the alert is on the page" shows '"alertname":"Muted"'
+dashboard=$(systemctl show -p MainPID --value ba-dashboard)
+[ "$(ps -o user= -p "$dashboard")" = ba-dashboard ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$dashboard/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$DASHBOARD_SOCKET" http://localhost/-/healthy
+systemd-analyze security ba-dashboard --no-pager | tail -1
+sed -i 's/name: here/name: renamed/' /etc/ba-dashboard/ba-dashboard.yml
+systemctl reload ba-dashboard
+wait_for "new configuration of ba-dashboard" shows '"renamed"'
+[ "$(systemctl show -p MainPID --value ba-dashboard)" = "$dashboard" ] || fail "ba-dashboard restarted"
+
 step "Upgrade"
-apt-get install -y --reinstall "$PACKAGE"
+apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
 [ "$(systemctl show -p MainPID --value bealerted)" != "$pid" ] || fail "the old version still runs"
 grep -q '^# Changed$' /etc/default/bealerted || fail "the settings are lost"
 wait_for "the silence remains" silenced
+wait_for "ba-dashboard still answers" shows '"renamed"'
+[ "$(systemctl show -p MainPID --value ba-dashboard)" != "$dashboard" ] || fail "the old version of ba-dashboard still runs"
 sleep 3
 notifications 1
 
 step "Remove"
 apt-get remove -y ba-utils
+if systemctl is-active --quiet ba-dashboard; then fail "ba-dashboard still runs"; fi
+if systemctl is-enabled --quiet ba-dashboard 2>/dev/null; then fail "ba-dashboard is still enabled"; fi
+[ -e /etc/ba-dashboard/ba-dashboard.yml ] || fail "the configuration of ba-dashboard is lost"
 healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
 [ -e /var/lib/bealerted/data/silences.json ] || fail "the state is lost"
-echo "ok: the package works"
+echo "ok: the packages work"

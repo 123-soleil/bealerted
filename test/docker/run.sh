@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Checks the image the way the documentation runs it: without privileges, on a read-only
+# Checks the images the way the documentation runs them: without privileges, on a read-only
 # system. It needs Docker, curl and python3.
 #
-#   test/docker/run.sh <image>
+#   test/docker/run.sh <image of bealerted> <image of ba-dashboard>
 set -euo pipefail
 
-IMAGE=${1:?usage: run.sh <image>}
+IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard>}
+DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard>}
 NAME=bealerted-image-test
+DASHBOARD_NAME=ba-dashboard-image-test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { docker logs "$NAME"; }
-trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; }
+trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
@@ -18,6 +20,8 @@ version=$(docker run --rm "$IMAGE" --version)
 [ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
+[ "$(docker run --rm "$DASHBOARD_IMAGE" --version)" = "ba-dashboard ${version#* }" ] || fail "ba-dashboard has another version"
+[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$DASHBOARD_IMAGE")" = "${version#* } 65532:65532" ] || fail "wrong version or user of ba-dashboard"
 
 step "Start"
 mkdir "$WORK/config"
@@ -48,8 +52,24 @@ mv "$WORK/config/new" "$WORK/config/bealerted.yml"
 docker kill -s HUP "$NAME" >/dev/null
 wait_for "new configuration" reloaded after
 
+step "ba-dashboard"
+mkdir "$WORK/dashboard"
+chmod 0755 "$WORK/dashboard"
+dashboard_configuration here "http://127.0.0.1:18880" >"$WORK/dashboard/ba-dashboard.yml"
+chmod 0644 "$WORK/dashboard/ba-dashboard.yml"
+docker run -d --name "$DASHBOARD_NAME" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+	-v "$WORK/dashboard:/etc/ba-dashboard:ro" "$DASHBOARD_IMAGE" >/dev/null
+wait_for "the alert is on the page" shows '"alertname":"Muted"'
+dashboard_configuration renamed "http://127.0.0.1:18880" >"$WORK/dashboard/new"
+chmod 0644 "$WORK/dashboard/new"
+mv "$WORK/dashboard/new" "$WORK/dashboard/ba-dashboard.yml"
+docker kill -s HUP "$DASHBOARD_NAME" >/dev/null
+wait_for "new configuration of ba-dashboard" shows '"renamed"'
+
 step "Stop"
-docker stop -t 60 "$NAME" >/dev/null
-code=$(docker inspect --format '{{.State.ExitCode}}' "$NAME")
-[ "$code" = 0 ] || fail "exit code $code"
-echo "ok: the image works"
+for name in "$DASHBOARD_NAME" "$NAME"; do
+	docker stop -t 60 "$name" >/dev/null
+	code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
+	[ "$code" = 0 ] || fail "exit code $code of $name"
+done
+echo "ok: the images work"

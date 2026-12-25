@@ -61,7 +61,7 @@ another program of the package.
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
-also has `ba-tool`.
+also has `ba-tool`, and `ba-dashboard` has its own, `ghcr.io/bealerted/ba-dashboard`.
 
 ### ba-dashboard
 
@@ -88,6 +88,18 @@ web:
 ba-dashboard check --config ba-dashboard.yml
 ba-dashboard run --config ba-dashboard.yml # then open http://localhost:8881
 ```
+
+The package has a service, which reads `/etc/ba-dashboard/ba-dashboard.yml`. This file must be
+readable by the user `ba-dashboard`, and only by it if it has passwords:
+
+```sh
+sudo install -m 0640 -g ba-dashboard ba-dashboard.yml /etc/ba-dashboard/
+sudo systemctl enable --now ba-dashboard
+sudo usermod -aG bealerted ba-dashboard # only to use the Unix socket of bealerted, then restart
+```
+
+In the image, the file has the same path, and needs `listen: ":8881"`: see the
+[example for Docker Compose](deploy/docker/ba-dashboard.yml).
 
 - An Alertmanager works too, and a bealerted that only evaluates rules.
 - If a server no longer answers, the page says it and keeps its last alerts: an outage never looks

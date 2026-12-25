@@ -173,13 +173,19 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build for every platform of the releases
-        run: docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 .
+        run: |
+          for target in bealerted ba-dashboard; do
+            docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 --target $target .
+          done
 
-      - name: Build the image to test
-        run: docker buildx build --load -t bealerted:test --build-arg VERSION=ci .
+      - name: Build the images to test
+        run: |
+          for target in bealerted ba-dashboard; do
+            docker buildx build --load -t $target:test --target $target --build-arg VERSION=ci .
+          done
 
-      - name: Run it like the documentation
-        run: test/docker/run.sh bealerted:test
+      - name: Run them like the documentation
+        run: test/docker/run.sh bealerted:test ba-dashboard:test
 
   package:
     name: Packages
@@ -201,7 +207,7 @@ jobs:
         run: make build licenses package
 
       - name: Install the RPM package
-        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && bealerted version && ba-tool version && ba-dashboard version'
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && id ba-dashboard && bealerted version && ba-tool version && ba-dashboard version'
 
       # The runner has a real systemd.
       - name: Install, upgrade and remove the Debian package
