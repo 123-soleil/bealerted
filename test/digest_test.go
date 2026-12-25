@@ -26,11 +26,11 @@ import (
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/config"
-	"github.com/bealerted/bealerted/internal/recap"
+	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/service"
 )
 
-func TestRecapSchedule(t *testing.T) {
+func TestDigestSchedule(t *testing.T) {
 	const layout = "2006-01-02 15:04 MST"
 	for _, tt := range []struct{ schedule, zone, after, want string }{
 		{"0 8 * * *", "UTC", "2026-12-25 08:00 UTC", "2026-12-26 08:00 UTC, 2026-12-27 08:00 UTC"},
@@ -64,7 +64,7 @@ func TestRecapSchedule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := recap.ParseSchedule(tt.schedule, zone)
+		s, err := digest.ParseSchedule(tt.schedule, zone)
 		if err != nil {
 			t.Errorf("%q: %v", tt.schedule, err)
 			continue
@@ -96,13 +96,13 @@ func TestRecapSchedule(t *testing.T) {
 		"*/0 * * * *": "invalid step", "*/x * * * *": "invalid step", "5-1 * * * *": "its end is before", "1, * * * *": "minute: invalid", "-1 * * * *": "minute: invalid",
 		"0 0 30 2 *": "never happens", "TZ=UTC 0 0 * * *": "want 5 fields",
 	} {
-		if _, err := recap.ParseSchedule(text, time.UTC); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := digest.ParseSchedule(text, time.UTC); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: error %v, want %q", text, err, want)
 		}
 	}
 }
 
-const recapRouting = `
+const digestRouting = `
 route: {receiver: ops}
 receivers:
   - name: ops
@@ -112,25 +112,25 @@ receivers:
   - name: nobody
 `
 
-// recapTest runs recaps in a simulated time, and describes what is sent.
-type recapTest struct {
+// digestTest runs digests in a simulated time, and describes what is sent.
+type digestTest struct {
 	t       *testing.T
 	history *historyTest
 	mu      sync.Mutex
 	sent    []string
-	last    recap.Message
+	last    digest.Message
 	// fail gives the error of a channel. It may be nil.
 	fail func(ctx context.Context, channel string) error
 }
 
-func newRecapTest(t *testing.T) *recapTest {
+func newDigestTest(t *testing.T) *digestTest {
 	t.Helper()
-	return &recapTest{t: t, history: openHistory(t, "")}
+	return &digestTest{t: t, history: openHistory(t, "")}
 }
 
-func (r *recapTest) target(text string) recap.Target {
+func (r *digestTest) target(text string) digest.Target {
 	r.t.Helper()
-	c, err := config.Parse("c.yml", []byte(recapRouting+text))
+	c, err := config.Parse("c.yml", []byte(digestRouting+text))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -138,10 +138,10 @@ func (r *recapTest) target(text string) recap.Target {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if err := c.CheckRecaps(routing, 90*24*time.Hour); err != nil {
+	if err := c.CheckDigests(routing, 90*24*time.Hour); err != nil {
 		r.t.Fatal(err)
 	}
-	return recap.Target{Recaps: c.Recaps, Routing: routing, ExternalURL: &url.URL{Scheme: "http", Host: "ba"}, Send: func(ctx context.Context, receiver string, channel alertmanager.Channel, m recap.Message) error {
+	return digest.Target{Digests: c.Digests, Routing: routing, ExternalURL: &url.URL{Scheme: "http", Host: "ba"}, Send: func(ctx context.Context, receiver string, channel alertmanager.Channel, m digest.Message) error {
 		r.mu.Lock()
 		fail := r.fail
 		r.mu.Unlock()
@@ -159,22 +159,22 @@ func (r *recapTest) target(text string) recap.Target {
 	}}
 }
 
-func (r *recapTest) setFail(fail func(ctx context.Context, channel string) error) {
+func (r *digestTest) setFail(fail func(ctx context.Context, channel string) error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.fail = fail
 }
 
-func (r *recapTest) runner(changes ...func(o *recap.Options)) *recap.Runner {
-	o := recap.Options{History: r.history, Changed: func() {}, Log: slog.New(slog.DiscardHandler)}
+func (r *digestTest) runner(changes ...func(o *digest.Options)) *digest.Runner {
+	o := digest.Options{History: r.history, Changed: func() {}, Log: slog.New(slog.DiscardHandler)}
 	for _, change := range changes {
 		change(&o)
 	}
-	return recap.NewRunner(o)
+	return digest.NewRunner(o)
 }
 
 // want checks what was sent since the last call, in any order.
-func (r *recapTest) want(want ...string) {
+func (r *digestTest) want(want ...string) {
 	r.t.Helper()
 	time.Sleep(2 * time.Second)
 	synctest.Wait()
@@ -188,11 +188,11 @@ func (r *recapTest) want(want ...string) {
 }
 
 // The simulated time starts on 1 January 2000 at midnight, UTC.
-func TestRecapRun(t *testing.T) {
+func TestDigestRun(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRecapTest(t)
+		r := newDigestTest(t)
 		runner := r.runner()
-		runner.Update(r.target("recaps: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}, {name: quiet, schedule: '0 9 * * *', timezone: UTC, receiver: ops, period: 24h, send_empty: false}]"))
+		runner.Update(r.target("digests: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}, {name: quiet, schedule: '0 9 * * *', timezone: UTC, receiver: ops, period: 24h, send_empty: false}]"))
 		stop := runInBackground(runner.Run)
 		time.Sleep(7*time.Hour + 59*time.Minute)
 		r.want()
@@ -219,12 +219,12 @@ func TestRecapRun(t *testing.T) {
 			t.Errorf("results = %v, %v", results, err)
 		}
 		r.want("02T09:00 ops webhook[0]: quiet: 2 alerts, 1 still firing", "02T09:00 ops webhook[1]: quiet: 2 alerts, 1 still firing")
-		if _, err := runner.SendNow(t.Context(), "absent"); !errors.Is(err, recap.ErrUnknown) {
+		if _, err := runner.SendNow(t.Context(), "absent"); !errors.Is(err, digest.ErrUnknown) {
 			t.Errorf("error = %v", err)
 		}
 
 		// Another configuration, with the same time for one of them.
-		runner.Update(r.target("recaps: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 1h}, {name: new, schedule: '0 10 * * *', timezone: UTC, receiver: ops, period: 1h}]"))
+		runner.Update(r.target("digests: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 1h}, {name: new, schedule: '0 10 * * *', timezone: UTC, receiver: ops, period: 1h}]"))
 		time.Sleep(24 * time.Hour)
 		r.want("02T10:00 ops webhook[0]: new: 1 alert, 1 still firing", "02T10:00 ops webhook[1]: new: 1 alert, 1 still firing",
 			"03T08:00 ops webhook[0]: daily: 1 alert, 1 still firing", "03T08:00 ops webhook[1]: daily: 1 alert, 1 still firing")
@@ -234,11 +234,11 @@ func TestRecapRun(t *testing.T) {
 	})
 }
 
-func TestRecapRestart(t *testing.T) {
+func TestDigestRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRecapTest(t)
-		const daily = "recaps: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}]"
-		var saved []recap.Run
+		r := newDigestTest(t)
+		const daily = "digests: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}]"
+		var saved []digest.Run
 		start := func(text string) func() {
 			runner := r.runner()
 			runner.Restore(saved)
@@ -316,14 +316,14 @@ func TestRecapRestart(t *testing.T) {
 }
 
 // Two instances share what they sent, as in a cluster.
-func TestRecapCluster(t *testing.T) {
+func TestDigestCluster(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRecapTest(t)
-		list := make([]*recap.Runner, 2)
+		r := newDigestTest(t)
+		list := make([]*digest.Runner, 2)
 		var connected atomic.Bool
 		connected.Store(true)
 		for i := range list {
-			list[i] = r.runner(func(o *recap.Options) {
+			list[i] = r.runner(func(o *digest.Options) {
 				o.Turn = func(ctx context.Context) error {
 					select {
 					case <-time.After(time.Duration(i) * 15 * time.Second):
@@ -339,7 +339,7 @@ func TestRecapCluster(t *testing.T) {
 					}
 				}
 			})
-			list[i].Update(r.target("recaps: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}, {name: quiet, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h, send_empty: false}]"))
+			list[i].Update(r.target("digests: [{name: daily, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h}, {name: quiet, schedule: '0 8 * * *', timezone: UTC, receiver: ops, period: 24h, send_empty: false}]"))
 		}
 		stops := []func(){runInBackground(list[0].Run), runInBackground(list[1].Run)}
 		time.Sleep(9 * time.Hour)
@@ -390,29 +390,29 @@ func TestRecapCluster(t *testing.T) {
 	})
 }
 
-func TestRecapMerge(t *testing.T) {
-	r := newRecapTest(t)
+func TestDigestMerge(t *testing.T) {
+	r := newDigestTest(t)
 	runner := r.runner()
 	at := time.Now().Add(-time.Hour).Truncate(time.Second)
-	run := func(at time.Time, finished bool, channels map[string]recap.Result) recap.Run {
-		return recap.Run{Name: "daily", Schedule: "0 8 * * * UTC", Since: at.Add(-24 * time.Hour), At: at, Finished: finished, Channels: channels}
+	run := func(at time.Time, finished bool, channels map[string]digest.Result) digest.Run {
+		return digest.Run{Name: "daily", Schedule: "0 8 * * * UTC", Since: at.Add(-24 * time.Hour), At: at, Finished: finished, Channels: channels}
 	}
-	failed, sent := recap.Result{Error: "refused"}, recap.Result{SentAt: at.Add(time.Second)}
-	runner.Restore([]recap.Run{run(at, true, map[string]recap.Result{"webhook[0]": failed, "webhook[1]": sent})})
+	failed, sent := digest.Result{Error: "refused"}, digest.Result{SentAt: at.Add(time.Second)}
+	runner.Restore([]digest.Run{run(at, true, map[string]digest.Result{"webhook[0]": failed, "webhook[1]": sent})})
 	for i, step := range []struct {
-		run    recap.Run
+		run    digest.Run
 		merged bool
 		want   string
 	}{
-		{run(at.Add(-24*time.Hour), true, map[string]recap.Result{"webhook[0]": sent}), false, "[refused ] true"}, // Too old.
-		{run(at, false, map[string]recap.Result{"webhook[1]": failed}), false, "[refused ] true"},
-		{run(at, false, map[string]recap.Result{"webhook[0]": sent}), true, "[ ] true"},
-		{run(at, false, map[string]recap.Result{"webhook[0]": sent}), false, "[ ] true"}, // Known.
-		{recap.Run{Name: "other", At: at}, false, "[ ] true"},
-		{run(at.Add(24*time.Hour), false, map[string]recap.Result{"webhook[0]": failed}), true, "[refused] false"},
+		{run(at.Add(-24*time.Hour), true, map[string]digest.Result{"webhook[0]": sent}), false, "[refused ] true"}, // Too old.
+		{run(at, false, map[string]digest.Result{"webhook[1]": failed}), false, "[refused ] true"},
+		{run(at, false, map[string]digest.Result{"webhook[0]": sent}), true, "[ ] true"},
+		{run(at, false, map[string]digest.Result{"webhook[0]": sent}), false, "[ ] true"}, // Known.
+		{digest.Run{Name: "other", At: at}, false, "[ ] true"},
+		{run(at.Add(24*time.Hour), false, map[string]digest.Result{"webhook[0]": failed}), true, "[refused] false"},
 	} {
 		_, before := runner.Since(0)
-		merged := runner.Merge([]recap.Run{step.run})
+		merged := runner.Merge([]digest.Run{step.run})
 		runs, after := runner.Since(0)
 		var errs []string
 		for _, name := range slices.Sorted(maps.Keys(runs[0].Channels)) {
@@ -424,10 +424,10 @@ func TestRecapMerge(t *testing.T) {
 	}
 }
 
-const pastRecap = `{"version": 1, "savedAt": "2020-06-01T00:00:00Z", "data": [{"name": "yearly", "schedule": "0 0 1 1 * UTC", "since": "2020-06-01T00:00:00Z", "alerts": 0}]}`
+const pastDigest = `{"version": 1, "savedAt": "2020-06-01T00:00:00Z", "data": [{"name": "yearly", "schedule": "0 0 1 1 * UTC", "since": "2020-06-01T00:00:00Z", "alerts": 0}]}`
 
-// Real instances, all of which missed a recap while they were stopped.
-func TestRecapMembers(t *testing.T) {
+// Real instances, all of which missed a digest while they were stopped.
+func TestDigestMembers(t *testing.T) {
 	t.Parallel()
 	m := newMembers(t, 3, func(_ int, o *service.Options) {
 		o.HistoryRetention = 24 * time.Hour
@@ -436,8 +436,8 @@ func TestRecapMembers(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, content := range map[string]string{
-			filepath.Join(o.Storage, "recaps.json"): pastRecap,
-			filepath.Join(dir, "b.yml"):             "recaps: [{name: yearly, schedule: '0 0 1 1 *', timezone: UTC, receiver: ops, period: 1h}]\n",
+			filepath.Join(o.Storage, "digests.json"): pastDigest,
+			filepath.Join(dir, "b.yml"):              "digests: [{name: yearly, schedule: '0 0 1 1 *', timezone: UTC, receiver: ops, period: 1h}]\n",
 		} {
 			if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
 				t.Fatal(err)
@@ -447,55 +447,55 @@ func TestRecapMembers(t *testing.T) {
 	})
 	m.connected(3)
 	for _, r := range m.list {
-		waitForLong(t, "recap", func() bool { l := r.recaps(); return l[0].Last != nil && l[0].Last.State == "sent" })
-		waitFor(t, "recap in the file", func() bool {
-			content, err := os.ReadFile(filepath.Join(r.dir, "state", "recaps.json"))
+		waitForLong(t, "digest", func() bool { l := r.digests(); return l[0].Last != nil && l[0].Last.State == "sent" })
+		waitFor(t, "digest in the file", func() bool {
+			content, err := os.ReadFile(filepath.Join(r.dir, "state", "digests.json"))
 			return err == nil && strings.Contains(string(content), `"sentAt"`)
 		})
 	}
 	time.Sleep(3 * time.Second) // The turns of all.
 	if got := len(m.server.all()); got != 1 {
-		t.Errorf("%d recaps are sent, want 1", got)
+		t.Errorf("%d digests are sent, want 1", got)
 		for i, r := range m.list {
 			t.Logf("instance %d:\n%s", i, r.logs)
 		}
 	}
 
-	// An instance of an older version does not ask for the recaps: its request waits.
+	// An instance of an older version does not ask for the digests: its request waits.
 	var known struct {
 		ID       string
-		Position struct{ Silences, Notifications, Recaps uint64 }
+		Position struct{ Silences, Notifications, Digests uint64 }
 	}
 	m.list[0].getJSON("/api/cluster/v1/changes", &known)
-	if known.Position.Recaps != 0 {
+	if known.Position.Digests != 0 {
 		t.Errorf("position = %+v", known.Position)
 	}
 	query := fmt.Sprintf("/api/cluster/v1/changes?known=%s&silences=%d&notifications=%d&wait=300ms", known.ID, known.Position.Silences, known.Position.Notifications)
-	for more, waits := range map[string]bool{"": true, "&recaps=0": false} {
+	for more, waits := range map[string]bool{"": true, "&digests=0": false} {
 		start := time.Now()
 		status, body := m.list[0].request("GET", query+more)
 		if took := time.Since(start); status != 200 || took >= 300*time.Millisecond != waits || strings.Contains(body, `"yearly"`) == waits {
 			t.Errorf("%q: status %d after %s: %s", more, status, took, body)
 		}
 	}
-	if status, _ := m.list[0].request("GET", query+"&recaps=x"); status != 400 {
+	if status, _ := m.list[0].request("GET", query+"&digests=x"); status != 400 {
 		t.Errorf("status %d", status)
 	}
 }
 
-func TestRecapContent(t *testing.T) {
+func TestDigestContent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := newRecapTest(t)
+		r := newDigestTest(t)
 		for i, name := range []string{"Old", "Before", "During", "During", "During", "Long", "{{ evil }}<b>"} {
 			start := []time.Duration{0, 22 * time.Hour, 24 * time.Hour, 26 * time.Hour, 28 * time.Hour, time.Hour, 25 * time.Hour}[i]
 			end := []time.Duration{time.Hour, 24 * time.Hour, 25 * time.Hour, 27 * time.Hour, 29 * time.Hour, 1000 * time.Hour, 26 * time.Hour}[i]
 			r.history.add(name, start, end)
 		}
 		time.Sleep(47 * time.Hour)
-		preview := func(settings string) recap.Message {
+		preview := func(settings string) digest.Message {
 			t.Helper()
 			runner := r.runner()
-			runner.Update(r.target("recaps: [{name: d, schedule: '0 8 * * *', receiver: ops, period: 24h" + settings + "}]"))
+			runner.Update(r.target("digests: [{name: d, schedule: '0 8 * * *', receiver: ops, period: 24h" + settings + "}]"))
 			m, err := runner.Preview(t.Context(), "d")
 			if err != nil {
 				t.Fatal(err)
@@ -552,7 +552,7 @@ http://ba/#/history?from=2000-01-01T23%3A00%3A00Z&period=custom&to=2000-01-02T23
 	})
 }
 
-func TestRecapConfig(t *testing.T) {
+func TestDigestConfig(t *testing.T) {
 	const valid = "name: a, schedule: '0 8 * * *', receiver: ops, period: 24h"
 	for content, want := range map[string]string{
 		"{" + valid + "}": "",
@@ -561,28 +561,28 @@ func TestRecapConfig(t *testing.T) {
 		"{name: a, schedule: '0 8 * * *', period: 24h}":                          "receiver is required",
 		"{name: a, receiver: ops, period: 24h}":                                  "schedule is required",
 		"{name: a, schedule: '0 8 * * *', receiver: ops}":                        "period is required",
-		"{name: a, schedule: '0 8', receiver: ops, period: 1d}":                  `recap "a": invalid schedule: want 5 fields`,
+		"{name: a, schedule: '0 8', receiver: ops, period: 1d}":                  `digest "a": invalid schedule: want 5 fields`,
 		"{" + valid + ", timezone: Mars}":                                        `unknown timezone "Mars"`,
 		"{" + valid + ", matchers: ['=b']}":                                      "invalid matcher",
 		"{" + valid + ", group_by: []}":                                          "group_by must have",
 		"{" + valid + ", color: red}":                                            `unknown field "color"`,
 		"{" + valid + "}, {" + valid + "}":                                       "the name is used twice",
 		"{name: a, schedule: '0 8 * * *', receiver: ops, period: 1s}":            "period must be at least 1m",
-		"{name: a, schedule: '0 8 * * *', receiver: ops, period: 100d}":          `c.yml:8:10: recap "a": the period is longer than the history, which keeps the alerts for 90d`,
+		"{name: a, schedule: '0 8 * * *', receiver: ops, period: 100d}":          `c.yml:8:11: digest "a": the period is longer than the history, which keeps the alerts for 90d`,
 		"{name: a, schedule: '0 8 * * *', receiver: x, period: 1d}":              `unknown receiver "x"`,
-		"{name: a, schedule: '0 8 * * *', receiver: on-call, period: 1d}":        "has no channel for a recap",
-		"{name: a, schedule: '0 8 * * *', receiver: nobody, period: 1d}":         "has no channel for a recap",
+		"{name: a, schedule: '0 8 * * *', receiver: on-call, period: 1d}":        "has no channel for a digest",
+		"{name: a, schedule: '0 8 * * *', receiver: nobody, period: 1d}":         "has no channel for a digest",
 		"{" + valid + ", text: '{{ .Alert }}'}":                                  "invalid template in text",
 		"{" + valid + ", title: '{{ if .Total }}{{ template \"x\" }}{{ end }}'}": "invalid template in title",
 		"{" + valid + ", html: '{{ range .Alerts }}{{ .Nope }}{{ end }}'}":       "invalid template in html",
 	} {
-		c, err := config.Parse("c.yml", []byte(strings.TrimPrefix(recapRouting, "\n")+"recaps: ["+content+"]\n"))
+		c, err := config.Parse("c.yml", []byte(strings.TrimPrefix(digestRouting, "\n")+"digests: ["+content+"]\n"))
 		if err == nil {
 			routing, mergeErr := alertmanager.Merge(c.Sections, "")
 			if mergeErr != nil {
 				t.Fatal(mergeErr)
 			}
-			err = c.CheckRecaps(routing, 90*24*time.Hour)
+			err = c.CheckDigests(routing, 90*24*time.Hour)
 		}
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: error %v, want %q", content, err, want)
@@ -590,11 +590,11 @@ func TestRecapConfig(t *testing.T) {
 	}
 	// What the other settings must have.
 	for content, want := range map[string]string{
-		"recaps: [{" + valid + "}]\n":                                                           "a recap needs route and receivers",
-		recapRouting + "features: {history: false}\nrecaps: [{" + valid + "}]\n":                "a recap needs the history",
-		recapRouting + "storage: {history_retention: 1h}\nrecaps: [{" + valid + "}]":            "longer than the history",
-		recapRouting + "features: {history: false, recaps: false}\nrecaps: [{" + valid + "}]\n": "",
-		recapRouting + "recaps: [{" + valid + "}]\n":                                            "",
+		"digests: [{" + valid + "}]\n":                                                             "a digest needs route and receivers",
+		digestRouting + "features: {history: false}\ndigests: [{" + valid + "}]\n":                 "a digest needs the history",
+		digestRouting + "storage: {history_retention: 1h}\ndigests: [{" + valid + "}]":             "longer than the history",
+		digestRouting + "features: {history: false, digests: false}\ndigests: [{" + valid + "}]\n": "",
+		digestRouting + "digests: [{" + valid + "}]\n":                                             "",
 	} {
 		dir := t.TempDir()
 		var out safeBuffer
@@ -605,9 +605,9 @@ func TestRecapConfig(t *testing.T) {
 	}
 }
 
-// Every channel that can have a recap sends its texts, whatever the alerts have, and nothing
+// Every channel that can have a digest sends its texts, whatever the alerts have, and nothing
 // that is only for the alerts.
-func TestRecapChannels(t *testing.T) {
+func TestDigestChannels(t *testing.T) {
 	const title, text = "daily: {{ evil }}", "line {{ .Nope }} & <i>\n- second"
 	server := newChatServer(t, chatAnswer(200, `{"ok": true, "errcode": 0, "code": 0, "StatusCode": 0, "status": 1, "success": true, "access_token": "a"}`, "Content-Type", "application/json"))
 	proxy := server.viaProxy(t)
@@ -636,9 +636,9 @@ func TestRecapChannels(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := len(server.all())
-		m := recap.Message{Title: title, Text: text, HTML: "<p>rich</p>", Data: recap.Data{Name: "daily", To: time.Now(), URL: "http://ba/#/history"}}
+		m := digest.Message{Title: title, Text: text, HTML: "<p>rich</p>", Data: digest.Data{Name: "daily", To: time.Now(), URL: "http://ba/#/history"}}
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		err = set.SendRecap(ctx, "a", c.Receivers[0].Channels()[0], m)
+		err = set.SendDigest(ctx, "a", c.Receivers[0].Channels()[0], m)
 		cancel()
 		requests := server.all()[before:]
 		if len(requests) == 0 {
@@ -681,7 +681,7 @@ func TestRecapChannels(t *testing.T) {
 	}
 }
 
-func TestRecapEmail(t *testing.T) {
+func TestDigestEmail(t *testing.T) {
 	server := newMailServer(t, false)
 	c, err := alertmanager.Parse("am.yml", []byte("route: {receiver: a}\nreceivers: [{name: a, email_configs: [{to: a@a, from: b@b, smarthost: '"+server.address+"', require_tls: false, headers: {Subject: old, X-Team: ops}, html: old, text: old}]}]\n"))
 	if err != nil {
@@ -691,7 +691,7 @@ func TestRecapEmail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := set.SendRecap(t.Context(), "a", c.Receivers[0].Channels()[0], recap.Message{Title: "daily: é", Text: "text", HTML: "<p>html</p>"}); err != nil {
+	if err := set.SendDigest(t.Context(), "a", c.Receivers[0].Channels()[0], digest.Message{Title: "daily: é", Text: "text", HTML: "<p>html</p>"}); err != nil {
 		t.Fatal(err)
 	}
 	_, messages := server.all()
@@ -701,7 +701,7 @@ func TestRecapEmail(t *testing.T) {
 	}
 }
 
-func (r *running) recaps() (list []struct {
+func (r *running) digests() (list []struct {
 	Name, Schedule, Receiver string
 	Next                     time.Time
 	Last                     *struct {
@@ -711,29 +711,29 @@ func (r *running) recaps() (list []struct {
 	}
 }) {
 	r.t.Helper()
-	r.getJSON("/api/ui/v1/recaps", &list)
+	r.getJSON("/api/ui/v1/digests", &list)
 	return list
 }
 
-func TestRecapService(t *testing.T) {
+func TestDigestService(t *testing.T) {
 	server := newChatServer(t)
 	r := storedRunning(t, server.URL)
-	const routing = "recaps: [{name: soon, schedule: '* * * * *', receiver: ops, period: 1h, matchers: [alertname=A]}]\n"
+	const routing = "digests: [{name: soon, schedule: '* * * * *', receiver: ops, period: 1h, matchers: [alertname=A]}]\n"
 	r.write("b.yml", routing)
 	r.signals = make(chan os.Signal)
 	withConfig := func(o *service.Options) { o.Config = filepath.Join(r.dir, "b.yml") }
 	startStored(t, r, withHistory, withConfig)
-	if list := r.recaps(); len(list) != 1 || list[0].Name != "soon" || list[0].Receiver != "ops" || time.Until(list[0].Next) > time.Minute {
-		t.Errorf("recaps = %+v", list)
+	if list := r.digests(); len(list) != 1 || list[0].Name != "soon" || list[0].Receiver != "ops" || time.Until(list[0].Next) > time.Minute {
+		t.Errorf("digests = %+v", list)
 	}
 	if status, body := r.post(`[{"labels": {"alertname": "A"}}, {"labels": {"alertname": "B"}}]`); status != 200 {
 		t.Fatalf("status %d: %s", status, body)
 	}
-	if status, body := r.request("GET", "/api/ui/v1/recaps/preview?name=soon"); status != 200 || !strings.Contains(body, `"alerts":1`) || !strings.Contains(body, "- A: 1 (1 still firing)") {
+	if status, body := r.request("GET", "/api/ui/v1/digests/preview?name=soon"); status != 200 || !strings.Contains(body, `"alerts":1`) || !strings.Contains(body, "- A: 1 (1 still firing)") {
 		t.Errorf("preview: status %d: %s", status, body)
 	}
-	// The link of a recap has the alerts of its last second.
-	_, body := r.request("GET", "/api/ui/v1/recaps/preview?name=soon")
+	// The link of a digest has the alerts of its last second.
+	_, body := r.request("GET", "/api/ui/v1/digests/preview?name=soon")
 	link, err := url.ParseQuery(regexp.MustCompile(`#/history\?([^"]+)`).FindStringSubmatch(strings.ReplaceAll(body, `\u0026`, "&"))[1])
 	if err != nil {
 		t.Fatal(err)
@@ -741,32 +741,32 @@ func TestRecapService(t *testing.T) {
 	if page := r.history(link.Encode()); len(page.Alerts) != 1 {
 		t.Errorf("alerts of the link %v: %+v", link, page)
 	}
-	if status, _ := r.request("GET", "/api/ui/v1/recaps/preview?name=other"); status != 404 {
-		t.Errorf("preview of an unknown recap: status %d", status)
+	if status, _ := r.request("GET", "/api/ui/v1/digests/preview?name=other"); status != 404 {
+		t.Errorf("preview of an unknown digest: status %d", status)
 	}
-	isRecap := func(c chatRequest) bool { return c.body["type"] == "recap" }
-	if status, body := r.send("POST", "/api/ui/v1/recaps/send", `{"name": "soon"}`); status != 200 || !strings.Contains(body, `"name":"webhook[0]","sentAt":"`) {
+	isDigest := func(c chatRequest) bool { return c.body["type"] == "digest" }
+	if status, body := r.send("POST", "/api/ui/v1/digests/send", `{"name": "soon"}`); status != 200 || !strings.Contains(body, `"name":"webhook[0]","sentAt":"`) {
 		t.Errorf("send: status %d: %s", status, body)
 	}
-	i := slices.IndexFunc(server.all(), isRecap)
+	i := slices.IndexFunc(server.all(), isDigest)
 	if i < 0 {
-		t.Fatal("no recap is received")
+		t.Fatal("no digest is received")
 	}
 	if got := server.all()[i].body; got["total"] != 1.0 || got["name"] != "soon" || got["title"] != "soon: 1 alert, 1 still firing" {
-		t.Errorf("recap = %v", got)
+		t.Errorf("digest = %v", got)
 	}
 	for body, want := range map[string]int{`{"name": "x"}`: 404, `{`: 400} {
-		if status, _ := r.send("POST", "/api/ui/v1/recaps/send", body); status != want {
+		if status, _ := r.send("POST", "/api/ui/v1/digests/send", body); status != want {
 			t.Errorf("%s: status %d, want %d", body, status, want)
 		}
 	}
-	if _, body := r.request("GET", "/metrics"); !strings.Contains(body, `bealerted_recap_last_run_timestamp_seconds{recap="soon"}`) {
+	if _, body := r.request("GET", "/metrics"); !strings.Contains(body, `bealerted_digest_last_run_timestamp_seconds{digest="soon"}`) {
 		t.Error("no metric")
 	}
 	r.stop()
 
-	// A recap that was due during a stop is sent at the start, once.
-	stored := filepath.Join(r.dir, "state", "recaps.json")
+	// A digest that was due during a stop is sent at the start, once.
+	stored := filepath.Join(r.dir, "state", "digests.json")
 	content, err := os.ReadFile(stored)
 	if err != nil {
 		t.Fatal(err)
@@ -779,7 +779,7 @@ func TestRecapService(t *testing.T) {
 	}
 	count := func() (n int) {
 		for _, c := range server.all() {
-			if isRecap(c) {
+			if isDigest(c) {
 				n++
 			}
 		}
@@ -787,39 +787,39 @@ func TestRecapService(t *testing.T) {
 	}
 	before := count()
 	startStored(t, r, withHistory, withConfig)
-	waitFor(t, "recap", func() bool { l := r.recaps(); return l[0].Last != nil && l[0].Last.State == "sent" })
+	waitFor(t, "digest", func() bool { l := r.digests(); return l[0].Last != nil && l[0].Last.State == "sent" })
 	r.stop()
 	startStored(t, r, withHistory, withConfig)
 	if got := count(); got != before+1 {
-		t.Errorf("%d recaps are sent, want 1", got-before)
+		t.Errorf("%d digests are sent, want 1", got-before)
 	}
-	if l := r.recaps(); l[0].Last == nil || l[0].Last.State != "sent" {
+	if l := r.digests(); l[0].Last == nil || l[0].Last.State != "sent" {
 		t.Errorf("after a restart: %+v", l)
 	}
-	if !r.metric(`bealerted_recap_last_run_successful{recap="soon"} 1`) {
+	if !r.metric(`bealerted_digest_last_run_successful{digest="soon"} 1`) {
 		t.Error("no metric of the success")
 	}
 
-	// A reload changes the recaps, or refuses all of the configuration.
-	r.write("b.yml", "recaps: [{name: next, schedule: '0 0 1 1 *', receiver: absent, period: 1h}]\n")
+	// A reload changes the digests, or refuses all of the configuration.
+	r.write("b.yml", "digests: [{name: next, schedule: '0 0 1 1 *', receiver: absent, period: 1h}]\n")
 	if status, body := r.request("POST", "/-/reload"); status != 500 || !strings.Contains(body, `unknown receiver "absent"`) {
 		t.Errorf("reload: status %d: %s", status, body)
 	}
-	r.write("b.yml", "recaps: [{name: next, schedule: '0 0 1 1 *', receiver: ops, period: 1h}]\n")
+	r.write("b.yml", "digests: [{name: next, schedule: '0 0 1 1 *', receiver: ops, period: 1h}]\n")
 	if status, body := r.request("POST", "/-/reload"); status != 200 {
 		t.Errorf("reload: status %d: %s", status, body)
 	}
-	if l := r.recaps(); len(l) != 1 || l[0].Name != "next" || l[0].Last != nil {
+	if l := r.digests(); len(l) != 1 || l[0].Name != "next" || l[0].Last != nil {
 		t.Errorf("after a reload: %+v", l)
 	}
 
-	// Without the feature, a recap that is due is not sent.
+	// Without the feature, a digest that is due is not sent.
 	before = count()
-	r.write("b.yml", "features: {recaps: false}\nrecaps: [{name: next, schedule: '* * * * *', receiver: ops, period: 1h}]\n")
+	r.write("b.yml", "features: {digests: false}\ndigests: [{name: next, schedule: '* * * * *', receiver: ops, period: 1h}]\n")
 	if status, body := r.request("POST", "/-/reload"); status != 200 {
 		t.Errorf("reload: status %d: %s", status, body)
 	}
-	if _, body := r.request("GET", "/metrics"); strings.Contains(body, "bealerted_recap_") || count() != before {
-		t.Error("the recaps are not disabled")
+	if _, body := r.request("GET", "/metrics"); strings.Contains(body, "bealerted_digest_") || count() != before {
+		t.Error("the digests are not disabled")
 	}
 }

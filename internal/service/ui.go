@@ -27,9 +27,9 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 	handle("GET /api/ui/v1/datasources", http.HandlerFunc(s.uiSources))
 	handle("GET /api/ui/v1/home", http.HandlerFunc(s.uiHome), config.HomePage)
 	handle("GET /api/ui/v1/history", http.HandlerFunc(s.uiPastAlerts))
-	handle("GET /api/ui/v1/recaps", http.HandlerFunc(s.uiRecaps), config.Recaps)
-	handle("GET /api/ui/v1/recaps/preview", http.HandlerFunc(s.uiRecapPreview), config.Recaps)
-	handle("POST /api/ui/v1/recaps/send", http.HandlerFunc(s.sendRecap), config.Recaps)
+	handle("GET /api/ui/v1/digests", http.HandlerFunc(s.uiDigests), config.Digests)
+	handle("GET /api/ui/v1/digests/preview", http.HandlerFunc(s.uiDigestPreview), config.Digests)
+	handle("POST /api/ui/v1/digests/send", http.HandlerFunc(s.sendDigest), config.Digests)
 	handle("POST /api/ui/v1/receivers/test", http.HandlerFunc(s.testReceiver), config.ReceiverTests)
 }
 

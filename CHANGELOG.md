@@ -17,11 +17,11 @@ change the configuration or the behavior: read its notes before an upgrade.
 - The API, ba-ui and the metrics can also use a Unix socket, in addition to the TCP address or
   instead of it: `socket` and `socket_mode` in `web`, or `--socket`. The passwords and HTTPS
   also apply to it.
-- Recaps: `recaps` in the configuration sends the alerts of the last hours or days to a
-  receiver, at the times of a cron expression. Each recap can filter the alerts, group them,
-  have its own templates, and be sent or not if there was no alert. The new page Recaps of
+- Digests: `digests` in the configuration sends the alerts of the last hours or days to a
+  receiver, at the times of a cron expression. Each digest can filter the alerts, group them,
+  have its own templates, and be sent or not if there was no alert. The new page Digests of
   ba-ui shows their results, previews them and sends them at once. They need the history, and
-  `recaps: false` in `features` disables them.
+  `digests: false` in `features` disables them.
 - `check`, `replay` and `test-receiver` use what the configuration has, without other options.
 - Packages: a new installation starts with `/etc/bealerted/bealerted.yml`. An upgrade keeps
   the options that you have, even if you never changed them. The service has the directory

@@ -4,35 +4,35 @@ const states = { sent: 'inactive', skipped: 'muted', logged: 'muted', running: '
 const titles = { sent: 'sent', skipped: 'nothing to send', logged: 'only logged', running: 'being sent', error: 'in error', none: 'not sent yet' }
 const stateOf = r => r.last?.state ?? 'none'
 const until = value => duration(Math.max(0, new Date(value) - Date.now()) / 1000)
-const documentation = 'https://bealerted.github.io/docs/recaps.html'
+const documentation = 'https://bealerted.github.io/docs/digests.html'
 
 export default {
-  title: 'Recaps',
-  load: () => api('api/ui/v1/recaps'),
+  title: 'Digests',
+  load: () => api('api/ui/v1/digests'),
   toolbar: page => [
     select('State', [['', 'All'], ['error', 'In error'], ['sent', 'Sent'], ['skipped', 'Nothing to send'], ['none', 'Not sent yet']], page.get('state'), v => page.set({ state: v })),
     search('Search', 'Filter by name or receiver', page.get('search'), v => page.set({ search: v })),
   ],
-  draw(page, recaps) {
+  draw(page, digests) {
     const state = page.get('state'), words = page.get('search').toLowerCase().split(/\s+/).filter(Boolean)
-    const kept = recaps.filter(r => (!state || stateOf(r) === state) && words.every(word => `${r.name}\n${r.receiver}`.toLowerCase().includes(word)))
-    if (!recaps.length) {
-      return [h('p', { class: 'block empty' }, 'No recap yet. A recap sends the alerts of the last hours or days to a receiver, at the times that you choose. Add ', h('b', {}, 'recaps'), ' to the configuration: ', link(documentation))]
+    const kept = digests.filter(r => (!state || stateOf(r) === state) && words.every(word => `${r.name}\n${r.receiver}`.toLowerCase().includes(word)))
+    if (!digests.length) {
+      return [h('p', { class: 'block empty' }, 'No digest yet. A digest sends the alerts of the last hours or days to a receiver, at the times that you choose. Add ', h('b', {}, 'digests'), ' to the configuration: ', link(documentation))]
     }
     return [
-      page.status.logNotifications && h('p', { class: 'notice' }, 'This bealerted only logs its notifications: nobody receives the recaps.'),
-      h('p', { class: 'totals' }, h('span', {}, 'Recaps in error: ', h('b', {}, `${recaps.filter(r => stateOf(r) === 'error').length} / ${recaps.length}`))),
-      kept.length === 0 && h('p', { class: 'block empty' }, 'No recap matches the filters.'),
-      page.limit(kept, r => recapItem(page, r)),
+      page.status.logNotifications && h('p', { class: 'notice' }, 'This bealerted only logs its notifications: nobody receives the digests.'),
+      h('p', { class: 'totals' }, h('span', {}, 'Digests in error: ', h('b', {}, `${digests.filter(r => stateOf(r) === 'error').length} / ${digests.length}`))),
+      kept.length === 0 && h('p', { class: 'block empty' }, 'No digest matches the filters.'),
+      page.limit(kept, r => digestItem(page, r)),
     ]
   },
 }
 
 const errorsOf = last => last ? [last.error && ['', last.error], ...last.channels.filter(c => c.error).map(c => [c.name + ': ', c.error])].filter(Boolean) : []
 
-function recapItem(page, r) {
+function digestItem(page, r) {
   const state = stateOf(r), { last } = r
-  return h('div', { class: 'block source ' + (states[state] ?? 'muted') }, fold(page, 'recap ' + r.name, {
+  return h('div', { class: 'block source ' + (states[state] ?? 'muted') }, fold(page, 'digest ' + r.name, {
     state: states[state] ?? 'muted',
     name: [r.name, h('small', {}, `The last ${duration(r.period)}, to ${r.receiver}`), errorsOf(last).map(([name, error]) => h('small', { class: 'failure' }, name + error))],
     badges: [h('span', {}, `next in ${until(r.next)}`), badge(titles[state], states[state] ?? 'muted')],
@@ -47,7 +47,7 @@ function recapItem(page, r) {
         ['Grouped by', r.groupBy.join(', ')],
         ['Without alert', r.sendEmpty ? 'sent' : 'not sent'],
       ]),
-      last && [h('h3', {}, 'Last recap'), facts([
+      last && [h('h3', {}, 'Last digest'), facts([
         ['Due', `${time(last.at)}, ${since(last.at)} ago`],
         ['Result', badge(titles[last.state], states[last.state]), ' ' + count(last.alerts, 'alert')],
         last.error && ['Error', h('span', { class: 'failure' }, last.error)],
@@ -61,9 +61,9 @@ const result = c => [c.name, c.error ? h('span', { class: 'failure' }, c.error) 
 function preview(r) {
   const content = h('div', { 'aria-live': 'polite' }, h('p', {}, 'Reading the history…'))
   dialog('Preview of ' + r.name, box => h('div', { class: 'form' }, content, h('div', { class: 'actions' }, button('Close', () => box.close(), 'plain'))))
-  api('api/ui/v1/recaps/preview?' + new URLSearchParams({ name: r.name })).then(
+  api('api/ui/v1/digests/preview?' + new URLSearchParams({ name: r.name })).then(
     m => content.replaceChildren(facts([['Title', m.title], ['Text', h('pre', {}, m.text)]]),
-      !m.alerts && !r.sendEmpty ? h('p', { class: 'note' }, 'There is no alert: this recap would not be sent.') : ''),
+      !m.alerts && !r.sendEmpty ? h('p', { class: 'note' }, 'There is no alert: this digest would not be sent.') : ''),
     e => content.replaceChildren(h('p', { class: 'failure' }, e.message)))
 }
 
@@ -74,14 +74,14 @@ function sendForm(r) {
       send.disabled = true
       results.replaceChildren(h('p', {}, 'Sending…'))
       try {
-        results.replaceChildren(facts((await api('api/ui/v1/recaps/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name }) })).map(result)))
+        results.replaceChildren(facts((await api('api/ui/v1/digests/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name }) })).map(result)))
       } catch (e) {
         results.replaceChildren(h('p', { class: 'failure' }, e.message))
       }
       send.disabled = false
     }, 'filled')
     return h('div', { class: 'form' },
-      h('p', {}, `The people of ${r.receiver} get the recap of the last ${duration(r.period)} now, even if there was no alert. The next one is still sent.`),
+      h('p', {}, `The people of ${r.receiver} get the digest of the last ${duration(r.period)} now, even if there was no alert. The next one is still sent.`),
       results, h('div', { class: 'actions' }, button('Close', () => box.close(), 'plain'), send))
   })
 }

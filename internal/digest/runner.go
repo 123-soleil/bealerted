@@ -1,4 +1,4 @@
-package recap
+package digest
 
 import (
 	"context"
@@ -15,21 +15,21 @@ import (
 )
 
 const (
-	// sendTimeout limits the attempts to send a recap, and tryTimeout one that someone waits for.
+	// sendTimeout limits the attempts to send a digest, and tryTimeout one that someone waits for.
 	sendTimeout = 5 * time.Minute
 	tryTimeout  = 30 * time.Second
 	// maxSleep limits the effect of a change of the clock.
 	maxSleep = time.Minute
-	// watchInterval is how often an instance checks that another one did not send the recap.
+	// watchInterval is how often an instance checks that another one did not send the digest.
 	watchInterval = 200 * time.Millisecond
 )
 
 // Sender sends a message to a channel, and tries again until the context is done.
 type Sender func(ctx context.Context, receiver string, channel alertmanager.Channel, m Message) error
 
-// Target is what a configuration gives to send the recaps.
+// Target is what a configuration gives to send the digests.
 type Target struct {
-	Recaps      []Recap
+	Digests     []Digest
 	Routing     *alertmanager.Config
 	ExternalURL *url.URL
 	Send        Sender
@@ -37,18 +37,18 @@ type Target struct {
 
 // Result is what happened to a channel.
 type Result struct {
-	// SentAt is zero if the recap was not sent.
+	// SentAt is zero if the digest was not sent.
 	SentAt time.Time `json:"sentAt,omitzero"`
 	Error  string    `json:"error,omitempty"`
 }
 
-// Run is the last execution of a recap.
+// Run is the last execution of a digest.
 type Run struct {
 	Name string `json:"name"`
 	// Schedule is known since Since: the times before are not missed.
 	Schedule string    `json:"schedule"`
 	Since    time.Time `json:"since"`
-	// At is when the recap was due. It is zero before the first one.
+	// At is when the digest was due. It is zero before the first one.
 	At time.Time `json:"at,omitzero"`
 	// Finished tells that there is nothing more to do, even if a channel failed.
 	Finished bool `json:"finished,omitempty"`
@@ -60,24 +60,24 @@ type Run struct {
 	Channels map[string]Result `json:"channels,omitempty"`
 }
 
-// Failed tells whether someone did not receive the recap.
+// Failed tells whether someone did not receive the digest.
 func (r Run) Failed() bool {
 	return r.Error != "" || slices.ContainsFunc(slices.Collect(maps.Values(r.Channels)), func(c Result) bool { return c.SentAt.IsZero() })
 }
 
-// Options are what the recaps need from bealerted.
+// Options are what the digests need from bealerted.
 type Options struct {
 	History Lister
 	// Turn waits until this instance may send, in a cluster. It is nil if there is only one.
 	Turn func(ctx context.Context) error
 	// Changed is called after each change of the runs.
 	Changed func()
-	// LogOnly logs the recaps instead of sending them.
+	// LogOnly logs the digests instead of sending them.
 	LogOnly bool
 	Log     *slog.Logger
 }
 
-// Runner sends the recaps when they are due.
+// Runner sends the digests when they are due.
 type Runner struct {
 	options Options
 	updated chan struct{}
@@ -92,7 +92,7 @@ type Runner struct {
 	busy     map[string]bool
 }
 
-// NewRunner returns a runner that has no recap yet.
+// NewRunner returns a runner that has no digest yet.
 func NewRunner(options Options) *Runner {
 	return &Runner{
 		options: options, updated: make(chan struct{}, 1),
@@ -114,14 +114,14 @@ func (r *Runner) set(run Run) {
 	r.runs[run.Name], r.versions[run.Name] = run, r.changes
 }
 
-// Update changes the recaps. A recap that was due while bealerted was stopped is due now.
+// Update changes the digests. A digest that was due while bealerted was stopped is due now.
 func (r *Runner) Update(target Target) {
 	now := time.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old := r.next
 	r.target, r.next = target, map[string]time.Time{}
-	for _, one := range target.Recaps {
+	for _, one := range target.Digests {
 		schedule := one.Schedule.text + " " + one.Schedule.location.String()
 		run, known := r.runs[one.Name]
 		next, planned := old[one.Name]
@@ -151,7 +151,7 @@ func (r *Runner) Update(target Target) {
 	}
 }
 
-// Run sends the recaps until the context is done.
+// Run sends the digests until the context is done.
 func (r *Runner) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -159,7 +159,7 @@ func (r *Runner) Run(ctx context.Context) {
 		wait := maxSleep
 		now := time.Now()
 		r.mu.Lock()
-		for _, one := range r.target.Recaps {
+		for _, one := range r.target.Digests {
 			next := r.next[one.Name]
 			if next.After(now) {
 				wait = min(wait, next.Sub(now))
@@ -196,7 +196,7 @@ func (r *Runner) Run(ctx context.Context) {
 	}
 }
 
-// change modifies the run of a recap, unless a later one replaced it.
+// change modifies the run of a digest, unless a later one replaced it.
 func (r *Runner) change(name string, at time.Time, f func(run *Run)) {
 	r.mu.Lock()
 	run, exists := r.runs[name]
@@ -214,7 +214,7 @@ func (r *Runner) change(name string, at time.Time, f func(run *Run)) {
 	r.options.Changed()
 }
 
-// done tells whether a channel already has the recap of a time, or does not need it.
+// done tells whether a channel already has the digest of a time, or does not need it.
 func (r *Runner) done(name, channel string, at time.Time) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -222,8 +222,8 @@ func (r *Runner) done(name, channel string, at time.Time) bool {
 	return !exists || run.At.After(at) || run.At.Equal(at) && (run.Skipped || !run.Channels[channel].SentAt.IsZero())
 }
 
-func (r *Runner) execute(ctx context.Context, target Target, one Recap, at time.Time) {
-	log := r.options.Log.With("recap", one.Name, "receiver", one.Receiver)
+func (r *Runner) execute(ctx context.Context, target Target, one Digest, at time.Time) {
+	log := r.options.Log.With("digest", one.Name, "receiver", one.Receiver)
 	if r.options.Turn != nil && r.options.Turn(ctx) != nil {
 		return
 	}
@@ -238,7 +238,7 @@ func (r *Runner) execute(ctx context.Context, target Target, one Recap, at time.
 		return // The next start does it.
 	}
 	if err != nil {
-		log.Error("the recap cannot be written", "error", err)
+		log.Error("the digest cannot be written", "error", err)
 		r.change(one.Name, at, func(run *Run) { run.Error, run.Finished = err.Error(), true })
 		return
 	}
@@ -246,9 +246,9 @@ func (r *Runner) execute(ctx context.Context, target Target, one Recap, at time.
 	r.change(one.Name, at, func(run *Run) { run.Alerts, run.Error, run.Skipped = m.Data.Total, "", empty })
 	switch {
 	case empty:
-		log.Info("no alert: the recap is not sent")
+		log.Info("no alert: the digest is not sent")
 	case r.options.LogOnly:
-		log.Info("recap not sent, only logged", "title", m.Title, "text", m.Text)
+		log.Info("digest not sent, only logged", "title", m.Title, "text", m.Text)
 	default:
 		var wg sync.WaitGroup
 		for _, channel := range channels {
@@ -261,7 +261,7 @@ func (r *Runner) execute(ctx context.Context, target Target, one Recap, at time.
 	}
 }
 
-func (r *Runner) send(ctx context.Context, target Target, one Recap, channel alertmanager.Channel, m Message, log *slog.Logger) {
+func (r *Runner) send(ctx context.Context, target Target, one Digest, channel alertmanager.Channel, m Message, log *slog.Logger) {
 	name, at := channel.String(), m.Data.To
 	if r.done(one.Name, name, at) {
 		return
@@ -292,9 +292,9 @@ func (r *Runner) send(ctx context.Context, target Target, one Recap, channel ale
 	result := Result{SentAt: time.Now().Round(0)}
 	if err != nil {
 		result = Result{Error: err.Error()}
-		log.Error("recap not sent", "error", err)
+		log.Error("digest not sent", "error", err)
 	} else {
-		log.Info("recap sent", "alerts", m.Data.Total)
+		log.Info("digest sent", "alerts", m.Data.Total)
 	}
 	r.change(one.Name, at, func(run *Run) {
 		if run.Channels == nil {
@@ -306,7 +306,7 @@ func (r *Runner) send(ctx context.Context, target Target, one Recap, channel ale
 	})
 }
 
-func (t *Target) channels(one Recap) []alertmanager.Channel {
+func (t *Target) channels(one Digest) []alertmanager.Channel {
 	for _, receiver := range t.Routing.Receivers {
 		if receiver.Name == one.Receiver {
 			return Channels(receiver)
@@ -315,7 +315,7 @@ func (t *Target) channels(one Recap) []alertmanager.Channel {
 	return nil
 }
 
-func (r *Runner) write(ctx context.Context, target Target, one Recap, at time.Time) (Message, error) {
+func (r *Runner) write(ctx context.Context, target Target, one Digest, at time.Time) (Message, error) {
 	d, err := one.data(ctx, r.options.History, at, target.ExternalURL)
 	if err != nil {
 		return Message{}, err
@@ -325,21 +325,21 @@ func (r *Runner) write(ctx context.Context, target Target, one Recap, at time.Ti
 	return one.message(&t, d)
 }
 
-// ErrUnknown means that there is no recap with this name.
-var ErrUnknown = errors.New("unknown recap")
+// ErrUnknown means that there is no digest with this name.
+var ErrUnknown = errors.New("unknown digest")
 
-func (r *Runner) find(name string) (Target, Recap, error) {
+func (r *Runner) find(name string) (Target, Digest, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, one := range r.target.Recaps {
+	for _, one := range r.target.Digests {
 		if one.Name == name {
 			return r.target, one, nil
 		}
 	}
-	return Target{}, Recap{}, fmt.Errorf("%w %q", ErrUnknown, name)
+	return Target{}, Digest{}, fmt.Errorf("%w %q", ErrUnknown, name)
 }
 
-// Preview writes a recap as if it was due now.
+// Preview writes a digest as if it was due now.
 func (r *Runner) Preview(ctx context.Context, name string) (Message, error) {
 	target, one, err := r.find(name)
 	if err != nil {
@@ -348,7 +348,7 @@ func (r *Runner) Preview(ctx context.Context, name string) (Message, error) {
 	return r.write(ctx, target, one, time.Now())
 }
 
-// SendNow sends a recap at once, even if it is empty. The next one is still sent.
+// SendNow sends a digest at once, even if it is empty. The next one is still sent.
 func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, error) {
 	target, one, err := r.find(name)
 	if err != nil {
@@ -377,26 +377,26 @@ func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, e
 		})
 	}
 	wg.Wait()
-	r.options.Log.Info("recap sent by hand", "recap", name, "receiver", one.Receiver)
+	r.options.Log.Info("digest sent by hand", "digest", name, "receiver", one.Receiver)
 	return results, nil
 }
 
-// Status is the state of a recap.
+// Status is the state of a digest.
 type Status struct {
-	Recap
-	// Channels are those that receive the recap.
+	Digest
+	// Channels are those that receive the digest.
 	Channels []string
 	Next     time.Time
 	Run      Run
 }
 
-// Status returns the state of the recaps, in the order of the configuration.
+// Status returns the state of the digests, in the order of the configuration.
 func (r *Runner) Status() []Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	list := make([]Status, len(r.target.Recaps))
-	for i, one := range r.target.Recaps {
-		list[i] = Status{Recap: one, Next: r.next[one.Name], Run: r.runs[one.Name]}
+	list := make([]Status, len(r.target.Digests))
+	for i, one := range r.target.Digests {
+		list[i] = Status{Digest: one, Next: r.next[one.Name], Run: r.runs[one.Name]}
 		for _, channel := range r.target.channels(one) {
 			list[i].Channels = append(list[i].Channels, channel.String())
 		}

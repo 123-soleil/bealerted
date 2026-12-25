@@ -69,7 +69,7 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 		}
 		c.rules(configuration, *templates, flags.Args())
 		if routing != nil || sections == nil && *alertmanagerFile == "" { // Otherwise the problem is already told.
-			c.recaps(*configFile, configuration, routing)
+			c.digests(*configFile, configuration, routing)
 		}
 	}
 	if c.failed {
@@ -120,19 +120,19 @@ func (c *checker) routing(sections *alertmanager.Sections, configFile, alertmana
 	return routing
 }
 
-func (c *checker) recaps(configFile string, configuration *config.Config, routing *alertmanager.Config) {
-	if configuration == nil || len(configuration.Recaps) == 0 {
+func (c *checker) digests(configFile string, configuration *config.Config, routing *alertmanager.Config) {
+	if configuration == nil || len(configuration.Digests) == 0 {
 		return
 	}
 	retention := defaultHistoryRetention
 	if set := configuration.Settings.HistoryRetention; set != nil {
 		retention = *set
 	}
-	if err := configuration.CheckRecaps(routing, retention); err != nil {
+	if err := configuration.CheckDigests(routing, retention); err != nil {
 		c.problem(err)
 		return
 	}
-	c.valid("%s: valid, recaps: %d", configFile, len(configuration.Recaps))
+	c.valid("%s: valid, digests: %d", configFile, len(configuration.Digests))
 }
 
 func (c *checker) rules(configuration *config.Config, templatePatterns, patterns []string) {

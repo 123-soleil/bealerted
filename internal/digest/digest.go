@@ -1,6 +1,6 @@
-// Package recap sends, at the times of a cron expression, a summary of the alerts of the
+// Package digest sends, at the times of a cron expression, a summary of the alerts of the
 // history to a receiver.
-package recap
+package digest
 
 import (
 	"cmp"
@@ -23,30 +23,30 @@ import (
 	"github.com/bealerted/bealerted/internal/history"
 )
 
-// Recap is the configuration of a recap.
-type Recap struct {
+// Digest is the configuration of a digest.
+type Digest struct {
 	Name     string
 	Schedule Schedule
 	Receiver string
-	// Period is how long before its time a recap looks for alerts.
+	// Period is how long before its time a digest looks for alerts.
 	Period   time.Duration
 	Matchers labels.Matchers
 	// GroupBy has the labels that gather the alerts.
 	GroupBy []string
-	// SendEmpty sends a recap even if there was no alert.
+	// SendEmpty sends a digest even if there was no alert.
 	SendEmpty bool
 	// Title and Text are templates, and HTML one for the channels that can show it. If HTML is
 	// empty, they show the text.
 	Title, Text, HTML string
-	// Position is where the recap is in the configuration, for the errors.
+	// Position is where the digest is in the configuration, for the errors.
 	Position document.Error
 }
 
 // The default templates, which the template files of the notifications can replace.
 const (
-	DefaultTitle = `{{ template "recap.default.title" . }}`
-	DefaultText  = `{{ template "recap.default.text" . }}`
-	DefaultHTML  = `{{ template "recap.default.html" . }}`
+	DefaultTitle = `{{ template "digest.default.title" . }}`
+	DefaultText  = `{{ template "digest.default.text" . }}`
+	DefaultHTML  = `{{ template "digest.default.html" . }}`
 )
 
 const (
@@ -112,7 +112,7 @@ func (d Data) Top(n int) []Group { return d.Groups[:min(max(n, 0), len(d.Groups)
 // Others counts the groups that Top leaves.
 func (d Data) Others(n int) int { return len(d.Groups) - len(d.Top(n)) }
 
-// Message is a recap ready to be sent.
+// Message is a digest ready to be sent.
 type Message struct {
 	Title, Text, HTML string
 	Data              Data
@@ -124,7 +124,7 @@ type Lister interface {
 }
 
 // data reads the alerts of the period that ends at a time.
-func (r *Recap) data(ctx context.Context, from Lister, at time.Time, external *url.URL) (Data, error) {
+func (r *Digest) data(ctx context.Context, from Lister, at time.Time, external *url.URL) (Data, error) {
 	at = at.In(r.Schedule.location)
 	d := Data{Name: r.Name, From: at.Add(-r.Period), To: at, Groups: []Group{}, Alerts: []Alert{}, ExternalURL: external.String()}
 	d.URL = r.address(d, external)
@@ -154,13 +154,13 @@ func (r *Recap) data(ctx context.Context, from Lister, at time.Time, external *u
 	return d, nil
 }
 
-func (r *Recap) add(d *Data, groups map[string]*Group, a history.Alert) {
+func (r *Digest) add(d *Data, groups map[string]*Group, a history.Alert) {
 	one := Alert{
 		Status: string(model.AlertResolved), Labels: texts(a.Labels), Annotations: texts(a.Annotations), StartsAt: a.StartsAt.In(d.To.Location()),
 		GeneratorURL: a.GeneratorURL, Receivers: append([]string{}, a.Receivers...),
 	}
 	firing := 0
-	if a.EndsAt.IsZero() || a.EndsAt.After(d.To) { // It may have ended since, if the recap is late.
+	if a.EndsAt.IsZero() || a.EndsAt.After(d.To) { // It may have ended since, if the digest is late.
 		firing, one.Status = 1, string(model.AlertFiring)
 	} else {
 		one.EndsAt = a.EndsAt.In(d.To.Location())
@@ -197,8 +197,8 @@ func texts(set model.LabelSet) amtemplate.KV {
 }
 
 // address returns the page of the history with the same alerts.
-func (r *Recap) address(d Data, external *url.URL) string {
-	// To the next millisecond, not to lose the last alerts of a recap that is sent by hand.
+func (r *Digest) address(d Data, external *url.URL) string {
+	// To the next millisecond, not to lose the last alerts of a digest that is sent by hand.
 	const layout = "2006-01-02T15:04:05.999Z07:00"
 	q := url.Values{"period": {"custom"}, "from": {d.From.UTC().Format(layout)}, "to": {d.To.Add(time.Millisecond - 1).UTC().Format(layout)}}
 	if len(r.Matchers) > 0 {
@@ -208,7 +208,7 @@ func (r *Recap) address(d Data, external *url.URL) string {
 }
 
 // Filters returns the matchers as texts.
-func (r *Recap) Filters() []string {
+func (r *Digest) Filters() []string {
 	list := make([]string, len(r.Matchers))
 	for i, m := range r.Matchers {
 		list[i] = m.String()
@@ -216,8 +216,8 @@ func (r *Recap) Filters() []string {
 	return list
 }
 
-// message writes a recap with its templates.
-func (r *Recap) message(t *amtemplate.Template, d Data) (Message, error) {
+// message writes a digest with its templates.
+func (r *Digest) message(t *amtemplate.Template, d Data) (Message, error) {
 	m := Message{Data: d}
 	title, titleErr := t.ExecuteTextString(r.Title, d)
 	text, textErr := t.ExecuteTextString(r.Text, d)
@@ -236,16 +236,16 @@ func (r *Recap) message(t *amtemplate.Template, d Data) (Message, error) {
 	return m, nil
 }
 
-// Channels returns the channels of a receiver that can have a recap. The others open an
+// Channels returns the channels of a receiver that can have a digest. The others open an
 // incident for each message.
 func Channels(r alertmanager.Receiver) []alertmanager.Channel {
 	incidents := []string{"incidentio", "jira", "opsgenie", "pagerduty", "victorops"}
 	return slices.DeleteFunc(r.Channels(), func(c alertmanager.Channel) bool { return slices.Contains(incidents, c.Type) })
 }
 
-// Check reports what is wrong in the recaps, with the receivers and the templates of the
+// Check reports what is wrong in the digests, with the receivers and the templates of the
 // notifications. The retention is the one of the history, or zero without history.
-func Check(list []Recap, routing *alertmanager.Config, retention time.Duration) error {
+func Check(list []Digest, routing *alertmanager.Config, retention time.Duration) error {
 	var errs []error
 	for _, r := range list {
 		problem := func(format string, args ...any) {
@@ -255,10 +255,10 @@ func Check(list []Recap, routing *alertmanager.Config, retention time.Duration) 
 		}
 		switch {
 		case routing == nil:
-			problem("a recap needs route and receivers, to be sent")
+			problem("a digest needs route and receivers, to be sent")
 			continue
 		case retention == 0:
-			problem("a recap needs the history, which is disabled")
+			problem("a digest needs the history, which is disabled")
 		case r.Period > retention:
 			problem("the period is longer than the history, which keeps the alerts for %s", model.Duration(retention))
 		}
@@ -267,7 +267,7 @@ func Check(list []Recap, routing *alertmanager.Config, retention time.Duration) 
 		case i < 0:
 			problem("unknown receiver %q", r.Receiver)
 		case len(Channels(routing.Receivers[i])) == 0:
-			problem("the receiver %q has no channel for a recap: those that open incidents cannot have one", r.Receiver)
+			problem("the receiver %q has no channel for a digest: those that open incidents cannot have one", r.Receiver)
 		}
 		for _, d := range examples(r) {
 			if _, err := r.message(routing.Template, d); err != nil {
@@ -280,7 +280,7 @@ func Check(list []Recap, routing *alertmanager.Config, retention time.Duration) 
 }
 
 // examples are used to check the templates.
-func examples(r Recap) []Data {
+func examples(r Digest) []Data {
 	now := time.Now().In(r.Schedule.location)
 	full := Data{Name: r.Name, From: now.Add(-r.Period), To: now}
 	groups := map[string]*Group{}

@@ -21,10 +21,10 @@ const (
 	Metrics          Feature = "metrics"
 	HTTPReload       Feature = "http_reload"
 	NotifierHistory  Feature = "notifier_history"
-	Recaps           Feature = "recaps"
+	Digests          Feature = "digests"
 )
 
-var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Recaps}
+var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Digests}
 
 // Enabled tells whether a feature is enabled. It accepts a nil configuration.
 func (c *Config) Enabled(f Feature) bool { return c == nil || !c.disabled[f] }

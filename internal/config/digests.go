@@ -11,42 +11,42 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/alertmanager"
+	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/document"
-	"github.com/bealerted/bealerted/internal/recap"
 )
 
-// CheckRecaps reports the problems of the recaps with the notifications. The retention is the
+// CheckDigests reports the problems of the digests with the notifications. The retention is the
 // one of the history, or zero without history.
-func (c *Config) CheckRecaps(routing *alertmanager.Config, retention time.Duration) error {
-	if c == nil || !c.Enabled(Recaps) {
+func (c *Config) CheckDigests(routing *alertmanager.Config, retention time.Duration) error {
+	if c == nil || !c.Enabled(Digests) {
 		return nil
 	}
 	if !c.Enabled(History) {
 		retention = 0
 	}
-	return recap.Check(c.Recaps, routing, retention)
+	return digest.Check(c.Digests, routing, retention)
 }
 
-func (p *parser) recaps(n *yaml.Node) {
+func (p *parser) digests(n *yaml.Node) {
 	names := map[string]bool{}
-	for i, item := range p.Items(n, "recaps") {
-		p.Context = fmt.Sprintf("recaps[%d]", i)
+	for i, item := range p.Items(n, "digests") {
+		p.Context = fmt.Sprintf("digests[%d]", i)
 		if name := p.Peek(item, "name"); name != "" {
-			p.Context = fmt.Sprintf("recap %q", name)
+			p.Context = fmt.Sprintf("digest %q", name)
 		}
-		r := p.recap(item)
+		r := p.digest(item)
 		if r.Name != "" && names[r.Name] {
 			p.Errorf(item, "the name is used twice")
 		}
 		names[r.Name] = true
-		p.result.Recaps = append(p.result.Recaps, r)
+		p.result.Digests = append(p.result.Digests, r)
 	}
 	p.Context = ""
 }
 
-func (p *parser) recap(n *yaml.Node) recap.Recap {
-	r := recap.Recap{
-		SendEmpty: true, GroupBy: []string{model.AlertNameLabel}, Title: recap.DefaultTitle,
+func (p *parser) digest(n *yaml.Node) digest.Digest {
+	r := digest.Digest{
+		SendEmpty: true, GroupBy: []string{model.AlertNameLabel}, Title: digest.DefaultTitle,
 		Position: document.Error{File: p.name, Line: n.Line, Column: n.Column, Context: p.Context},
 	}
 	var (
@@ -54,7 +54,7 @@ func (p *parser) recap(n *yaml.Node) recap.Recap {
 		period             document.Duration
 		filters            *yaml.Node
 	)
-	found := p.Fields(n, "recaps", map[string]any{
+	found := p.Fields(n, "digests", map[string]any{
 		"name": &r.Name, "schedule": &schedule, "timezone": &timezone, "receiver": &r.Receiver, "period": &period,
 		"matchers": &filters, "group_by": &r.GroupBy, "send_empty": &r.SendEmpty, "title": &r.Title, "text": &r.Text, "html": &r.HTML,
 	})
@@ -73,7 +73,7 @@ func (p *parser) recap(n *yaml.Node) recap.Recap {
 	}
 	if p.required(n, found, "schedule", schedule) {
 		var err error
-		if r.Schedule, err = recap.ParseSchedule(schedule, location); err != nil {
+		if r.Schedule, err = digest.ParseSchedule(schedule, location); err != nil {
 			p.Errorf(found["schedule"], "invalid schedule: %w", err)
 		}
 	}
@@ -100,9 +100,9 @@ func (p *parser) recap(n *yaml.Node) recap.Recap {
 	}
 	// The default HTML would hide a text of the user.
 	if strings.TrimSpace(r.Text) == "" {
-		r.Text = recap.DefaultText
+		r.Text = digest.DefaultText
 		if r.HTML == "" {
-			r.HTML = recap.DefaultHTML
+			r.HTML = digest.DefaultHTML
 		}
 	}
 	return r

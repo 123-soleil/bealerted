@@ -57,8 +57,8 @@ func TestFeaturesHTTP(t *testing.T) {
 	r.signals = make(chan os.Signal)
 	startStored(t, r, withHistory, func(o *service.Options) { o.Config = filepath.Join(r.dir, "features.yml") })
 	paths := map[string][]string{
-		"web_interface":  {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test", "GET /api/ui/v1/recaps", "POST /api/ui/v1/recaps/send"},
-		"recaps":         {"GET /api/ui/v1/recaps", "POST /api/ui/v1/recaps/send"},
+		"web_interface":  {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test", "GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
+		"digests":        {"GET /api/ui/v1/digests", "POST /api/ui/v1/digests/send"},
 		"home_page":      {"GET /api/ui/v1/home"},
 		"receiver_tests": {"POST /api/ui/v1/receivers/test"},
 		"metrics":        {"GET /metrics"},
