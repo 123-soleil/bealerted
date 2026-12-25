@@ -1,0 +1,386 @@
+// Package incident is ba-incident: the log of the response to incidents. A team turns alerts of
+// bealerted into an incident, and adds messages until it is resolved.
+package incident
+
+import (
+	"cmp"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"reflect"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/watch"
+	"github.com/bealerted/bealerted/internal/web"
+)
+
+const usage = `Usage: ba-incident <command>
+
+Commands:
+  run --config <file>
+           Serve the page of the incidents, on http://localhost:8883 by
+           default. SIGHUP reloads the file.
+  check --config <file>
+           Check the configuration, without connecting to anything
+  version, --version
+           Show the version`
+
+const (
+	// Path is the address of the page.
+	Path    = "/ba-incident/"
+	apiPath = "/api/ba-incident/v1/"
+	// maxBody is far more than a message needs.
+	maxBody = 1 << 20
+)
+
+//go:embed static
+var embedded embed.FS
+
+// Run is a command.Runner.
+var Run = program.Program[*Config]{Name: "ba-incident", Usage: usage, Load: Load, New: newService}.Run
+
+type service struct {
+	program.Host
+	watcher *watch.Watcher
+	loop    sync.WaitGroup
+	// states wakes the loop: there is a new state to follow.
+	states chan struct{}
+	// failing tells that the last use of the database failed.
+	failing atomic.Bool
+
+	// store and database do not change once the service is started.
+	store    *store
+	database Database
+
+	mu    sync.Mutex
+	state watch.State
+}
+
+func newService(host program.Host) program.Service[*Config] {
+	s := &service{Host: host, states: make(chan struct{}, 1)}
+	s.watcher = watch.New(host.Log, func(state watch.State) {
+		s.mu.Lock()
+		s.state = state
+		s.mu.Unlock()
+		select {
+		case s.states <- struct{}{}:
+		default: // The loop already has something to do, and will read this state.
+		}
+	})
+	return s
+}
+
+// Update implements program.Service.
+func (s *service) Update(ctx context.Context, c *Config) error {
+	if s.store != nil {
+		if !reflect.DeepEqual(c.Database, s.database) {
+			return errors.New("a restart is needed to change database")
+		}
+		return s.watcher.Update(ctx, c.Config, func() {})
+	}
+	db, err := openDatabase(ctx, c.Database)
+	if err != nil {
+		return err
+	}
+	s.store, s.database = &store{db: db}, c.Database
+	if err := s.watcher.Update(ctx, c.Config, func() {}); err != nil {
+		_ = db.Close()
+		return err
+	}
+	s.loop.Go(func() {
+		for {
+			select {
+			case <-s.states:
+				_ = s.use(ctx, func(ctx context.Context) error { return s.store.follow(ctx, s.current()) })
+			case <-ctx.Done():
+				return
+			}
+		}
+	})
+	return nil
+}
+
+// Wait implements program.Service.
+func (s *service) Wait() {
+	s.watcher.Wait()
+	s.loop.Wait()
+	if err := s.store.db.Close(); err != nil {
+		s.Log.Error("the database is not closed", "error", err)
+	}
+}
+
+func (s *service) current() watch.State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// use runs an operation on the database. Only the first failure is in the log, as the pages ask
+// again and again.
+func (s *service) use(ctx context.Context, do func(context.Context) error) error {
+	limited, cancel := context.WithTimeout(ctx, queryTimeout)
+	defer cancel()
+	err := do(limited)
+	var refused refusal
+	switch {
+	case errors.As(err, &refused) || ctx.Err() != nil:
+	case err != nil:
+		if !s.failing.Swap(true) {
+			s.Log.Error("the database does not answer", "error", watch.OneLine(err.Error()))
+		}
+	default:
+		if s.failing.Swap(false) {
+			s.Log.Info("the database answers again")
+		}
+	}
+	return err
+}
+
+// Public implements program.Service.
+func (s *service) Public(*http.Request) bool { return false }
+
+// Handle implements program.Service.
+func (s *service) Handle(mux *http.ServeMux) {
+	mux.Handle("GET /{$}", web.Redirect(Path))
+	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
+	mux.Handle("GET "+Path, web.Interface(Path, embedded))
+	mux.HandleFunc("GET "+apiPath+"session", s.session)
+	mux.HandleFunc("GET "+apiPath+"alerts", s.read(s.alerts))
+	mux.HandleFunc("GET "+apiPath+"incidents", s.read(s.list))
+	mux.HandleFunc("GET "+apiPath+"incidents/{id}", s.read(func(ctx context.Context, r *http.Request) (any, error) {
+		return s.store.get(ctx, number(r, "id"))
+	}))
+	mux.HandleFunc("POST "+apiPath+"incidents", s.write(func(ctx context.Context, _ *http.Request, c *Change) (int64, error) {
+		alerts, err := s.find(c.Alerts)
+		if err != nil {
+			return 0, err
+		}
+		return s.store.create(ctx, c, alerts)
+	}))
+	for path, do := range map[string]func(ctx context.Context, r *http.Request, id int64, c *Change) error{
+		"PUT incidents/{id}": func(ctx context.Context, _ *http.Request, id int64, c *Change) error { return s.store.edit(ctx, id, c) },
+		"POST incidents/{id}/messages": func(ctx context.Context, _ *http.Request, id int64, c *Change) error {
+			return s.store.addMessage(ctx, id, c)
+		},
+		"PUT incidents/{id}/messages/{message}": func(ctx context.Context, r *http.Request, id int64, c *Change) error {
+			return s.store.editMessage(ctx, id, number(r, "message"), c)
+		},
+		"POST incidents/{id}/alerts": func(ctx context.Context, _ *http.Request, id int64, c *Change) error {
+			alerts, err := s.find(c.Alerts)
+			if err != nil {
+				return err
+			}
+			return s.store.addAlerts(ctx, id, c, alerts)
+		},
+		"DELETE incidents/{id}/alerts/{alert}": func(ctx context.Context, r *http.Request, id int64, c *Change) error {
+			return s.store.removeAlert(ctx, id, number(r, "alert"), c)
+		},
+	} {
+		method, path, _ := strings.Cut(path, " ")
+		mux.HandleFunc(method+" "+apiPath+path, s.write(func(ctx context.Context, r *http.Request, c *Change) (int64, error) {
+			id := number(r, "id")
+			return id, do(ctx, r, id, c)
+		}))
+	}
+}
+
+// number reads a part of the address. Nothing has the identifier 0.
+func number(r *http.Request, name string) int64 {
+	n, _ := strconv.ParseInt(r.PathValue(name), 10, 64)
+	return n
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body) // The client may be gone.
+}
+
+func fail(w http.ResponseWriter, err error) {
+	var refused refusal
+	if !errors.As(err, &refused) {
+		refused = refusal{http.StatusServiceUnavailable, "the database does not answer: see the log of ba-incident"}
+	}
+	reply(w, refused.status, map[string]string{"error": refused.text})
+}
+
+func (s *service) session(w http.ResponseWriter, r *http.Request) {
+	who := accounts.From(r)
+	reply(w, http.StatusOK, map[string]any{"user": who.Name, "canEdit": who.Editor, "accounts": who.Session})
+}
+
+func (s *service) read(do func(ctx context.Context, r *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body any
+		err := s.use(r.Context(), func(ctx context.Context) (err error) {
+			body, err = do(ctx, r)
+			return err
+		})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		reply(w, http.StatusOK, body)
+	}
+}
+
+// write reads and checks a change, does it, and answers with the incident.
+func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change) (int64, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		who := accounts.From(r)
+		if !who.Editor {
+			fail(w, refusal{http.StatusForbidden, "your account can only read"})
+			return
+		}
+		var c Change
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
+		if err == nil {
+			err = json.Unmarshal(data, &c)
+		}
+		if err != nil {
+			fail(w, invalid("invalid request: %s", watch.OneLine(err.Error())))
+			return
+		}
+		c.Author = cmp.Or(who.Name, c.Author)
+		if err := c.clean(); err != nil {
+			fail(w, err)
+			return
+		}
+		var i Incident
+		// Once it is started, it does not depend on the browser.
+		err = s.use(context.WithoutCancel(r.Context()), func(ctx context.Context) error {
+			id, err := do(ctx, r, &c)
+			if err != nil {
+				return err
+			}
+			i, err = s.store.get(ctx, id)
+			return err
+		})
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		s.Log.Info("incident changed", "id", i.ID, "request", r.Method+" "+strings.TrimPrefix(r.Pattern, r.Method+" "), "by", c.Author)
+		reply(w, http.StatusOK, i)
+	}
+}
+
+// find returns current alerts by their keys, each one once.
+func (s *service) find(keys []string) ([]*watch.Alert, error) {
+	byKey := map[string]*watch.Alert{}
+	for _, a := range s.current().Alerts {
+		byKey[a.ID] = a
+	}
+	var found []*watch.Alert
+	for _, key := range keys {
+		a := byKey[key]
+		if a == nil {
+			return nil, refusal{http.StatusConflict, "an alert no longer fires, or was given twice: look at the alerts again"}
+		}
+		delete(byKey, key)
+		found = append(found, a)
+	}
+	return found, nil
+}
+
+// Page is the answer with the current alerts.
+type Page struct {
+	Version string               `json:"version"`
+	Servers []watch.ServerStatus `json:"servers"`
+	Alerts  []PageAlert          `json:"alerts"`
+}
+
+// PageAlert is an alert, and the open incident that has it, or 0.
+type PageAlert struct {
+	*watch.Alert
+	Incident int64 `json:"incident"`
+}
+
+func (s *service) alerts(ctx context.Context, _ *http.Request) (any, error) {
+	opened, err := s.store.opened(ctx)
+	if err != nil {
+		return nil, err
+	}
+	state := s.current()
+	page := Page{Version: s.Version, Servers: state.Servers, Alerts: []PageAlert{}}
+	for _, a := range state.Alerts {
+		page.Alerts = append(page.Alerts, PageAlert{a, opened[a.ID]})
+	}
+	return page, nil
+}
+
+// List is a page of incidents. More tells that there are older ones.
+type List struct {
+	Incidents []Incident `json:"incidents"`
+	More      bool       `json:"more"`
+}
+
+func (s *service) list(ctx context.Context, r *http.Request) (any, error) {
+	query := r.URL.Query()
+	before, err := strconv.ParseInt(cmp.Or(query.Get("before"), "0"), 10, 64)
+	if err != nil {
+		return nil, invalid("before must be the number of an incident")
+	}
+	isResolved, err := strconv.ParseBool(cmp.Or(query.Get("resolved"), "false"))
+	if err != nil {
+		return nil, invalid("resolved must be true or false")
+	}
+	search := strings.ToValidUTF8(strings.ReplaceAll(query.Get("search"), "\x00", ""), "")
+	if len(search) > maxTitle*4 {
+		return nil, invalid("the search is too long")
+	}
+	var list List
+	list.Incidents, list.More, err = s.store.list(ctx, isResolved, search, before)
+	return list, err
+}
+
+// Metrics implements program.Service.
+func (s *service) Metrics(prefix string) prometheus.Collector {
+	return metrics{
+		Collector: s.watcher.Metrics(prefix), service: s,
+		up:   prometheus.NewDesc(prefix+"database_up", "Whether the database answers.", nil, nil),
+		open: prometheus.NewDesc(prefix+"open_incidents", "Incidents that are not resolved.", nil, nil),
+	}
+}
+
+type metrics struct {
+	prometheus.Collector
+	service  *service
+	up, open *prometheus.Desc
+}
+
+// Describe implements prometheus.Collector.
+func (m metrics) Describe(descs chan<- *prometheus.Desc) {
+	m.Collector.Describe(descs)
+	descs <- m.up
+	descs <- m.open
+}
+
+// Collect implements prometheus.Collector.
+func (m metrics) Collect(values chan<- prometheus.Metric) {
+	m.Collector.Collect(values)
+	n := 0
+	err := m.service.use(context.Background(), func(ctx context.Context) (err error) {
+		n, err = m.service.store.countOpen(ctx)
+		return err
+	})
+	up := 1.0
+	if err != nil {
+		up = 0
+	} else {
+		values <- prometheus.MustNewConstMetric(m.open, prometheus.GaugeValue, float64(n))
+	}
+	values <- prometheus.MustNewConstMetric(m.up, prometheus.GaugeValue, up)
+}

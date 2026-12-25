@@ -1,0 +1,419 @@
+import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, h, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
+import { startLogin } from './login.js'
+
+const main = document.getElementById('main'), nav = document.getElementById('nav')
+const root = 'api/ba-incident/v1/'
+// How often the page asks for the changes, in ms.
+const interval = 5000
+
+const levels = ['critical', 'high', 'medium', 'low']
+const levelNames = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', '': 'No level' }
+const statuses = { investigating: 'Investigating', identified: 'Identified', monitoring: 'Monitoring', resolved: 'Resolved' }
+const statusColors = { investigating: 'firing', identified: 'pending', monitoring: 'ok', resolved: 'inactive' }
+const statusBadge = status => badge(statuses[status] ?? status, statusColors[status])
+const levelBadge = level => badge(levelNames[level] ?? level, 'level-badge ' + (level || 'other'))
+const levelClass = level => level || 'other'
+const levelOptions = [...levels, ''].map(level => [level, levelNames[level]])
+const nameOf = labels => labels.alertname || '(no name)'
+
+const notices = h('div', { role: 'status' }), toolbar = h('div', { class: 'block toolbar' }), content = h('div', {})
+main.replaceChildren(notices, toolbar, content)
+
+const page = { opened: new Set(), draw }
+const chosen = new Set() // The alerts chosen for an incident.
+const frames = new Map() // The incidents that were shown, with the messages not sent yet.
+let params, view, id
+let state // The alerts and the servers.
+let data // What only the view needs.
+let text, failedAt, session = {}
+let turn = 0 // Of the last request: an older answer must not replace a newer one.
+
+const canEdit = () => session.canEdit === true
+const get = name => params.get(name) ?? ''
+function set(values, reload = false) {
+  for (const [name, value] of Object.entries(values)) value ? params.set(name, value) : params.delete(name)
+  const query = params.toString()
+  history.replaceState(null, '', view.path + (query ? '?' + query : ''))
+  if (reload) refresh()
+  else draw()
+}
+
+// send changes something, and returns the incident.
+const send = (method, path, change) => api(root + path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) })
+
+// show takes the incident that a change returned.
+function show(incident) {
+  turn++
+  if (view === incidentView && incident.id === id) data = incident
+  text = undefined
+  draw()
+  refresh()
+}
+
+// The API writes its errors without a capital.
+const sentence = text => text.charAt(0).toUpperCase() + text.slice(1)
+
+// authorField returns nothing for who is logged in: the server knows the name.
+const authorField = () => session.user ? undefined : h('input', { value: settings.get('author', ''), required: true, maxlength: 100, autocomplete: 'name' })
+function authorOf(input) {
+  if (!input) return ''
+  settings.set('author', input.value)
+  return input.value
+}
+
+// ask opens a form, which stays open with the error if the change is refused.
+function ask(title, fields, action, run) {
+  const author = authorField(), failure = h('p', { class: 'failure', role: 'alert' })
+  const submit = h('button', { type: 'submit', class: 'button filled' }, action)
+  dialog(title, box => h('form', {
+    class: 'form',
+    onsubmit: async e => {
+      e.preventDefault()
+      submit.disabled = true
+      failure.textContent = ''
+      try {
+        const done = await run(authorOf(author))
+        box.close()
+        done()
+      } catch (e) {
+        failure.textContent = sentence(e.message)
+      } finally {
+        submit.disabled = false
+      }
+    },
+  }, fields, author && field('Your name', author), failure, h('div', { class: 'actions' }, button('Cancel', () => box.close(), 'plain'), submit)))
+  document.querySelector('dialog .form').querySelector('input, textarea, select, .actions button').focus()
+}
+
+const audience = () => h('select', {}, h('option', { value: '' }, 'The team only'), h('option', { value: 'public' }, 'Everyone (public)'))
+
+function askIncident(alerts) {
+  const names = [...new Set(alerts.map(a => nameOf(a.labels)))]
+  const title = h('input', { required: true, maxlength: 200, autocomplete: 'off', value: names.length === 1 && alerts[0].annotations.summary && alerts.length === 1 ? alerts[0].annotations.summary.slice(0, 200) : names.slice(0, 3).join(', ').slice(0, 200) })
+  const level = h('select', { value: levels.find(one => alerts.some(a => a.level === one)) ?? '' }, levelOptions.map(([key, name]) => h('option', { value: key }, name)))
+  const message = h('textarea', { maxlength: 20000 }), who = audience()
+  ask('New incident', [
+    field('Title', title), field('Level', level), field('First message (optional)', message), field('For', who),
+    alerts.length > 0 && h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts)),
+  ], 'Create', async author => {
+    const made = await send('POST', 'incidents', { title: title.value, level: level.value, text: message.value, public: who.value === 'public' && message.value.trim() !== '', alerts: alerts.map(a => a.id), author })
+    return () => {
+      chosen.clear()
+      toast(`The incident #${made.id} is created.`)
+      location.hash = '#/incidents/' + made.id
+    }
+  })
+}
+
+const chosenList = alerts => h('ul', { class: 'chosen' }, alerts.slice(0, 8).map(a => h('li', {}, a.annotations.summary || nameOf(a.labels))), alerts.length > 8 && h('li', {}, `and ${alerts.length - 8} more`))
+
+async function askAdd(alerts) {
+  let open
+  try {
+    open = (await api(root + 'incidents')).incidents
+    const to = Number(get('to'))
+    if (to && !open.some(i => i.id === to)) open.push(await api(root + 'incidents/' + to)) // An old one.
+  } catch (e) {
+    return toast(e.message)
+  }
+  if (!open.length) return toast('No incident is open: create one.')
+  const into = h('select', { value: get('to') || String(open[0].id) }, open.map(i => h('option', { value: i.id }, `#${i.id} ${i.title}`)))
+  ask('Add to an incident', [field('Incident', into), h('div', {}, h('b', {}, count(alerts.length, 'alert')), chosenList(alerts))], 'Add', async author => {
+    const changed = await send('POST', `incidents/${into.value}/alerts`, { alerts: alerts.map(a => a.id), author })
+    return () => {
+      chosen.clear()
+      toast(`Added to the incident #${changed.id}.`)
+      location.hash = '#/incidents/' + changed.id
+    }
+  })
+}
+
+// The incidents
+
+const isResolved = () => get('state') === 'resolved'
+const incidentsView = {
+  title: 'Incidents', path: '#/',
+  load: () => api(root + 'incidents?' + new URLSearchParams({ resolved: isResolved(), search: get('search'), before: get('before') || 0 })),
+  toolbar: () => [
+    select('State', [['', 'Open'], ['resolved', 'Resolved']], isResolved() ? 'resolved' : '', v => set({ state: v, before: '' }, true)),
+    search('Search', 'Words of the title, or #12', get('search'), v => { set({ search: v, before: '' }); clearTimeout(page.typing); page.typing = setTimeout(refresh, 250) }),
+    canEdit() && button('New incident', () => askIncident([]), 'filled', 'plus'),
+  ],
+  draw() {
+    const { incidents, more } = data
+    return [
+      incidents.length === 0 && h('p', { class: 'block empty' }, get('search') || get('before') ? 'No incident matches.' : isResolved() ? 'No resolved incident.' : 'No open incident.'),
+      h('ul', { class: 'rows' }, incidents.map(i => h('li', { class: 'block ' + levelClass(i.level) }, h('a', { class: 'line', href: '#/incidents/' + i.id, 'data-key': 'incident ' + i.id },
+        h('span', { class: 'name' }, h('b', {}, `#${i.id} ${i.title}`),
+          h('small', {}, `Opened by ${i.createdBy}, ${time(i.createdAt)}. `, i.resolvedAt ? `Lasted ${duration((new Date(i.resolvedAt) - new Date(i.createdAt)) / 1000)}.` : `Last change ${since(i.updatedAt)} ago.`)),
+        i.alertCount > 0 && h('span', {}, i.firingCount ? `${i.firingCount} of ${count(i.alertCount, 'alert')} firing` : `${count(i.alertCount, 'alert')}, all over`),
+        levelBadge(i.level), statusBadge(i.status))))),
+      (more || get('before')) && h('div', { class: 'pager' },
+        get('before') && button('First page', () => set({ before: '' }, true)),
+        more && button('Older', () => { set({ before: String(incidents.at(-1).id) }, true); scrollTo(0, 0) })),
+    ]
+  },
+}
+
+// The alerts
+
+const alertsView = {
+  title: 'Alerts', path: '#/alerts', load: () => undefined,
+  toolbar: () => [
+    select('Show', [['', 'Without an incident'], ['all', 'All']], get('show'), v => set({ show: v })),
+    search('Filter', 'team="db", severity=~"page|high" or any text', get('filter'), v => set({ filter: v })),
+  ],
+  draw() {
+    const matches = labelFilter(get('filter'))
+    const list = state.alerts.filter(a => (get('show') === 'all' || !a.incident) && matches(a.labels, ...Object.values(a.annotations)))
+    const free = list.filter(a => !a.incident)
+    for (const key of chosen) if (!state.alerts.some(a => a.id === key && !a.incident)) chosen.delete(key)
+    const selected = state.alerts.filter(a => chosen.has(a.id))
+    const everything = h('input', {
+      type: 'checkbox', 'data-key': 'everything',
+      onchange: e => { free.forEach(a => e.target.checked ? chosen.add(a.id) : chosen.delete(a.id)); draw() },
+    })
+    const shown = free.filter(a => chosen.has(a.id)).length
+    everything.checked = shown > 0 && shown === free.length
+    everything.indeterminate = shown > 0 && shown < free.length
+    const complete = state.servers.every(s => s.state === 'up')
+    return [
+      canEdit() && (free.length > 0 || selected.length > 0) && h('div', { class: 'block selection' },
+        h('label', {}, everything, selected.length ? count(selected.length, 'alert') + ' chosen' : 'Choose the alerts of an incident'),
+        ...[button('Create an incident', () => askIncident(selected), 'filled', 'plus'), button(get('to') ? `Add to #${get('to')}` : 'Add to an incident', () => askAdd(selected))].map(b => { b.disabled = !selected.length; return b })),
+      list.length === 0 && h('p', { class: 'block empty' }, !complete ? 'No known alert, but some servers do not answer.' : !state.alerts.length ? 'No alert. All is well.' : get('filter') ? 'No alert matches the filter.' : 'All the alerts are in an incident.'),
+      h('ul', { class: 'rows' }, list.map(a => h('li', { class: 'block ' + levelClass(a.level) }, h('div', { class: 'alert-row' },
+        canEdit() && !a.incident && h('label', {}, checkbox(a)),
+        alertLine(a, [a.outdated && badge('outdated', 'pending'), a.state !== 'firing' && badge(a.state), a.incident > 0 && badge('#' + a.incident)],
+          a.incident > 0 && h('div', { class: 'actions' }, h('a', { class: 'button', href: '#/incidents/' + a.incident }, `Open the incident #${a.incident}`)), a.servers.map(s => s.name)))))),
+    ]
+  },
+}
+
+function checkbox(a) {
+  const input = h('input', { type: 'checkbox', 'data-key': 'choose ' + a.id, 'aria-label': 'Choose ' + (a.annotations.summary || nameOf(a.labels)), onchange: e => { e.target.checked ? chosen.add(a.id) : chosen.delete(a.id); draw() } })
+  input.checked = chosen.has(a.id)
+  return input
+}
+
+function addFilter(name, value) {
+  const matcher = matcherText({ name, op: '=', value }), filter = get('filter').trim()
+  if (view === alertsView && !filter.includes(matcher)) { set({ filter: filter ? `${filter}, ${matcher}` : matcher }); drawToolbar() }
+}
+
+const alertLine = (a, badges, more, servers) => fold(page, 'alert ' + a.id, {
+  state: levelClass(a.level),
+  name: [a.annotations.summary || nameOf(a.labels), a.annotations.summary && h('small', {}, nameOf(a.labels))],
+  badges: [...badges, a.level && levelBadge(a.level), !a.endsAt && h('span', { title: time(a.startsAt) }, since(a.startsAt))],
+  content: () => h('div', { class: 'details' }, more, facts([
+    ['Active since', time(a.startsAt)],
+    a.endsAt && ['Over since', time(a.endsAt)],
+    ['Labels', labelChips(a.labels, view === alertsView ? addFilter : undefined)],
+    ...Object.entries(a.annotations).map(([name, value]) => [name, annotated(value)]),
+    [servers.length > 1 ? 'Servers' : 'Server', servers.join(', ')],
+    a.link && ['Source', link(a.link)],
+  ])),
+})
+
+// An incident
+
+const incidentView = {
+  title: 'Incident',
+  load: () => api(root + 'incidents/' + id),
+  toolbar: () => [],
+  draw() {
+    const i = data, alerts = i.alerts ?? []
+    const uncertain = alerts.some(a => !a.endsAt && a.servers.some(name => state.servers.some(s => s.name === name && s.state !== 'up')))
+    const { shell, parts } = frame(i)
+    parts.head.replaceChildren(
+      h('section', { class: 'block incident-head ' + levelClass(i.level) },
+        h('div', { class: 'title' }, h('h1', {}, h('span', {}, `#${i.id} `), i.title), canEdit() && button('Edit', () => askEdit(i))),
+        h('div', { class: 'meta' }, statusBadge(i.status), levelBadge(i.level), h('span', {}, `Opened by ${i.createdBy}, ${time(i.createdAt)}`),
+          h('span', {}, i.resolvedAt ? `Resolved ${time(i.resolvedAt)}, after ${duration((new Date(i.resolvedAt) - new Date(i.createdAt)) / 1000)}` : `Open for ${since(i.createdAt)}`))),
+      i.status !== 'resolved' && i.alertCount > 0 && i.firingCount === 0 ? h('p', { class: 'notice' }, 'All its alerts are over. If the problem is solved, change the status to Resolved.') : '')
+    parts.side.replaceChildren(
+      h('div', { class: 'card-head' }, h('h2', {}, alerts.length ? `${count(alerts.length, 'alert')}, ${i.firingCount} firing${uncertain ? ' when their server last answered' : ''}` : 'No alert'),
+        canEdit() && i.status !== 'resolved' && h('a', { class: 'button', href: '#/alerts?to=' + i.id }, icon('plus'), 'Add alerts') || ''),
+      ...alerts.map(a => alertLine(a, [badge(a.endsAt ? 'over' : 'firing', a.endsAt ? 'inactive' : 'firing')],
+        canEdit() && h('div', { class: 'actions' }, button('Remove from the incident', () => remove(i, a), 'danger')), a.servers)))
+    parts.log.replaceChildren(...[...i.entries].reverse().map(e => entry(i, e)))
+    return [shell]
+  },
+}
+
+const events = { created: 'opened the incident', changed: 'changed the incident', 'alert-added': 'added alerts', 'alert-removed': 'removed an alert' }
+function entry(i, e) {
+  const when = h('time', { datetime: e.at }, time(e.at))
+  if (e.kind !== 'message') return h('li', { class: 'entry event' }, h('p', {}, h('b', {}, e.author), ` ${events[e.kind] ?? e.kind}, `, when, e.text && '\n' + e.text))
+  return h('li', { class: 'block entry message' + (e.public ? ' public' : '') },
+    h('div', { class: 'meta' }, h('b', {}, e.author), when, e.public && badge('Public', 'ok'), e.status && ['Status:', statusBadge(e.status)],
+      e.editedAt && h('span', { title: time(e.editedAt) }, 'edited'),
+      canEdit() && e.text && button('Edit', () => askCorrection(i, e), 'plain')),
+    e.text && h('p', {}, annotated(e.text)))
+}
+
+// frame returns the place of each part of an incident. It is the same each time, and so is the form:
+// a change of the incident takes nothing away from who is typing.
+function frame(i) {
+  const key = `${i.id} ${canEdit()} ${session.user ?? ''}`
+  if (!frames.has(key)) {
+    const parts = { head: h('div'), side: h('section', { class: 'block side' }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
+    const form = canEdit() && composer(i.id)
+    frames.set(key, { parts, form, shell: h('div', {}, parts.head, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), parts.side)) })
+  }
+  const one = frames.get(key)
+  if (one.form) one.form.update(i.status)
+  return one
+}
+
+function composer(id) {
+  const message = h('textarea', { maxlength: 20000 }), status = h('select'), who = audience(), author = authorField()
+  const failure = h('p', { class: 'failure', role: 'alert' }), submit = h('button', { type: 'submit', class: 'button filled' }, 'Add')
+  const element = h('section', { class: 'block composer' }, h('h2', {}, 'Add to the log'), h('form', {
+    class: 'form', oninput: () => { failure.textContent = '' },
+    onsubmit: async e => {
+      e.preventDefault()
+      submit.disabled = true
+      failure.textContent = ''
+      try {
+        const changed = await send('POST', `incidents/${id}/messages`, { text: message.value, status: status.value, public: who.value === 'public', author: authorOf(author) })
+        ;[message.value, status.value, who.value] = ['', '', ''] // Each public message is a choice.
+        show(changed)
+      } catch (e) {
+        failure.textContent = sentence(e.message)
+      } finally {
+        submit.disabled = false
+      }
+    },
+  }, field('Message', message), h('div', { class: 'row' }, field('For', who), field('Status', status), author && field('Your name', author)), failure, h('div', { class: 'actions' }, submit)))
+  let current
+  const update = next => {
+    if (next === current) return
+    const before = status.value
+    status.replaceChildren(h('option', { value: '' }, `No change (${statuses[next]})`), ...Object.entries(statuses).filter(([key]) => key !== next).map(([key, name]) => h('option', { value: key }, name)))
+    status.value = before === next ? '' : before
+    current = next
+  }
+  return { element, update }
+}
+
+function askEdit(i) {
+  const title = h('input', { value: i.title, required: true, maxlength: 200, autocomplete: 'off' })
+  const level = h('select', { value: i.level }, levelOptions.map(([key, name]) => h('option', { value: key }, name)))
+  ask('Edit the incident', [field('Title', title), field('Level', level)], 'Save', async author => {
+    const changed = await send('PUT', 'incidents/' + i.id, { title: title.value, level: level.value, author })
+    return () => show(changed)
+  })
+}
+
+function askCorrection(i, e) {
+  const message = h('textarea', { required: true, maxlength: 20000 }, e.text)
+  ask('Edit the message', [field('Message', message)], 'Save', async author => {
+    const changed = await send('PUT', `incidents/${i.id}/messages/${e.id}`, { text: message.value, author })
+    return () => show(changed)
+  })
+}
+
+function remove(i, a) {
+  const run = async author => {
+    const changed = await send('DELETE', `incidents/${i.id}/alerts/${a.id}`, { author })
+    return () => show(changed)
+  }
+  ask('Remove the alert?', [h('p', {}, `${nameOf(a.labels)} will no longer be in this incident. The log keeps its name.`)], 'Remove', run)
+}
+
+// The page
+
+function readAddress() {
+  const [path, query] = location.hash.replace(/^#\/?/, '').split(/\?(.*)/s)
+  params = new URLSearchParams(query ?? '')
+  const one = path.match(/^incidents\/(\d+)$/)
+  view = one ? incidentView : path === 'alerts' ? alertsView : incidentsView
+  id = one ? Number(one[1]) : undefined
+  incidentView.path = '#/incidents/' + id
+  nav.replaceChildren(...[incidentsView, alertsView].map(v => h('a', { href: v.path, 'aria-current': v === view || v === incidentsView && one ? 'page' : undefined }, v.title)))
+  ;[data, text] = [undefined, undefined]
+  document.querySelector('dialog')?.close()
+  content.replaceChildren(h('p', { class: 'empty' }, 'Loading…'))
+  drawToolbar()
+  refresh()
+}
+
+function drawToolbar() {
+  const parts = view.toolbar().filter(Boolean)
+  toolbar.replaceChildren(...parts)
+  toolbar.hidden = !parts.length
+}
+
+async function refresh() {
+  const mine = ++turn, from = view
+  try {
+    const [nextState, nextData] = await Promise.all([api(root + 'alerts'), view.load()])
+    if (mine !== turn || from !== view) return
+    failedAt = undefined
+    // The minute is there for the durations, such as "since 2h".
+    const next = Math.floor(Date.now() / 60000) + JSON.stringify([nextState, nextData])
+    if (next === text || text && selecting(content)) return drawNotices()
+    ;[state, data, text] = [nextState, nextData, next]
+    draw()
+  } catch (e) {
+    if (mine !== turn) return
+    failedAt ??= { at: Date.now() }
+    failedAt.text = e.message
+    if (!text) content.replaceChildren()
+    drawNotices()
+  }
+}
+
+// An outage must never look like a quiet day.
+function drawNotices() {
+  const list = []
+  if (failedAt) list.push(h('p', { class: 'notice error' }, `${failedAt.text} ${text ? `This page is not up to date since ${duration((Date.now() - failedAt.at) / 1000)}.` : ''}`))
+  for (const s of state?.servers ?? []) {
+    if (s.state === 'down') {
+      list.push(h('p', { class: 'notice error' }, h('b', {}, `${s.name} does not answer since ${time(s.failedAt)}. `), 'Its alerts may be over, and new ones are missing. ', h('span', { class: 'cause' }, s.error)))
+    } else if (s.state === 'unknown') {
+      list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
+    }
+  }
+  const next = h('div', {}, list)
+  if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
+}
+
+function draw() {
+  drawNotices()
+  if (!state || view !== alertsView && !data) return
+  document.getElementById('version').textContent = 'ba-incident ' + state.version
+  document.title = (view === incidentView ? `#${data.id} ${data.title}` : view.title) + ' - ba-incident'
+  const restore = keepFocus(content)
+  let next
+  try {
+    next = view.draw()
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e
+    next = [h('p', { class: 'notice error', role: 'alert' }, 'Invalid filter: ' + e.message)]
+  }
+  const parts = next.flat(Infinity).filter(Boolean)
+  if (parts.length !== 1 || parts[0] !== content.firstChild || content.childNodes.length > 1) content.replaceChildren(...parts)
+  if (document.activeElement === document.body) restore()
+}
+
+document.querySelector('.skip').addEventListener('click', e => { e.preventDefault(); main.focus() })
+const account = h('div', { class: 'controls' })
+document.getElementById('controls').append(account, h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Settings', title: 'Settings', onclick: () => openSettings(draw) }, icon('gear')))
+addEventListener('hashchange', readAddress)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
+startTheme()
+const showSession = startLogin(root, start)
+async function start() {
+  refresh()
+  try {
+    session = await api(root + 'session')
+    account.replaceChildren(...showSession(session))
+    drawToolbar()
+    draw()
+  } catch { /* It is asked again below. */ }
+}
+readAddress()
+start()
+setInterval(() => session.canEdit === undefined ? start() : refresh(), interval)

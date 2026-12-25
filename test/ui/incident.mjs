@@ -1,0 +1,253 @@
+// Uses ba-incident in Firefox, on a real bealerted: make test-ui.
+// With SHOTS=directory, it also writes images of the pages.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { freePort, open, sleep, tools } from './browser.mjs'
+
+const programs = path.resolve(process.argv[2] ?? 'bin')
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-incident-'))
+const file = (name, content) => { fs.writeFileSync(path.join(directory, name), content); return path.join(directory, name) }
+const children = {}
+async function start(name, program, port, ...args) {
+  const child = children[name] = spawn(path.join(programs, program), ['run', ...args], { cwd: directory, stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.on('data', data => fs.appendFileSync(path.join(directory, 'log'), name + ' ' + data))
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(`http://127.0.0.1:${port}/-/ready`).then(r => r.ok, () => false)) return
+    await sleep(50)
+  }
+  throw new Error(name + ' does not start: ' + fs.readFileSync(path.join(directory, 'log')))
+}
+
+// A text that would run a script if the page took it as HTML.
+const attack = '<img src=x onerror="document.title=1">'
+const at = minutes => new Date(Date.now() + minutes * 60000).toISOString()
+const alert = (labels, summary, minutes, ends = 60) => ({ labels, annotations: summary ? { summary } : {}, startsAt: at(-minutes), endsAt: at(ends) })
+const [server, own, accounts] = [await freePort(), await freePort(), await freePort()]
+const post = async alerts => {
+  const answer = await fetch(`http://127.0.0.1:${server}/api/v2/alerts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(alerts) })
+  assert(answer.ok, String(answer.status))
+}
+const routing = file('routing.yml', 'route: {receiver: ops, group_wait: 1h}\nreceivers: [{name: ops}]\n')
+const config = (port, more = '') => `servers: [{name: paris, url: "http://127.0.0.1:${server}"}]
+refresh_interval: 1s
+database: {path: ${port}.db}
+web: {listen: "127.0.0.1:${port}"}
+${more}`
+const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' // Of the password: secret.
+
+const disks = [1, 2, 3].map(i => alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', host: `db-${i}` }, `The disk of db-${i} is full at ${95 + i}%`, 40 + i))
+const others = [
+  alert({ alertname: 'HighLatency', level: 'high', team: 'web', service: 'checkout' }, 'The checkout takes 2.4s', 35),
+  alert({ alertname: 'BackupLate', level: 'low', team: 'infra' }, 'The last backup is 30h old', 1500),
+  alert({ alertname: 'Strange', note: attack }, attack, 70),
+]
+
+let page, click, fill, has, hasNot
+const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'incident-' + name + '.png'))
+const choose = text => page.js(`[...document.querySelectorAll('.alert-row')].find(e => e.innerText.includes(${JSON.stringify(text)})).querySelector('input').click()`)
+const disabled = text => page.js(`[...document.querySelectorAll('button')].find(e => e.textContent.includes(${JSON.stringify(text)})).disabled`)
+const narrow = async name => {
+  for (const width of [320, 375]) {
+    await page.size(width, 900)
+    assert(await page.js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), `${name} is too wide at ${width}`)
+  }
+  await shot(name + '-narrow')
+  await page.size(1400, 900)
+}
+
+try {
+  page = await open()
+  ;({ click, fill, has, hasNot } = tools(page))
+  const startServer = () => start('server', 'bealerted', server, '--alertmanager-config', routing, '--listen', `127.0.0.1:${server}`, '--storage-path', '')
+  await startServer()
+  await post([...disks, ...others])
+  await start('own', 'ba-incident', own, '--config', file('own.yml', config(own)))
+
+  const steps = {
+    async 'alerts: choose some, and create an incident'() {
+      await page.go(`http://127.0.0.1:${own}/`)
+      await has('No open incident.')
+      assert.equal(await page.js('location.pathname'), '/ba-incident/')
+      await click('Alerts', '#nav')
+      await has('The checkout takes 2.4s')
+      assert.equal(await page.js('document.querySelectorAll(".alert-row").length'), 6)
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      assert.equal(await disabled('Create an incident'), true)
+      await fill('Filter', 'alertname="DiskFull"')
+      await hasNot('The checkout takes 2.4s')
+      await page.js(`document.querySelector('.selection input').click()`)
+      await has('3 alerts chosen')
+      await fill('Filter', '')
+      await has('The checkout takes 2.4s')
+      await choose('db-3')
+      await has('2 alerts chosen')
+      await shot('alerts')
+      await narrow('alerts')
+      await click('Create an incident')
+      await fill('Title', '  ', 'dialog')
+      await fill('Your name', 'alex', 'dialog')
+      await click('Create', 'dialog')
+      await has('A title is required')
+      await fill('Title', 'The disks of the databases are full ' + attack, 'dialog')
+      await fill('First message (optional)', 'We are looking at it.\nSee https://example.com/runbook ' + attack, 'dialog')
+      await fill('For', 'public', 'dialog')
+      await shot('create')
+      await click('Create', 'dialog')
+      await has('Opened by alex')
+      await has('2 alerts, 2 firing')
+      assert.equal(await page.js('location.hash'), '#/incidents/1')
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      assert.equal(await page.js('document.querySelector(".entry a").href'), 'https://example.com/runbook')
+      assert.equal(await page.js('document.querySelectorAll(".entry.public").length'), 1)
+    },
+    async 'log: messages, status, corrections'() {
+      await fill('Message', 'An internal note', '.composer')
+      await fill('Status', 'identified', '.composer')
+      assert.equal(await page.js(`document.querySelectorAll('.composer .field')[3].children[1].value`), 'alex')
+      await click('Add', '.composer')
+      await page.until('document.querySelector(".entry").innerText.includes("Identified")')
+      assert.equal(await page.js('document.querySelector(".entry").classList.contains("public")'), false)
+      assert.equal(await page.js('document.querySelector(".composer textarea").value'), '')
+      await click('Add', '.composer')
+      await has('Write a message, or choose another status')
+      await click('Edit', '.entry')
+      await fill('Message', 'An internal note, corrected', 'dialog')
+      await click('Save', 'dialog')
+      await has('An internal note, corrected')
+      await has('edited')
+      await click('Edit', '.incident-head')
+      await fill('Title', 'The disks of the databases are full', 'dialog')
+      await fill('Level', 'high', 'dialog')
+      await click('Save', 'dialog')
+      await has('Level: critical → high')
+      await page.until('document.title === "#1 The disks of the databases are full - ba-incident"')
+    },
+    async 'someone else writes: what is typed remains'() {
+      await page.js(`(() => { const e = document.querySelector('.composer textarea'); e.focus(); e.value = 'Half of a'; e.setSelectionRange(4, 4); window.typed = e })()`)
+      const answer = await fetch(`http://127.0.0.1:${own}/api/ba-incident/v1/incidents/1/messages`, { method: 'POST', body: JSON.stringify({ author: 'robin', text: 'The old logs are removed', status: 'monitoring' }) })
+      assert.equal(answer.status, 200)
+      await has('The old logs are removed')
+      assert.deepEqual(await page.js('[document.activeElement === window.typed, window.typed.value, window.typed.selectionStart]'), [true, 'Half of a', 4])
+      assert.equal(await page.js(`document.querySelectorAll('.composer select')[1].selectedOptions[0].textContent`), 'No change (Monitoring)')
+      await click('Alerts', '#nav')
+      await has('Choose the alerts of an incident')
+      await click('Incidents', '#nav')
+      await has('2 of 2 alerts firing')
+      await click('The disks of the databases')
+      await has('2 alerts, 2 firing')
+      assert.equal(await page.js('document.querySelector(".composer textarea").value'), 'Half of a')
+      await fill('Message', '', '.composer')
+    },
+    async 'alerts of an incident: add, remove, over'() {
+      await click('Add alerts')
+      await has('Choose the alerts of an incident')
+      assert.equal(await page.js('document.querySelectorAll(".alert-row").length'), 4)
+      await choose('db-3')
+      await choose('checkout')
+      await click('Add to #1')
+      await page.until('document.querySelector("dialog")')
+      await click('Add', 'dialog')
+      await has('4 alerts, 4 firing')
+      await has('DiskFull, HighLatency')
+      await click('The checkout takes', '.side')
+      await shot('incident')
+      await click('Remove from the incident')
+      await click('Remove', 'dialog')
+      await has('3 alerts, 3 firing')
+      await narrow('incident')
+      await post(disks.map(a => ({ ...a, endsAt: at(-0.01) })))
+      await has('All its alerts are over.')
+      await has('3 alerts, 0 firing')
+      await fill('Status', 'resolved', '.composer')
+      await click('Add', '.composer')
+      await page.until('document.querySelector(".incident-head").innerText.includes("Resolved")')
+      await hasNot('Add alerts')
+      await shot('resolved')
+    },
+    async 'incidents: open, resolved, search, pages'() {
+      await click('Incidents', '#nav')
+      await has('No open incident.')
+      await fill('State', 'resolved')
+      await has('3 alerts, all over')
+      await fill('Search', 'nothing')
+      await has('No incident matches.')
+      await fill('Search', '#1')
+      await has('The disks of the databases')
+      for (let i = 1; i <= 55; i++) {
+        await fetch(`http://127.0.0.1:${own}/api/ba-incident/v1/incidents`, { method: 'POST', body: JSON.stringify({ author: 'a', title: 'Many ' + i, level: ['critical', 'medium', 'low', ''][i % 4] }) })
+      }
+      await click('Alerts', '#nav')
+      await has('Choose the alerts')
+      await click('Incidents', '#nav')
+      await has('Many 55')
+      assert.equal(await page.js('document.querySelectorAll(".rows li").length'), 50)
+      await shot('incidents')
+      await narrow('incidents')
+      await click('Older')
+      await has('Many 1\n')
+      await hasNot('Many 55')
+      await click('First page')
+      await has('Many 55')
+    },
+    async 'accounts: a viewer changes nothing'() {
+      await start('accounts', 'ba-incident', accounts, '--config', file('accounts.yml', config(accounts, `accounts: {users: [{name: alice, password_hash: "${hash}", role: editor}, {name: bob, password_hash: "${hash}"}]}\n`)))
+      const logIn = async name => {
+        await has('Password')
+        await fill('Name', name, 'dialog')
+        await fill('Password', 'secret', 'dialog')
+        await click('Log in', 'dialog')
+        await has('Log out')
+      }
+      await page.go(`http://127.0.0.1:${accounts}/`)
+      await logIn('alice')
+      await click('New incident')
+      await fill('Title', 'By alice', 'dialog')
+      assert.equal(await page.js(`document.querySelector('dialog').innerText.includes('Your name')`), false)
+      await click('Create', 'dialog')
+      await has('Opened by alice')
+      await click('Log out', '#controls')
+      await logIn('bob')
+      await has('Opened by alice')
+      await hasNot('Add to the log')
+      await hasNot('Add alerts')
+      await click('Alerts', '#nav')
+      await has('The checkout takes')
+      assert.equal(await page.js('document.querySelectorAll("main input[type=checkbox]").length'), 0)
+      await click('Incidents', '#nav')
+      await has('By alice')
+      await hasNot('New incident')
+      children.accounts.kill()
+    },
+    async 'outages: of bealerted, then of ba-incident'() {
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p))) // The browser reports each answer 401.
+      await page.go(`http://127.0.0.1:${own}/#/alerts`)
+      await has('The checkout takes')
+      children.server.kill()
+      await has('paris does not answer since')
+      await has('outdated')
+      await page.js(`document.documentElement.dataset.theme = 'dark'`)
+      await shot('dark')
+      children.own.kill()
+      await has('ba-incident does not answer. This page is not up to date since')
+      await has('The checkout takes')
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/NetworkError|can.t establish/.test(p)))
+    },
+  }
+  for (const [name, step] of Object.entries(steps)) {
+    try {
+      await step()
+    } catch (error) {
+      error.message = `${name}: ${error.message}`
+      throw error
+    }
+    console.log('ok  ', name)
+  }
+  assert.deepEqual(page.problems, [], 'errors in the console')
+} finally {
+  Object.values(children).forEach(child => child.kill())
+  await page?.close()
+  fs.rmSync(directory, { recursive: true, force: true })
+}
