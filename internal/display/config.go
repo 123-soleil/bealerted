@@ -11,6 +11,7 @@ import (
 	"github.com/prometheus/alertmanager/pkg/labels"
 	"go.yaml.in/yaml/v3"
 
+	"github.com/bealerted/bealerted/internal/accounts"
 	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/program"
@@ -74,6 +75,9 @@ type Image struct {
 
 // Section implements program.Config.
 func (c *Config) Section() webconfig.Section { return c.Web }
+
+// Accounts implements program.Config: nobody can log in on a screen.
+func (c *Config) Accounts() *accounts.Config { return nil }
 
 // Summary implements program.Config.
 func (c *Config) Summary() string {

@@ -1,6 +1,6 @@
 import { annotated, api, badge, button, confirm, count, duration, facts, fold, fromAPI, h, labelChips, labelFilter, matcherChips, matcherText, search, select, time, toast } from './lib.js'
 import { silenceForm } from './silenceform.js'
-import { app, canSilence } from './state.js'
+import { app, canEdit, canSilence } from './state.js'
 
 const states = { active: 'firing', pending: 'pending' }
 
@@ -107,7 +107,7 @@ export const silencesView = {
           name: [matcherChips(s.matchers.map(fromAPI)), h('small', {}, `${s.createdBy}: ${s.comment}`), servers.length > 1 && h('small', { class: 'servers' }, s.targets.map(t => t.server).join(', '))],
           badges: [h('span', {}, s.state === 'pending' ? 'starts in ' + away(s.startsAt) : 'ends in ' + away(s.endsAt)), n > 0 && badge(count(n, 'alert') + ' muted'), badge(s.state, states[s.state])],
           content: () => h('div', { class: 'details' },
-            !app.data.readOnly && h('div', { class: 'actions' }, button('Edit', () => editSilence(s)), button('End now', () => endSilence(s), 'danger')),
+            canEdit() && h('div', { class: 'actions' }, button('Edit', () => editSilence(s)), button('End now', () => endSilence(s), 'danger')),
             facts([['Starts', time(s.startsAt)], ['Ends', time(s.endsAt)], ['Created by', s.createdBy], ['Comment', annotated(s.comment)],
               ...s.targets.map(t => [servers.length > 1 ? 'Identifier on ' + t.server : 'Identifier', t.id])])),
         })

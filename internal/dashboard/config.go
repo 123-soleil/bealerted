@@ -6,6 +6,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/bealerted/bealerted/internal/accounts"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -21,11 +22,16 @@ type Config struct {
 	GroupBy []string
 	// ReadOnly refuses to change the silences.
 	ReadOnly bool
-	Web      webconfig.Section
+	// Users can log in. It is nil without accounts.
+	Users *accounts.Config
+	Web   webconfig.Section
 }
 
 // Section implements program.Config.
 func (c *Config) Section() webconfig.Section { return c.Web }
+
+// Accounts implements program.Config.
+func (c *Config) Accounts() *accounts.Config { return c.Users }
 
 // Summary implements program.Config.
 func (c *Config) Summary() string { return fmt.Sprintf("servers: %d", len(c.Servers)) }
@@ -34,13 +40,14 @@ func (c *Config) Summary() string { return fmt.Sprintf("servers: %d", len(c.Serv
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var groupBy, section *yaml.Node
+		var groupBy, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "web": &section}
+		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "accounts": &users, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
+		c.Users = accounts.Parse(p, users)
 		c.GroupBy = watch.GroupBy(p, groupBy)
 		c.Config = watched.Read(p, directory, root, found, before)
 	})

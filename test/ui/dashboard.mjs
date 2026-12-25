@@ -46,6 +46,8 @@ const servers = external => `servers:
 refresh_interval: 1s
 web: {listen: "127.0.0.1:${board}"}
 `
+// Of the password: secret.
+const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau'
 const config = file('ba-dashboard.yml', servers(`, external_url: "https://alerts.example.com/paris"`))
 
 const disks = Array.from({ length: 8 }, (_, i) => alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', datacenter: 'paris', host: `db-${i + 1}` }, `The disk of db-${i + 1} is full at ${90 + i}%`, 200 + i))
@@ -68,6 +70,24 @@ let page, click, fill, has, hasNot
 const titles = () => page.js(`[...document.querySelectorAll('.board-card h2')].map(e => e.innerText)`)
 const figures = () => page.js(`[...document.querySelectorAll('.board .figure')].map(e => e.innerText.replace('\\n', ' '))`)
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'dashboard-' + name + '.png'))
+// behindProxy opens a port through a proxy that adds a path.
+async function behindProxy(port, use) {
+  const proxy = http.createServer((request, response) => {
+    if (!request.url.startsWith('/board/')) return response.writeHead(404).end()
+    const target = http.request(`http://127.0.0.1:${port}` + request.url.slice('/board'.length), { method: request.method, headers: request.headers }, answer => {
+      response.writeHead(answer.statusCode, answer.headers)
+      answer.pipe(response)
+    })
+    request.pipe(target)
+  })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  try {
+    await use(`http://127.0.0.1:${proxy.address().port}/board/`)
+  } finally {
+    proxy.close()
+    proxy.closeAllConnections()
+  }
+}
 let visits = 0
 const visit = hash => page.go(`http://127.0.0.1:${board}/ba-dashboard/?${++visits}#/${hash}`)
 
@@ -276,22 +296,86 @@ try {
       assert.equal(await page.js(`[...document.querySelectorAll('.toolbar .field')].some(e => e.innerText.startsWith('Server'))`), false)
     },
     async 'behind a proxy that adds a path'() {
-      const proxy = http.createServer((request, response) => {
-        if (!request.url.startsWith('/board/')) return response.writeHead(404).end()
-        const target = http.request(`http://127.0.0.1:${board}` + request.url.slice('/board'.length), { headers: request.headers }, answer => {
-          response.writeHead(answer.statusCode, answer.headers)
-          answer.pipe(response)
-        })
-        request.pipe(target)
-      })
-      await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
-      try {
-        await page.go(`http://127.0.0.1:${proxy.address().port}/board/`)
+      await behindProxy(board, async address => {
+        await page.go(address)
         await has('12 alerts in 3 cards')
-      } finally {
-        proxy.close()
-        proxy.closeAllConnections()
+      })
+    },
+    async 'accounts: log in, read only, log out'() {
+      const port = await freePort()
+      const users = file('accounts.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) + `accounts:
+  users:
+    - {name: alice, password_hash: "${hash}", role: editor}
+    - {name: bob, password_hash: "${hash}"}
+`)
+      const run = () => start('accounts', 'ba-dashboard', port, '--config', users)
+      const logIn = async (name, password) => {
+        await fill('Name', name, 'dialog')
+        await fill('Password', password, 'dialog')
+        await click('Log in', 'dialog')
       }
+      await run()
+      await page.go(`http://127.0.0.1:${port}/#/?level=high`)
+      await has('Password')
+      assert.equal(await page.js('document.querySelectorAll(".board-card").length'), 0)
+      await shot('login')
+      await logIn('bob', 'wrong')
+      await has('wrong name or password')
+      await logIn('bob', 'secret')
+      await has('QueueStuck')
+      await has('Log out')
+      assert.equal(await page.js('location.hash'), '#/?level=high')
+      assert.equal(await page.js('document.querySelectorAll(".mute").length'), 0)
+      await hasNot('New silence')
+      await click('Log out', '#controls')
+      await has('Password')
+      await hasNot('QueueStuck')
+      await logIn('alice', 'secret')
+      await has('QueueStuck')
+      await page.until('document.querySelectorAll(".mute").length > 0')
+      await shot('account')
+      for (const width of [320, 375]) {
+        await page.size(width, 800)
+        assert(await page.js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), `too wide at ${width}`)
+        if (width === 375) await shot('account-narrow')
+      }
+      await page.size(1400, 900)
+      // A restart ends the session: what is typed remains, once logged in again.
+      await page.js(`document.querySelector('[aria-label="Silence QueueStuck"]').click()`)
+      await fill('Comment', 'Typed before', 'dialog')
+      children.accounts.kill()
+      await sleep(300)
+      await run()
+      await page.until('document.body.classList.contains("logged-out")')
+      assert.equal(await page.js('getComputedStyle(document.getElementById("main")).visibility'), 'hidden')
+      const last = '[aria-labelledby=login-title]'
+      assert.equal(await page.js(`document.querySelector('${last} input').value`), 'alice')
+      await fill('Password', 'secret', last)
+      await click('Log in', last)
+      await page.until('!document.body.classList.contains("logged-out")')
+      assert.equal(await page.js('document.querySelector("dialog textarea").value'), 'Typed before')
+      await click('Create', 'dialog')
+      await has('The silence is created.')
+      const made = (await (await fetch(`http://127.0.0.1:${paris}/api/v2/silences`)).json()).find(s => s.comment === 'Typed before')
+      assert.equal(made.createdBy, 'alice')
+      for (const one of [paris, lyon]) {
+        for (const s of (await (await fetch(`http://127.0.0.1:${one}/api/v2/silences`)).json()).filter(s => s.comment === 'Typed before')) {
+          await fetch(`http://127.0.0.1:${one}/api/v2/silence/${s.id}`, { method: 'DELETE' })
+        }
+      }
+      await behindProxy(port, async address => {
+        await page.go(address)
+        await has('Password')
+        await logIn('bob', 'secret')
+        await has('QueueStuck')
+        await page.go(address + '?again')
+        await has('Log out')
+        await click('Log out', '#controls')
+        await has('Password')
+      })
+      children.accounts.kill()
+      // The browser reports each answer 401.
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p)))
     },
     async 'ba-dashboard stops'() {
       await visit('')

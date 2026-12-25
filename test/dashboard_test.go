@@ -465,7 +465,7 @@ func TestDashboardWeb(t *testing.T) {
 			todo = append(todo, found[1])
 		}
 	}
-	if len(seen) != 9 {
+	if len(seen) != 10 {
 		t.Errorf("files = %v", seen)
 	}
 }
@@ -722,13 +722,13 @@ func TestDashboardAuthor(t *testing.T) {
 	if s := b.page().Silences; len(s) != 1 || s[0].CreatedBy != "robin" {
 		t.Errorf("silences = %+v", s)
 	}
-	if _, body := b.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"user":"robin"}` {
+	if _, body := b.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"accounts":false,"canEdit":true,"user":"robin"}` {
 		t.Errorf("session = %s", body)
 	}
 	// Without passwords, a name that a client sends means nothing.
 	open := startBoard(t, servers)
 	open.user, open.passwd = "robin", "x"
-	if _, body := open.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"user":""}` {
+	if _, body := open.ask("GET", "/api/ba-dashboard/v1/session"); strings.TrimSpace(body) != `{"accounts":false,"canEdit":true,"user":""}` {
 		t.Errorf("session = %s", body)
 	}
 }

@@ -1,4 +1,5 @@
 import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
+import { startLogin } from './login.js'
 import { askSilence, newSilenceButton, silencesView } from './silences.js'
 import { app, canSilence } from './state.js'
 
@@ -257,6 +258,18 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) refr
 startTheme()
 Object.assign(app, { page, get, set, refresh })
 readAddress()
-api('api/ba-dashboard/v1/session').then(({ user }) => { app.user = user }, () => {}) // Otherwise the server still knows it.
-refresh()
+const showSession = startLogin('api/ba-dashboard/v1/', start)
+const account = h('div', { class: 'controls' })
+document.getElementById('controls').prepend(account)
+async function start() {
+  refresh()
+  try {
+    const session = await api('api/ba-dashboard/v1/session')
+    Object.assign(app, session)
+    account.replaceChildren(...showSession(session))
+    drawToolbar()
+    draw()
+  } catch { /* Otherwise the server still knows it. */ }
+}
+start()
 setInterval(refresh, interval) // Also when the page is hidden: its title has the number of alerts.

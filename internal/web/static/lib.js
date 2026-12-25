@@ -56,6 +56,7 @@ export async function api(path, options) {
   const text = await response.text()
   let body = text
   try { body = JSON.parse(text) } catch { /* It is a text. */ }
+  if (response.status === 401 && body?.login) dispatchEvent(new Event('login-needed')) // See login.js.
   if (!response.ok) {
     throw new Error((typeof body === 'string' ? body : body?.error ?? body?.message)?.trim() || `Error ${response.status}`)
   }

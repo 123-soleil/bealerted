@@ -3,6 +3,13 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+New:
+
+- `ba-dashboard`: `accounts` lists who can log in, with a form on the page instead of the window of the
+  browser. An `editor` changes the silences, a `viewer` only reads.
+
 ## 0.9.0 - 2026-12-25
 
 `ba-display`, the third of the

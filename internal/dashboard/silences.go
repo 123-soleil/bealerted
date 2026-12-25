@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/accounts"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/watch"
 )
@@ -37,15 +38,6 @@ type ChangeResult struct {
 	Error string `json:"error"`
 }
 
-// user returns who is logged in, or nothing if the page has no password.
-func (d *dashboard) user(r *http.Request) string {
-	if d.Web.Users() == 0 {
-		return "" // Anyone can send a name.
-	}
-	name, _, _ := r.BasicAuth()
-	return name
-}
-
 func reply(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -55,7 +47,8 @@ func reply(w http.ResponseWriter, status int, body any) {
 
 // session tells who opens the page, as the rest is the same for everyone.
 func (d *dashboard) session(w http.ResponseWriter, r *http.Request) {
-	reply(w, http.StatusOK, map[string]string{"user": d.user(r)})
+	who := accounts.From(r)
+	reply(w, http.StatusOK, map[string]any{"user": who.Name, "canEdit": who.Editor, "accounts": who.Session})
 }
 
 // change reads and checks a change, and does it on all its servers at the same time.
@@ -63,6 +56,11 @@ func (d *dashboard) change(one func(ctx context.Context, s *watch.Source, c *Cha
 	return func(w http.ResponseWriter, r *http.Request) {
 		if d.config().ReadOnly {
 			reply(w, http.StatusForbidden, "this ba-dashboard is read-only")
+			return
+		}
+		who := accounts.From(r)
+		if !who.Editor {
+			reply(w, http.StatusForbidden, "your account can only read")
 			return
 		}
 		var c Change
@@ -78,8 +76,8 @@ func (d *dashboard) change(one func(ctx context.Context, s *watch.Source, c *Cha
 			reply(w, http.StatusBadRequest, "invalid request: "+watch.OneLine(err.Error()))
 			return
 		}
-		if name := d.user(r); name != "" {
-			c.CreatedBy = name
+		if who.Name != "" {
+			c.CreatedBy = who.Name
 		}
 		// Once it is started, it does not depend on the browser.
 		ctx := context.WithoutCancel(r.Context())

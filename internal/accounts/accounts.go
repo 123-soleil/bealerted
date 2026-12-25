@@ -1,0 +1,236 @@
+package accounts
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/webconfig"
+)
+
+// maxBody is far more than a name and a password need, and maxSessions than the browsers of a
+// person: beyond it, the oldest session ends.
+const (
+	maxBody     = 16 << 10
+	maxSessions = 50
+)
+
+// Identity is who sends a request, and what this person may do.
+type Identity struct {
+	// Name is empty if the program knows nobody.
+	Name   string
+	Editor bool
+	// Session tells that the person logged in on the page, and can log out.
+	Session bool
+}
+
+type identityKey struct{}
+
+// With adds an identity to a request.
+func With(r *http.Request, who Identity) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), identityKey{}, who))
+}
+
+// From returns the identity of a request. Without any, nothing may be changed.
+func From(r *http.Request) Identity {
+	who, _ := r.Context().Value(identityKey{}).(Identity)
+	return who
+}
+
+// Accounts knows the users and who is logged in. The sessions are only in memory: they end with
+// the program.
+type Accounts struct {
+	program string
+	log     *slog.Logger
+
+	mu        sync.Mutex
+	users     map[string]User
+	passwords *webconfig.Passwords
+	duration  time.Duration
+	// sessions are found by the hash of their token.
+	sessions map[[sha256.Size]byte]session
+}
+
+type session struct {
+	user string
+	// hash is the one of the password at the login: a new password ends the session.
+	hash           string
+	started, until time.Time
+}
+
+// New returns the accounts of a program, such as ba-dashboard.
+func New(program string, c *Config, log *slog.Logger) *Accounts {
+	a := &Accounts{program: program, log: log, sessions: map[[sha256.Size]byte]session{}}
+	a.Update(c)
+	return a
+}
+
+// Update uses a new configuration. The users that remain, with the same password, stay logged in.
+func (a *Accounts) Update(c *Config) {
+	users, hashes := map[string]User{}, map[string]string{}
+	for _, user := range c.Users {
+		users[user.Name], hashes[user.Name] = user, user.PasswordHash
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.users, a.passwords, a.duration = users, webconfig.NewPasswords(hashes), c.SessionDuration
+	a.clean()
+}
+
+// clean removes the sessions that are over. The lock must be held.
+func (a *Accounts) clean() {
+	for key, s := range a.sessions {
+		if !a.valid(s) {
+			delete(a.sessions, key)
+		}
+	}
+}
+
+func (a *Accounts) valid(s session) bool {
+	user, exists := a.users[s.user]
+	return exists && user.PasswordHash == s.hash && time.Now().Before(s.until)
+}
+
+// Handler asks for a login, except for the files of the page, which are the same for everyone, and
+// for what is open. It also answers to the logins.
+func (a *Accounts) Handler(next http.Handler, open func(*http.Request) bool) http.Handler {
+	api, page := "/api/"+a.program+"/v1/", "/"+a.program
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+		switch {
+		case path == api+"login" && r.Method == http.MethodPost:
+			a.login(w, r)
+			return
+		case path == api+"logout" && r.Method == http.MethodPost:
+			a.logout(w, r)
+			return
+		case path == "/" || path == page || strings.HasPrefix(path, page+"/") || open(r):
+			next.ServeHTTP(w, r)
+			return
+		}
+		who, ok := a.identify(r)
+		if !ok {
+			if !strings.HasPrefix(path, "/api/") {
+				// The page has its own form, which a window of the browser would hide.
+				w.Header().Set("WWW-Authenticate", `Basic realm="`+a.program+`", charset="UTF-8"`)
+			}
+			refuse(w, "log in first")
+			return
+		}
+		next.ServeHTTP(w, With(r, who))
+	})
+}
+
+// identify accepts a session, or a name and a password in each request, for the programs.
+func (a *Accounts) identify(r *http.Request) (Identity, bool) {
+	if name, password, ok := r.BasicAuth(); ok {
+		user, ok := a.check(r.Context(), name, password)
+		return Identity{Name: user.Name, Editor: user.Editor}, ok
+	}
+	cookie, err := r.Cookie(a.cookie())
+	if err != nil {
+		return Identity{}, false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, exists := a.sessions[sha256.Sum256([]byte(cookie.Value))]
+	if !exists || !a.valid(s) {
+		return Identity{}, false
+	}
+	return Identity{Name: s.user, Editor: a.users[s.user].Editor, Session: true}, true
+}
+
+// check returns the user that has this name and this password.
+func (a *Accounts) check(ctx context.Context, name, password string) (User, bool) {
+	a.mu.Lock()
+	user, passwords := a.users[name], a.passwords
+	a.mu.Unlock()
+	return user, passwords.Valid(ctx, name, password)
+}
+
+func (a *Accounts) cookie() string { return a.program + "-session" }
+
+func (a *Accounts) login(w http.ResponseWriter, r *http.Request) {
+	var sent struct{ User, Password string }
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&sent); err != nil {
+		reply(w, http.StatusBadRequest, map[string]any{"error": "invalid request"})
+		return
+	}
+	user, ok := a.check(r.Context(), sent.User, sent.Password)
+	if !ok {
+		// Not the name, which may be a password typed in the wrong field.
+		a.log.Warn("login refused", "address", r.RemoteAddr)
+		refuse(w, "wrong name or password")
+		return
+	}
+	token := make([]byte, 32)
+	_, _ = rand.Read(token) // It never fails.
+	value := base64.RawURLEncoding.EncodeToString(token)
+	now := time.Now()
+	a.mu.Lock()
+	a.clean()
+	duration := a.duration
+	a.limit(user.Name)
+	a.sessions[sha256.Sum256([]byte(value))] = session{user.Name, user.PasswordHash, now, now.Add(duration)}
+	a.mu.Unlock()
+	a.log.Info("logged in", "user", user.Name, "address", r.RemoteAddr)
+	a.setCookie(w, r, value, int(duration/time.Second))
+	reply(w, http.StatusOK, map[string]any{"user": user.Name})
+}
+
+// limit ends the oldest session of a user that has too many. The lock must be held.
+func (a *Accounts) limit(user string) {
+	n := 0
+	var oldest [sha256.Size]byte
+	var started time.Time
+	for key, s := range a.sessions {
+		if s.user != user {
+			continue
+		}
+		if n++; n == 1 || s.started.Before(started) {
+			oldest, started = key, s.started
+		}
+	}
+	if n >= maxSessions {
+		delete(a.sessions, oldest)
+	}
+}
+
+func (a *Accounts) logout(w http.ResponseWriter, r *http.Request) {
+	if cookie, err := r.Cookie(a.cookie()); err == nil {
+		a.mu.Lock()
+		delete(a.sessions, sha256.Sum256([]byte(cookie.Value)))
+		a.mu.Unlock()
+	}
+	a.setCookie(w, r, "", -1)
+	reply(w, http.StatusOK, map[string]any{})
+}
+
+// setCookie gives no path, as a proxy may add a prefix: the browser takes the directory of the
+// request, so the one of the API.
+func (a *Accounts) setCookie(w http.ResponseWriter, r *http.Request, value string, age int) {
+	http.SetCookie(w, &http.Cookie{
+		Name: a.cookie(), Value: value, MaxAge: age, HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		// A client that lies about the proxy only makes its own cookie stricter.
+		Secure: r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+	})
+}
+
+// refuse tells the page to ask for a login.
+func refuse(w http.ResponseWriter, message string) {
+	reply(w, http.StatusUnauthorized, map[string]any{"error": message, "login": true})
+}
+
+func reply(w http.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body) // The client may be gone.
+}

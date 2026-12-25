@@ -1,9 +1,10 @@
 // What the views share. app.js fills it:
 // - data: the last answer of ba-dashboard;
-// - user: who is logged in, or nothing;
+// - user: who is logged in, or nothing, and canEdit, which is false for who can only read;
 // - page: what is opened, for fold;
 // - get(name) and set(values): the filters, which are in the address;
 // - refresh(): asks for the changes now.
 export const app = {}
 
-export const canSilence = () => !app.data.readOnly && app.data.servers.some(s => s.canSilence)
+export const canEdit = () => app.canEdit !== false && !app.data.readOnly
+export const canSilence = () => canEdit() && app.data.servers.some(s => s.canSilence)
