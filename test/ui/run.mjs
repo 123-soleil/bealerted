@@ -153,7 +153,8 @@ try {
       assert.equal(await page.js('document.activeElement.innerText.trim()'), 'Silence')
       await new Promise(resolve => setTimeout(resolve, 3000))
       await page.js(`document.querySelector('[aria-label="Refresh now"]').click()`)
-      await hasNot('again: yes') // The slow answer would replace what is clicked next.
+      // Its group is closed, and only shows how many alerts it has. A slow answer would replace what is clicked next.
+      await page.until(`[...document.querySelectorAll('.fold')].some(e => /alertname: New[^]*firing: 2/.test(e.innerText))`)
       await click('web2 is slow')
       await click('alertname: New')
       await page.js('[...document.querySelectorAll(".item .fold")].slice(-2).map(e => e.dataset.key).forEach(key => [...document.querySelectorAll(".fold")].find(e => e.dataset.key === key).click())')
