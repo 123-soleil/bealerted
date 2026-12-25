@@ -29,6 +29,8 @@ const latest = name => `, latest: {url: "${at}/${name}/latest"}`
 const config = path.join(directory, 'ba-inventory.yml')
 fs.writeFileSync(config, `datasources: [{name: main, type: prometheus, url: "${at}/prom"}]
 refresh_interval: 1s
+servers: [{name: paris, url: "${at}/paris"}]
+alerts: {major: medium, patch: none}
 services:
 ${service('grafana', 'Grafana', 'infra', latest('grafana') + ', link: "https://grafana.example.com"')}${service('postgresql', 'PostgreSQL', 'data', latest('postgresql'))}${service('redis', 'Redis', 'data', latest('redis'))}\
 ${service('shop', 'Online shop', 'web')}${service('nginx', 'nginx', 'web', latest('nginx'))}${service('strange', attack, 'web', latest('strange'))}\
@@ -63,6 +65,9 @@ try {
       'PostgreSQL: Major update', 'Grafana: Minor update', 'Prometheus: Minor update', 'Redis: Patch', attack + ': Unknown', 'nginx: Up to date', 'Online shop: Not tracked',
     ])
     assert.equal(await page.js('document.title'), '(4) ba-inventory')
+    assert.deepEqual(await page.js(`[...document.querySelectorAll('.services tbody tr')].map(r => r.innerText.match(/Alert: (\\w+)/)?.[1] ?? '')`), ['medium', 'low', 'low', '', '', '', ''])
+    await until('the server without alerts', async () => (again(), await page.js(`document.body.innerText.includes('paris does not receive the alerts: HTTP status 503')`)))
+    answers['/paris/api/v2/alerts'] = '{}'
     await shot('page')
   })
   await step('the instances of each version', async () => {

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/digest"
-	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/watch"
 )
 
@@ -311,7 +310,7 @@ func (s *service) alertBackups(ctx context.Context, config *Backups, places map[
 		if source == nil {
 			continue
 		}
-		err := source.Send(ctx, httpclient.Request{Method: http.MethodPost, Path: "/api/v2/alerts", ContentType: "application/json", Body: body}, nil)
+		err := source.SendAlerts(ctx, body)
 		if reached = reached || err == nil; err != nil && !errors.Is(err, watch.ErrNotFound) { // It only evaluates rules.
 			s.Log.Error("the alert about the backups is not sent", "server", server.Name, "error", err)
 		}

@@ -7,6 +7,8 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 - `ba-inventory`, in development: a page with the version of each service that you run, read at an address
   or in the metrics, and the latest version of its project, on GitHub or at another address.
+  Each update is an alert of a low level in bealerted, or of the one that you choose.
+- An alert of `ba-incident` about its backups goes to all the instances of a cluster.
 
 ## 0.11.0 - 2026-12-26
 

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net/http"
 	"reflect"
@@ -70,6 +71,16 @@ const (
 type View struct {
 	Version  string   `json:"version"`
 	Services []Status `json:"services"`
+	// Servers receive the alerts. There may be none.
+	Servers []Receiver `json:"servers"`
+}
+
+// Receiver is a server that receives the alerts.
+type Receiver struct {
+	Name string `json:"name"`
+	// SentAt is the last success.
+	SentAt time.Time `json:"-"`
+	Error  string    `json:"error,omitempty"`
 }
 
 // Status is a service with its versions.
@@ -83,6 +94,8 @@ type Status struct {
 	Size string `json:"size,omitempty"`
 	// Reason tells why the state is unknown.
 	Reason string `json:"reason,omitempty"`
+	// Level is the one of the alert. It is empty without one.
+	Level string `json:"level,omitempty"`
 	// Running has the oldest version first. It is empty until it is read.
 	Running []Version `json:"running"`
 	Latest  *Release  `json:"latest,omitempty"`
@@ -114,6 +127,11 @@ type inventory struct {
 	mu      sync.Mutex
 	entries []*entry
 	config  *Config
+	// receivers are the servers, and alerts what they are told.
+	receivers []Receiver
+	alerts    alerts
+	// changed has an element if the alerts may be other ones.
+	changed chan struct{}
 	content []byte
 	etag    string
 
@@ -122,16 +140,19 @@ type inventory struct {
 	loops sync.WaitGroup
 }
 
-func newInventory(host program.Host) program.Service[*Config] { return &inventory{Host: host} }
+func newInventory(host program.Host) program.Service[*Config] {
+	return &inventory{Host: host, alerts: newAlerts(), changed: make(chan struct{}, 1)}
+}
 
 // clients are those of a configuration.
 type clients struct {
 	running, latest map[string]*httpclient.Client
 	datasources     map[string]*datasource.Client
 	gitHub          *gitHub
+	servers         []*watch.Source
 }
 
-func (c *Config) clients(i *inventory) (*clients, error) {
+func (c *Config) clients(log *slog.Logger) (*clients, error) {
 	all := &clients{running: map[string]*httpclient.Client{}, latest: map[string]*httpclient.Client{}, datasources: map[string]*datasource.Client{}}
 	var errs []error
 	add := func(to map[string]*httpclient.Client, name string, connection httpclient.Config) {
@@ -150,9 +171,14 @@ func (c *Config) clients(i *inventory) (*clients, error) {
 		}
 	}
 	for _, d := range c.Datasources {
-		client, err := datasource.New(d, i.Log)
+		client, err := datasource.New(d, log)
 		errs = append(errs, err)
 		all.datasources[d.Name] = client
+	}
+	for _, server := range c.Servers {
+		source, err := watch.NewSource(server)
+		errs = append(errs, err)
+		all.servers = append(all.servers, source)
 	}
 	client, err := httpclient.New(c.GitHub)
 	if err != nil {
@@ -164,7 +190,7 @@ func (c *Config) clients(i *inventory) (*clients, error) {
 
 // Update implements program.Service. The services that did not change keep their versions.
 func (i *inventory) Update(ctx context.Context, c *Config) error {
-	clients, err := c.clients(i)
+	clients, err := c.clients(i.Log)
 	if err != nil {
 		return err
 	}
@@ -190,7 +216,16 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 		}
 		entries[k] = e
 	}
-	i.entries, i.config = entries, c
+	receivers := make([]Receiver, len(c.Servers))
+	for k, server := range c.Servers {
+		receivers[k].Name = server.Name
+		for _, old := range i.receivers {
+			if old.Name == server.Name {
+				receivers[k] = old
+			}
+		}
+	}
+	i.entries, i.config, i.receivers = entries, c, receivers
 	i.render()
 	i.mu.Unlock()
 
@@ -207,6 +242,9 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 				return func() { e.latest = release }, err
 			})
 		}
+	}
+	if len(clients.servers) > 0 {
+		i.loops.Go(func() { i.tell(ctx, clients.servers) })
 	}
 	return nil
 }
@@ -334,9 +372,16 @@ func (e *entry) status() Status {
 
 // render writes the page once for everyone. The lock must be held.
 func (i *inventory) render() {
-	view := View{Version: i.Version, Services: make([]Status, len(i.entries))}
+	view := View{Version: i.Version, Services: make([]Status, len(i.entries)), Servers: i.receivers}
 	for k, e := range i.entries {
 		view.Services[k] = e.status()
+		if len(i.receivers) > 0 {
+			view.Services[k].Level = e.service.Levels[view.Services[k].Size]
+		}
+	}
+	select {
+	case i.changed <- struct{}{}:
+	default: // It is already known.
 	}
 	slices.SortStableFunc(view.Services, func(a, b Status) int {
 		return cmp.Or(cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), cmp.Compare(a.Name, b.Name))
@@ -388,7 +433,7 @@ func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
 // metrics tells the state of the services, for the rules of anyone.
 type metrics struct {
 	*inventory
-	update, info, up, read *prometheus.Desc
+	update, info, up, read, server *prometheus.Desc
 }
 
 // Metrics implements program.Service.
@@ -402,12 +447,13 @@ func (i *inventory) Metrics(prefix string) prometheus.Collector {
 		desc("version_info", "A version that runs, with the latest one.", "running", "latest"),
 		desc("check_up", "Whether the last read of the versions worked.", "check"),
 		desc("check_last_success_timestamp_seconds", "When the versions were read. Zero if they never were.", "check"),
+		prometheus.NewDesc(prefix+"server_up", "Whether the server received the last alerts.", []string{"server"}, nil),
 	}
 }
 
 // Describe implements prometheus.Collector.
 func (m metrics) Describe(descs chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{m.update, m.info, m.up, m.read} {
+	for _, desc := range []*prometheus.Desc{m.update, m.info, m.up, m.read, m.server} {
 		descs <- desc
 	}
 }
@@ -418,6 +464,14 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 	defer m.mu.Unlock()
 	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
 		values <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
+	}
+	for _, r := range m.receivers {
+		switch {
+		case r.Error != "":
+			gauge(m.server, 0, r.Name)
+		case !r.SentAt.IsZero():
+			gauge(m.server, 1, r.Name)
+		}
 	}
 	for _, e := range m.entries {
 		s := e.status()

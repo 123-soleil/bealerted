@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/httpclient"
@@ -112,6 +114,26 @@ func (s *Source) Send(ctx context.Context, request httpclient.Request, answer an
 		return &lost{text}
 	}
 	return text
+}
+
+// SendAlerts gives alerts, in the format of the API, to all the instances: they do not share them.
+// It works if one instance has them.
+func (s *Source) SendAlerts(ctx context.Context, body []byte) error {
+	errs := make([]error, len(s.clients))
+	var wg sync.WaitGroup
+	for i, client := range s.clients {
+		wg.Go(func() {
+			errs[i] = do(ctx, client, httpclient.Request{Method: http.MethodPost, Path: "/api/v2/alerts", ContentType: "application/json", Body: body}, nil)
+		})
+	}
+	wg.Wait()
+	if slices.Contains(errs, nil) {
+		return nil
+	}
+	if err := errs[0]; errors.Is(err, ErrNotFound) {
+		return err
+	}
+	return errors.New(OneLine(errs[0].Error()))
 }
 
 // Get reads an address of the API, like the alerts.
