@@ -215,6 +215,18 @@ public_receivers: # optional: where the public messages can be sent
     server: paris # only needed if there are several servers
 public_statuses: # optional: the names of the statuses in the public messages
   investigating: Investigating # an empty name is not sent
+backups: # optional
+  schedule: "0 3 * * *" # a cron expression, this one by default, in timezone if it is given
+  retention: 30d # by default; 0 keeps them all
+  directory: /var/backups/ba-incident # an existing directory, only for this ba-incident
+  s3: # or this, or both
+    bucket: backups
+    prefix: ba-incident
+    region: eu-west-3
+    endpoint: https://s3.example.com # only if it is not Amazon
+    access_key: "..." # without a key, those of the machine are used, as the tools of AWS do
+    secret_key_file: s3.txt
+  alert_labels: {team: infra} # added to those of the alert of a failure
 web:
   listen: localhost:8883
 ```
@@ -249,6 +261,19 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
 - A server that does not answer gets the silence as soon as it does. If someone ends the silence on
   the server, it is not created again without you: the page tells it. The metric
   `ba_incident_failing_maintenance_silences` counts the silences that could not be created or removed.
+- A backup is a file with all the data, the same for SQLite, MySQL and PostgreSQL. It has the messages
+  of the team and is not encrypted: protect its destination. The three most recent ones are never
+  removed. A backup that was missed during a stop is done at the start.
+- If a backup fails, the page tells it, and it is tried again every 5 minutes. From the second failure,
+  `ba-incident` sends the alert `BaIncidentBackupFailed` to its servers, until a backup succeeds. If
+  `ba-incident` itself is stopped, only a rule can tell it: on
+  `ba_incident_backup_last_success_timestamp_seconds`, for example.
+
+```sh
+ba-incident backups --config ba-incident.yml # lists them
+# Into a new database, of any type, with ba-incident stopped: a file, or a name of the list
+ba-incident restore --config ba-incident.yml ba-incident-20261225T030000Z.jsonl.gz
+```
 - Only one ba-incident at a time can use a database.
 
 ## Fully open source

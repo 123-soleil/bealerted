@@ -38,7 +38,8 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-func openDatabase(ctx context.Context, d Database) (*database, error) {
+// openDatabase connects, and updates the tables up to a version.
+func openDatabase(ctx context.Context, d Database, schema int) (*database, error) {
 	db, err := connect(d)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
@@ -46,7 +47,7 @@ func openDatabase(ctx context.Context, d Database) (*database, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*queryTimeout) // It may have to create the tables.
 	defer cancel()
 	if err = db.PingContext(ctx); err == nil {
-		err = db.migrate(ctx)
+		err = db.migrate(ctx, schema)
 	}
 	if err != nil {
 		_ = db.Close()
@@ -172,8 +173,8 @@ var words = map[string]*strings.Replacer{
 	"postgresql": strings.NewReplacer("{id}", "BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY", "{text}", "TEXT", "{options}", ""),
 }
 
-// migrate creates the tables, or updates them.
-func (db *database) migrate(ctx context.Context) error {
+// migrate creates the tables, or updates them, up to a version.
+func (db *database) migrate(ctx context.Context, schema int) error {
 	if _, err := db.ExecContext(ctx, "CREATE TABLE IF NOT EXISTS ba_incident_version (version BIGINT NOT NULL)"); err != nil {
 		return err
 	}
@@ -185,7 +186,7 @@ func (db *database) migrate(ctx context.Context) error {
 		if version.Int64 > int64(len(migrations)) {
 			return errors.New("a newer version of ba-incident has changed it: use this version, or a backup")
 		}
-		for i, statements := range migrations[version.Int64:] {
+		for i, statements := range migrations[version.Int64:max(int64(schema), version.Int64)] {
 			for _, statement := range statements {
 				if _, err := q.ExecContext(ctx, words[db.kind].Replace(statement)); err != nil {
 					return err
