@@ -57,7 +57,8 @@ func TestFeaturesHTTP(t *testing.T) {
 	r.signals = make(chan os.Signal)
 	startStored(t, r, withHistory, func(o *service.Options) { o.Config = filepath.Join(r.dir, "features.yml") })
 	paths := map[string][]string{
-		"web_interface":  {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test"},
+		"web_interface":  {"GET /", "GET /ba-ui", "GET /ba-ui/", "GET /ba-ui/app.js", "GET /api/ui/v1/status", "GET /api/ui/v1/datasources", "GET /api/ui/v1/home", "GET /api/ui/v1/history", "POST /api/ui/v1/receivers/test", "GET /api/ui/v1/recaps", "POST /api/ui/v1/recaps/send"},
+		"recaps":         {"GET /api/ui/v1/recaps", "POST /api/ui/v1/recaps/send"},
 		"home_page":      {"GET /api/ui/v1/home"},
 		"receiver_tests": {"POST /api/ui/v1/receivers/test"},
 		"metrics":        {"GET /metrics"},
@@ -73,7 +74,7 @@ func TestFeaturesHTTP(t *testing.T) {
 		method, path, _ := strings.Cut(path, " ")
 		status, body := r.request(method, path)
 		disabled := strings.Contains(body, "is disabled in the configuration")
-		if disabled != (status == 404 || status == 403) && !strings.HasSuffix(path, "/test") {
+		if disabled != (status == 404 || status == 403) && !strings.HasSuffix(path, "/test") && !strings.HasSuffix(path, "/send") {
 			t.Errorf("%s: status %d: %s", path, status, body)
 		}
 		return disabled

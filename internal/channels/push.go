@@ -35,7 +35,9 @@ func (c webhook) prepare(m *message) (attempt, error) {
 		GroupKey        string `json:"groupKey"`
 		TruncatedAlerts int    `json:"truncatedAlerts"`
 	}{m.data, "4", m.GroupKey, total - len(m.Alerts)}
-	if c.Payload != nil {
+	if m.content != nil {
+		body = m.content
+	} else if c.Payload != nil {
 		if body, err = m.value(c.Payload); err != nil {
 			return nil, fmt.Errorf("invalid payload: %w", err)
 		}

@@ -22,6 +22,8 @@ type message struct {
 	data     *amtemplate.Data
 	template *amtemplate.Template
 	log      *slog.Logger
+	// content replaces the one of a webhook. It is nil for the alerts.
+	content any
 	// err is the first error of a template.
 	err error
 }

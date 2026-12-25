@@ -37,6 +37,9 @@ type sharedState struct{ service *Service }
 func (s sharedState) Since(p cluster.Position) (changes cluster.Changes, now cluster.Position) {
 	changes.Silences, now.Silences = s.service.silences.Since(p.Silences)
 	changes.Notifications, now.Notifications = s.service.dispatcher.Since(p.Notifications)
+	if s.service.recaps != nil {
+		changes.Recaps, now.Recaps = s.service.recaps.Since(p.Recaps)
+	}
 	return changes, now
 }
 
@@ -51,6 +54,10 @@ func (s sharedState) Merge(c cluster.Changes) {
 	}
 	if s.service.dispatcher.Merge(c.Notifications) {
 		s.service.recordSent(c.Notifications)
+		s.service.cluster.Changed()
+	}
+	if s.service.recaps != nil && s.service.recaps.Merge(c.Recaps) {
+		s.service.persistence.saveRecaps()
 		s.service.cluster.Changed()
 	}
 }

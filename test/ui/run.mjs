@@ -56,7 +56,6 @@ const rules = file('rules.yml', `groups:
 const routing = file('alertmanager.yml', `route: {receiver: team, group_by: [alertname], group_wait: 1h}
 receivers: [{name: team, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
 `)
-
 const children = []
 async function start(...args) {
   const address = `127.0.0.1:${await freePort()}`
@@ -412,7 +411,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
     },
     async 'disabled features'() {
       const features = (name, ...list) => file(name, `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nfeatures: {${list.map(f => f + ': false')}}\n`)
-      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'history', 'receiver_tests', 'datasource_checks', 'http_reload'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'recaps', 'history', 'receiver_tests', 'datasource_checks', 'http_reload'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
       await page.go(less + '/ba-ui/')
       await has('Alerts/groups') // The next page is the first one.
       assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Silences', 'Data sources', 'Notifiers', 'Status'])
@@ -427,7 +426,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await has('webhook[0]')
       await hasNot('Send a test')
       await visit(less, 'status')
-      await has('datasource_checks, history, home_page, http_reload, receiver_tests')
+      await has('datasource_checks, history, home_page, http_reload, recaps, receiver_tests')
       await hasNot('Reload the configuration')
     },
     async 'notifiers: channels in error'() {
@@ -500,6 +499,45 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       fs.writeFileSync(rules, content)
       await shot('status')
     },
+    async 'recaps'() {
+      const recaps = await start('--storage-path', 'recaps', '--alertmanager-config', routing, '--config', file('recaps.yml', `datasources: [{name: metrics, type: prometheus, url: "${source}"}]
+recaps:
+  - {name: weekly, schedule: '0 8 * * mon', timezone: Europe/Paris, receiver: team, period: 7d, matchers: [severity=page], group_by: [alertname, host]}
+  - {name: daily, schedule: '0 0 1 1 *', receiver: team, period: 1d, matchers: [team=nobody], send_empty: false}
+`), file('recaps-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      const labels = ['web1', 'web2', attack].map(host => ({ labels: { alertname: 'HighLatency', severity: 'page', host } }))
+      assert.equal((await fetch(recaps + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(labels) })).status, 200)
+      await visit(recaps, 'recaps')
+      await has('Recaps in error: 0 / 2')
+      await has('The last 7d, to team')
+      await click('weekly', 'main')
+      await has('0 8 * * mon')
+      await has('severity="page"')
+      await click('Preview', 'main')
+      await has('HighLatency, web1: 1')
+      await has(`HighLatency, ${attack}: 1`)
+      await has('weekly: 3 alerts, 3 still firing')
+      await shot('recap-preview')
+      await click('Close', 'dialog')
+      await click('Send now', 'main')
+      await click('Send', 'dialog .actions')
+      await page.until(`document.querySelector('dialog').innerText.includes('sent ')`)
+      await shot('recap-sent')
+      await click('Close', 'dialog')
+      await click('weekly', 'main')
+      await click('daily', 'main')
+      await click('Preview', 'main')
+      await has('this recap would not be sent')
+      await click('Close', 'dialog')
+      await shot('recaps')
+      await page.js('location.hash = "#/recaps?search=week"')
+      await hasNot('daily')
+      // The link of a recap opens the same alerts.
+      const { text } = await (await fetch(recaps + '/api/ui/v1/recaps/preview?name=weekly')).json()
+      await page.go(recaps + '/' + text.slice(text.indexOf('#/history')))
+      await has('web2')
+      assert.match(await page.js('document.body.innerText'), /severity="page"|web1/)
+    },
     async 'servers of a discovery'() {
       const host = source.replace('http://', '')
       const found = await start('--config', file('found.yml', `datasources: [{name: metrics, type: prometheus, static_configs: [{targets: ["${host}"]}]}, {name: empty, type: prometheus, file_sd_configs: [{files: [none.json]}]}]
@@ -535,7 +573,7 @@ alertmanagers: [{name: main, static_configs: [{targets: ["${host}"]}]}, {name: l
     },
     async 'narrow screen'() {
       await page.size(380, 800)
-      for (const name of ['home', 'alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'status']) {
+      for (const name of ['home', 'alerts', 'history', 'rules', 'silences', 'sources', 'notifiers', 'recaps', 'status']) {
         await visit(base, name)
         await page.until('!document.querySelector("main").innerText.includes("Loading") && document.querySelector("main .block")')
         await page.js('(document.querySelector("main .fold")?.click(), document.querySelector("main .item .fold")?.click())')

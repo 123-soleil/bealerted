@@ -67,12 +67,15 @@ var (
 	clusterPeer     = desc("cluster_peer_up", "Whether the instance of the cluster answers.", "peer")
 	clusterPosition = desc("cluster_position", "Rank of this instance to notify, from 0.")
 
-	receiverSent     = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
-	receiverFailed   = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
-	receiverError    = desc("receiver_in_error", "Whether the last attempt to send a notification failed.", "receiver", "channel")
-	receiverRecent   = desc("receiver_recent_notifications", "Notifications of the time of --notifier-retention, even before a restart. The result is sent or failed.", "receiver", "channel", "result")
-	receiverSuccess  = desc("receiver_last_success_timestamp_seconds", "When the last notification was sent.", "receiver", "channel")
-	receiverFailure  = desc("receiver_last_failure_timestamp_seconds", "When the last failure of a notification happened, as far as it is kept.", "receiver", "channel")
+	receiverSent    = desc("receiver_notifications_total", "Notifications sent by the channel of a receiver.", "receiver", "channel")
+	receiverFailed  = desc("receiver_notifications_failed_total", "Notifications that failed, after all the attempts. They are due again at the next group interval.", "receiver", "channel")
+	receiverError   = desc("receiver_in_error", "Whether the last attempt to send a notification failed.", "receiver", "channel")
+	receiverRecent  = desc("receiver_recent_notifications", "Notifications of the time of --notifier-retention, even before a restart. The result is sent or failed.", "receiver", "channel", "result")
+	receiverSuccess = desc("receiver_last_success_timestamp_seconds", "When the last notification was sent.", "receiver", "channel")
+	receiverFailure = desc("receiver_last_failure_timestamp_seconds", "When the last failure of a notification happened, as far as it is kept.", "receiver", "channel")
+	recapLast       = desc("recap_last_run_timestamp_seconds", "When the recap was last due. Zero before the first one.", "recap")
+	recapSuccess    = desc("recap_last_run_successful", "Whether all the channels received the last recap, or there was nothing to send.", "recap")
+
 	receiverFailures = desc("receiver_failed_requests_total", "Attempts to send a notification that failed.", "receiver", "channel")
 
 	alertDelivery  = newDeliveryDescs("notifications", "alerts", "alertmanager")
@@ -101,7 +104,7 @@ func (c collector) Describe(ch chan<- *prometheus.Desc) {
 		ruleEvaluations, ruleFailures, ruleSamples, ruleAlerts,
 		sourceUp, sourceDuration, sourceQueries, sourceFailures, sourcePartial, discoveryServers, discoveryFailures,
 		activeAlerts, alertGroups, receivedAlerts, receivedInvalid, silences, storageSuccess, storageTime, clusterPeer, clusterPosition,
-		receiverSent, receiverFailed, receiverFailures, receiverError, receiverRecent, receiverSuccess, receiverFailure,
+		receiverSent, receiverFailed, receiverFailures, receiverError, receiverRecent, receiverSuccess, receiverFailure, recapLast, recapSuccess,
 	} {
 		ch <- d
 	}
@@ -223,6 +226,22 @@ func (c collector) Collect(ch chan<- prometheus.Metric) {
 			send(receiverFailed, counter, float64(status.Failed), status.Receiver, status.Channel)
 			send(receiverFailures, counter, float64(status.FailedRequests), status.Receiver, status.Channel)
 			c.sendResults(send, status)
+		}
+	}
+	if c.service.recaps != nil {
+		for _, r := range c.service.recaps.Status() {
+			last := 0.0
+			if !r.Run.At.IsZero() {
+				last = float64(r.Run.At.Unix())
+			}
+			send(recapLast, prometheus.GaugeValue, last, r.Name)
+			if r.Run.Finished && last > 0 {
+				success := 1.0
+				if r.Run.Failed() {
+					success = 0
+				}
+				send(recapSuccess, prometheus.GaugeValue, success, r.Name)
+			}
 		}
 	}
 	deliveries(alertDelivery, status.Alertmanagers)

@@ -31,6 +31,7 @@ import (
 	"github.com/bealerted/bealerted/internal/history"
 	"github.com/bealerted/bealerted/internal/inhibit"
 	"github.com/bealerted/bealerted/internal/notify"
+	"github.com/bealerted/bealerted/internal/recap"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/silence"
 	"github.com/bealerted/bealerted/internal/template"
@@ -95,6 +96,8 @@ type Service struct {
 	persistence *persistence
 	// history has the alerts that are over. It may be nil.
 	history *history.Store
+	// recaps sends summaries of the history. It is nil without history or dispatcher.
+	recaps *recap.Runner
 	// cluster is nil if this instance is alone.
 	cluster  *cluster.Cluster
 	received struct{ firing, resolved, invalid atomic.Uint64 }
@@ -171,6 +174,7 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			return nil, err
 		}
 	}
+	s.newRecaps()
 	return s, nil
 }
 
@@ -247,6 +251,9 @@ func load(options Options) (loaded, error) {
 		l.routing, alertmanagerErr = alertmanager.Merge(sections, options.Alertmanager)
 	}
 	err := errors.Join(configErr, alertmanagerErr)
+	if err == nil {
+		err = l.config.CheckRecaps(l.routing, options.HistoryRetention)
+	}
 	if err == nil && !l.evaluates && l.routing == nil {
 		err = fmt.Errorf("%s has nothing to do: set rule_files to evaluate rules, or route and receivers to notify alerts", options.Config)
 	}
@@ -349,6 +356,7 @@ func (s *Service) Reload(ctx context.Context) error {
 		return err
 	}
 	s.routing, s.channels, s.config, s.reloadedAt = files.routing, set, files.config, time.Now()
+	s.updateRecaps(files, set)
 	s.logFeatures()
 	s.log.Info("configuration reloaded", "groups", len(s.status().Groups))
 	return nil
@@ -420,6 +428,10 @@ func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ..
 			}
 		}
 	})
+	if s.recaps != nil {
+		s.startRecaps()
+		wg.Go(func() { s.recaps.Run(ctx) })
+	}
 	if s.cluster != nil {
 		wg.Go(func() { s.cluster.Run(ctx) })
 	}

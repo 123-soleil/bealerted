@@ -27,6 +27,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/bealerted/bealerted/internal/dispatch"
+	"github.com/bealerted/bealerted/internal/recap"
 	"github.com/bealerted/bealerted/internal/silence"
 )
 
@@ -47,12 +48,14 @@ const (
 type Position struct {
 	Silences      uint64 `json:"silences"`
 	Notifications uint64 `json:"notifications"`
+	Recaps        uint64 `json:"recaps"`
 }
 
 // Changes are the last versions of what changed.
 type Changes struct {
 	Silences      []*silence.Silence `json:"silences,omitempty"`
 	Notifications []dispatch.Sent    `json:"notifications,omitempty"`
+	Recaps        []recap.Run        `json:"recaps,omitempty"`
 }
 
 // State is what the instances share.
@@ -268,6 +271,7 @@ func (c *Cluster) fetch(ctx context.Context, address *url.URL, last answer) (ans
 		"known": {last.ID}, "wait": {c.hold().String()},
 		"silences":      {strconv.FormatUint(last.Position.Silences, 10)},
 		"notifications": {strconv.FormatUint(last.Position.Notifications, 10)},
+		"recaps":        {strconv.FormatUint(last.Position.Recaps, 10)},
 	}.Encode()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -315,10 +319,13 @@ func (c *Cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		hold  time.Duration
 	)
 	if query.Get("known") == c.id {
-		var errs [3]error
+		var errs [4]error
 		from.Silences, errs[0] = strconv.ParseUint(query.Get("silences"), 10, 64)
 		from.Notifications, errs[1] = strconv.ParseUint(query.Get("notifications"), 10, 64)
 		hold, errs[2] = time.ParseDuration(query.Get("wait"))
+		if query.Has("recaps") {
+			from.Recaps, errs[3] = strconv.ParseUint(query.Get("recaps"), 10, 64)
+		}
 		if err := errors.Join(errs[:]...); err != nil {
 			http.Error(w, "invalid parameters", http.StatusBadRequest)
 			return
@@ -331,6 +338,9 @@ func (c *Cluster) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		changed := c.changed // First, not to miss a change.
 		c.mu.Unlock()
 		changes, position := c.state.Since(from)
+		if !query.Has("recaps") { // An older version does not know them: they are not a change for it.
+			changes.Recaps, position.Recaps = nil, from.Recaps
+		}
 		if hold <= 0 || !waiting || position != from {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(answer{ID: c.id, Members: c.members(), Time: time.Now(), Position: position, Changes: changes})

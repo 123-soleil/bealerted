@@ -3,12 +3,13 @@ import history from './history.js'
 import home from './home.js'
 import { api, button, dialog, h, hideTip, icon, select, settings } from './lib.js'
 import notifiers from './notifiers.js'
+import recaps from './recaps.js'
 import rules from './rules.js'
 import silences from './silences.js'
 import sources from './sources.js'
 import status from './status.js'
 
-const pages = { home, alerts, history, rules, silences, sources, notifiers, status }
+const pages = { home, alerts, history, rules, silences, sources, notifiers, recaps, status }
 const main = document.getElementById('main'), nav = document.getElementById('nav'), menu = document.getElementById('menu')
 // How many lines are shown before a button.
 const lines = 100
@@ -118,7 +119,7 @@ async function route() {
     return
   }
   if (mine !== visit) return // Another page was opened meanwhile.
-  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history) && (name !== 'home' || !state.disabled.includes('home_page')))
+  const visible = Object.keys(pages).filter(name => (name !== 'silences' || state.notifications) && (!['rules', 'sources'].includes(name) || state.rules) && (name !== 'history' || state.history) && (name !== 'recaps' || state.notifications && state.history && !state.disabled.includes('recaps')) && (name !== 'home' || !state.disabled.includes('home_page')))
   if (!visible.includes(parts[0])) parts.splice(0, parts.length, visible[0])
   const name = parts[0]
   nav.replaceChildren(...visible.map(p => h('a', { href: '#/' + p, 'aria-current': p === name ? 'page' : undefined }, pages[p].title)))
