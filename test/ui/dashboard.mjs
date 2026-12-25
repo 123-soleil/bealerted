@@ -1,0 +1,250 @@
+// Uses ba-dashboard in Firefox, on real bealerted: make test-ui.
+// With SHOTS=directory, it also writes images of the pages.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { freePort, open, sleep, tools } from './browser.mjs'
+
+const programs = path.resolve(process.argv[2] ?? 'bin')
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-dashboard-'))
+const file = (name, content) => { fs.writeFileSync(path.join(directory, name), content); return path.join(directory, name) }
+const children = {}
+async function start(name, program, port, ...args) {
+  const child = children[name] = spawn(path.join(programs, program), ['run', ...args], { cwd: directory, stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.on('data', data => fs.appendFileSync(path.join(directory, 'log'), name + ' ' + data))
+  for (let i = 0; i < 100; i++) {
+    if (await fetch(`http://127.0.0.1:${port}/-/ready`).then(r => r.ok, () => false)) return
+    await sleep(50)
+  }
+  throw new Error(name + ' does not start: ' + fs.readFileSync(path.join(directory, 'log')))
+}
+const post = (port, path, body) => fetch(`http://127.0.0.1:${port}/api/v2/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  .then(r => { assert(r.ok, path + ': ' + r.status); return r })
+
+// A text that would run a script if the page took it as HTML.
+const attack = '<img src=x onerror="document.title=1">'
+const ago = minutes => new Date(Date.now() - minutes * 60000).toISOString()
+const later = new Date(Date.now() + 3600000).toISOString()
+const alert = (labels, summary, minutes, more = {}) => ({ labels, annotations: summary ? { summary } : {}, startsAt: ago(minutes), endsAt: later, ...more })
+
+const [paris, lyon, board] = [await freePort(), await freePort(), await freePort()]
+const routing = file('routing.yml', `route:
+  receiver: ops
+  group_by: [alertname]
+  group_wait: 1h
+  routes: [{matchers: [team="night"], receiver: office, active_time_intervals: [never]}]
+time_intervals: [{name: never, time_intervals: [{years: ["2000"]}]}]
+inhibit_rules: [{source_matchers: [alertname="HostDown"], target_matchers: [alertname="HostUnreachable"], equal: [host]}]
+receivers: [{name: ops}, {name: office}]
+`)
+const servers = external => `servers:
+  - {name: paris, url: "http://127.0.0.1:${paris}"${external}}
+  - {name: lyon, url: "http://127.0.0.1:${lyon}"}
+refresh_interval: 1s
+web: {listen: "127.0.0.1:${board}"}
+`
+const config = file('ba-dashboard.yml', servers(`, external_url: "https://alerts.example.com/paris"`))
+
+const disks = Array.from({ length: 8 }, (_, i) => alert({ alertname: 'DiskFull', level: 'critical', team: 'infra', datacenter: 'paris', host: `db-${i + 1}` }, `The disk of db-${i + 1} is full at ${90 + i}%`, 200 + i))
+const inParis = [
+  ...disks,
+  alert({ alertname: 'HighLatency', severity: 'warning', team: 'web', service: 'checkout' }, 'The checkout takes 2.4s', 12, { generatorURL: 'https://example.com/source', annotations: { summary: 'The checkout takes 2.4s', runbook: 'https://example.com/runbook', bad: 'javascript:alert(1)' } }),
+  alert({ alertname: 'QueueStuck', level: 'high', team: 'web', queue: 'orders' }, '1,204 orders wait', 31),
+  alert({ alertname: 'HostDown', level: 'critical', team: 'infra', host: 'web-3' }, 'web-3 no longer answers', 4),
+  alert({ alertname: 'HostUnreachable', level: 'medium', team: 'infra', host: 'web-3' }, 'web-3 cannot be reached', 4),
+  alert({ alertname: 'BackupLate', level: 'low', team: 'infra', job: 'nightly' }, 'The last backup is 30h old', 1500),
+  alert({ alertname: 'Report', level: 'low', team: 'night' }, '', 50),
+  alert({ alertname: 'Strange', note: attack }, attack, 70),
+]
+const inLyon = [
+  inParis.find(a => a.labels.alertname === 'QueueStuck'),
+  alert({ alertname: 'CertificateExpires', level: 'medium', team: 'web', domain: 'shop.example.com' }, 'The certificate of shop.example.com expires in 6 days', 700),
+]
+
+let page, click, fill, has, hasNot
+const titles = () => page.js(`[...document.querySelectorAll('.board-card h2')].map(e => e.innerText)`)
+const figures = () => page.js(`[...document.querySelectorAll('.board .figure')].map(e => e.innerText.replace('\\n', ' '))`)
+const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'dashboard-' + name + '.png'))
+let visits = 0
+const visit = hash => page.go(`http://127.0.0.1:${board}/ba-dashboard/?${++visits}#/${hash}`)
+
+try {
+  page = await open()
+  ;({ click, fill, has, hasNot } = tools(page))
+  await Promise.all([
+    start('paris', 'bealerted', paris, '--alertmanager-config', routing, '--listen', `127.0.0.1:${paris}`, '--storage-path', ''),
+    start('lyon', 'bealerted', lyon, '--alertmanager-config', routing, '--listen', `127.0.0.1:${lyon}`, '--storage-path', ''),
+  ])
+  await post(paris, 'alerts', inParis)
+  await post(lyon, 'alerts', inLyon)
+  await post(paris, 'silences', { matchers: [{ name: 'alertname', value: 'BackupLate', isRegex: false }], startsAt: ago(0), endsAt: later, createdBy: 'alex', comment: 'Known, see https://example.com/ticket ' + attack })
+  await start('board', 'ba-dashboard', board, '--config', config)
+
+  const steps = {
+    async 'cards: once for each alert, the most serious first'() {
+      await page.go(`http://127.0.0.1:${board}/`)
+      await has('13 alerts in 6 cards')
+      assert.equal(await page.js('location.pathname'), '/ba-dashboard/')
+      assert.equal(await page.js('document.title'), '(13) ba-dashboard')
+      assert.deepEqual(await titles(), ['HostDown', 'DiskFull', 'QueueStuck', 'HighLatency', 'CertificateExpires', 'Strange'])
+      assert.deepEqual(await figures(), ['9 Critical', '1 High', '2 Medium', '0 Low', '1 No level'])
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('.servers')].map(e => e.innerText).filter(t => t.includes(','))`), ['paris, lyon'])
+      assert.equal(await page.js('document.querySelectorAll("main img").length'), 0)
+      const boxes = await page.js(`[...document.querySelectorAll('.board-card')].map(e => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom] })`)
+      assert(boxes.every((a, i) => boxes.every((b, j) => i === j || a[2] <= b[0] || b[2] <= a[0] || a[3] <= b[1] || b[3] <= a[1])), 'cards on top of each other')
+      await shot('cards')
+      await click('Show more (3)')
+      assert.equal(await page.js(`document.querySelectorAll('.board-card')[1].querySelectorAll('.item').length`), 8)
+    },
+    async 'details of an alert, no HTML'() {
+      await visit('')
+      await has('13 alerts in 6 cards')
+      await click('The checkout takes 2.4s')
+      await has('Active since')
+      const links = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
+      assert.deepEqual(links.slice(0, 3), ['https://example.com/runbook', 'https://alerts.example.com/paris/#/alerts?filter=%7Balertname%3D%22HighLatency%22%2C+service%3D%22checkout%22%2C+severity%3D%22warning%22%2C+team%3D%22web%22%7D', 'https://example.com/source'])
+      await has('Receivers: ops')
+      await shot('details')
+      await click('team: web', '.details')
+      await has('3 alerts in 3 cards')
+      assert.match(decodeURIComponent(await page.js('location.hash')), /filter=team="web"/)
+    },
+    async 'filters: in the address'() {
+      await visit('?group=team&level=critical&server=paris')
+      await has('9 alerts in 1 card')
+      assert.deepEqual(await titles(), ['team: infra'])
+      await click('Critical')
+      await has('12 alerts in 3 cards')
+      await fill('Server', 'lyon')
+      await has('2 alerts in 1 card')
+      await fill('Server', '')
+      await fill('Group by', '-')
+      await has('13 alerts in 13 cards')
+      await fill('Group by', '')
+      for (const [filter, want] of [['team!="infra"', '4 alerts'], ['host=~"db-[12]"', '2 alerts'], ['orders', '1 alert'], ['host=~"("', 'Invalid filter'], ['no-such-text', 'No alert matches']]) {
+        await fill('Filter', filter)
+        await has(want)
+      }
+      assert.match(await page.js('location.hash'), /^#\/\?filter=no-such-text$/)
+      await click('BeAlerted', 'header')
+      await has('13 alerts in 6 cards')
+      assert.equal(await page.js(`document.querySelector('input[type=search]').value`), '')
+    },
+    async 'muted alerts: who, why and until when'() {
+      await click('3 muted')
+      await has('3 alerts in 3 cards')
+      assert.deepEqual(await titles(), ['HostUnreachable', 'Report', 'BackupLate'])
+      await click('The last backup')
+      await has('Silenced by alex until')
+      assert((await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')).includes('https://example.com/ticket'))
+      await click('web-3 cannot be reached')
+      await has('Inhibited by another alert: HostDown')
+      await page.js(`document.querySelectorAll('.board-card')[1].querySelector('.fold').click()`)
+      await has('Muted by the time interval: never')
+      await shot('muted')
+      await fill('State', 'all')
+      await has('16 alerts in 9 cards')
+    },
+    async 'changes appear, the focus and what is opened stay'() {
+      await visit('')
+      await has('13 alerts in 6 cards')
+      await click('The checkout takes 2.4s')
+      await page.js(`[...document.querySelectorAll('.fold')].find(e => e.innerText.includes('checkout')).focus()`)
+      await post(lyon, 'alerts', [alert({ alertname: 'New', level: 'critical' }, 'It just started', 0)])
+      await has('14 alerts in 7 cards')
+      assert.equal((await titles())[0], 'New')
+      assert.match(await page.js('document.activeElement.innerText'), /checkout/)
+      await has('Active since')
+      await post(lyon, 'alerts', [{ labels: { alertname: 'New', level: 'critical' }, endsAt: ago(0) }])
+      await has('13 alerts in 6 cards')
+    },
+    async 'settings: theme and state of the servers'() {
+      await click('', '#controls')
+      await has('paris bealerted')
+      await fill('Theme', 'dark', 'dialog')
+      assert.equal(await page.js('document.documentElement.dataset.theme'), 'dark')
+      await page.js(`document.querySelector('dialog').close()`)
+      await shot('dark')
+      await click('', '#controls')
+      await fill('Theme', 'light', 'dialog')
+      await page.js(`document.querySelector('dialog').close()`)
+    },
+    async 'narrow screen'() {
+      for (const width of [375, 320, 768]) {
+        await page.size(width, 800)
+        await sleep(100)
+        assert.equal(await page.js('document.documentElement.scrollWidth <= document.documentElement.clientWidth'), true, `too wide at ${width}`)
+        if (width === 375) await shot('narrow')
+      }
+      await page.size(1400, 900)
+    },
+    async 'a server that stops: its alerts remain, and the page says it'() {
+      await visit('')
+      await has('13 alerts in 6 cards')
+      children.lyon.kill()
+      await has('lyon does not answer since')
+      await has('13 alerts in 6 cards')
+      await has('outdated') // Only the certificate: paris still has the queue.
+      assert.equal(await page.js(`document.querySelectorAll('.badge.pending').length`), 1)
+      await shot('down')
+      await start('lyon', 'bealerted', lyon, '--alertmanager-config', routing, '--listen', `127.0.0.1:${lyon}`, '--storage-path', '')
+      await hasNot('does not answer')
+      await has('12 alerts in 5 cards')
+    },
+    async 'an invalid configuration changes nothing, a valid one is used'() {
+      const before = fs.readFileSync(config, 'utf8')
+      file('ba-dashboard.yml', 'servers: []')
+      children.board.kill('SIGHUP')
+      await sleep(300)
+      assert.match(fs.readFileSync(path.join(directory, 'log'), 'utf8'), /reload failed, the previous configuration remains/)
+      await has('12 alerts in 5 cards')
+      file('ba-dashboard.yml', before.replace(/ {2}- \{name: lyon.*\n/, '') + 'group_by: [team]\n')
+      children.board.kill('SIGHUP')
+      await has('12 alerts in 3 cards')
+      assert.equal(await page.js(`[...document.querySelectorAll('.toolbar .field')].some(e => e.innerText.startsWith('Server'))`), false)
+    },
+    async 'behind a proxy that adds a path'() {
+      const proxy = http.createServer((request, response) => {
+        if (!request.url.startsWith('/board/')) return response.writeHead(404).end()
+        const target = http.request(`http://127.0.0.1:${board}` + request.url.slice('/board'.length), { headers: request.headers }, answer => {
+          response.writeHead(answer.statusCode, answer.headers)
+          answer.pipe(response)
+        })
+        request.pipe(target)
+      })
+      await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+      try {
+        await page.go(`http://127.0.0.1:${proxy.address().port}/board/`)
+        await has('12 alerts in 3 cards')
+      } finally {
+        proxy.close()
+        proxy.closeAllConnections()
+      }
+    },
+    async 'ba-dashboard stops'() {
+      await visit('')
+      await has('12 alerts')
+      children.board.kill()
+      await has('ba-dashboard does not answer. This page is not up to date since')
+      await has('12 alerts')
+    },
+  }
+  for (const [name, step] of Object.entries(steps)) {
+    try {
+      await step()
+    } catch (error) {
+      error.message = `${name}: ${error.message}`
+      throw error
+    }
+    console.log('ok  ', name)
+  }
+  assert.deepEqual(page.problems, [], 'errors in the console')
+} finally {
+  Object.values(children).forEach(child => child.kill())
+  await page?.close()
+  await sleep(300)
+  fs.rmSync(directory, { recursive: true, force: true })
+}

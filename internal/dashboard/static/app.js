@@ -1,0 +1,235 @@
+import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, since, startTheme, time } from './lib.js'
+
+const main = document.getElementById('main')
+// How often the page asks for the changes, in ms: an answer without any is almost free.
+const interval = 5000
+// How many cards are shown before a button, and alerts in each one.
+const manyCards = 60, manyAlerts = 5
+
+const levels = ['critical', 'high', 'medium', 'low', 'none']
+const levelNames = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', none: 'No level' }
+const states = { firing: 'Firing', muted: 'Muted', all: 'All' }
+const levelOf = a => a.level || 'none'
+const isMuted = a => a.state !== 'firing'
+const alone = '-' // One card for each alert.
+
+const toolbar = h('div', { class: 'block toolbar' })
+const notices = h('div', { role: 'status' })
+const content = h('div', {}, h('p', { class: 'empty' }, 'Loading…'))
+main.replaceChildren(h('h1', { hidden: true }, 'Alerts'), toolbar, notices, content)
+
+// page has what the filters choose, which is in the address, and what is opened.
+const page = { opened: new Set(), shown: new Map(), draw }
+let params, data, text, failedAt
+
+const get = name => params.get(name) ?? ''
+function set(values, redraw = false) {
+  for (const [name, value] of Object.entries(values)) value ? params.set(name, value) : params.delete(name)
+  const query = params.toString()
+  history.replaceState(null, '', '#/' + (query ? '?' + query : ''))
+  if (redraw) drawToolbar()
+  draw()
+}
+
+function readAddress() {
+  params = new URLSearchParams(location.hash.split(/\?(.*)/s)[1] ?? '')
+  document.querySelector('dialog')?.close()
+  drawToolbar()
+  draw()
+}
+
+const groupLabels = () => get('group') === alone ? undefined : params.has('group') ? get('group').split(',').filter(Boolean) : data?.groupBy ?? []
+
+function drawToolbar() {
+  const names = new Set((data?.alerts ?? []).flatMap(a => Object.keys(a.labels)))
+  const chosen = get('group')
+  const byDefault = data?.groupBy.join(', ') || 'All together'
+  const groups = [['', byDefault], ...[...names].sort().filter(name => name !== data.groupBy.join() && !name.includes(',')).map(name => [name, name]), [alone, 'One card per alert']]
+  if (chosen && !groups.some(([key]) => key === chosen)) groups.push([chosen, chosen.replaceAll(',', ', ')])
+  const servers = data?.servers ?? []
+  toolbar.replaceChildren(...[
+    select('State', Object.entries(states), states[get('state')] ? get('state') : 'firing', v => set({ state: v === 'firing' ? '' : v })),
+    servers.length > 1 && select('Server', [['', 'All'], ...servers.map(s => [s.name, s.name])], get('server'), v => set({ server: v })),
+    select('Group by', groups, chosen, v => set({ group: v })),
+    search('Filter', 'team="db", severity=~"page|high" or any text', get('filter'), v => set({ filter: v })),
+  ].filter(Boolean))
+}
+
+async function refresh() {
+  try {
+    const next = await api('api/ba-dashboard/v1/alerts')
+    failedAt = undefined
+    // The minute is there for the durations, such as "since 2h".
+    const nextText = Math.floor(Date.now() / 60000) + JSON.stringify(next)
+    if (nextText === text) return drawNotices()
+    const choices = d => JSON.stringify([d?.groupBy, d?.servers.map(s => s.name), [...new Set(d?.alerts.flatMap(a => Object.keys(a.labels)))].sort()])
+    const redraw = choices(next) !== choices(data) && !toolbar.contains(document.activeElement)
+    // Do not take away a text that is being selected.
+    if (data && !getSelection().isCollapsed) return
+    ;[data, text] = [next, nextText]
+    if (redraw) drawToolbar()
+    draw()
+  } catch (e) {
+    failedAt ??= { at: Date.now(), text: e.message }
+    failedAt.text = e.message
+    if (!data) content.replaceChildren()
+    drawNotices()
+  }
+}
+
+// An outage must never look like a quiet day.
+function drawNotices() {
+  const list = []
+  if (failedAt) list.push(h('p', { class: 'notice error' }, `${failedAt.text} ${data ? `This page is not up to date since ${duration((Date.now() - failedAt.at) / 1000)}.` : ''}`))
+  for (const s of data?.servers ?? []) {
+    if (s.state === 'down') {
+      list.push(h('p', { class: 'notice error' }, h('b', {}, `${s.name} does not answer since ${time(s.failedAt)}. `),
+        s.readAt ? `Its alerts are those of ${time(s.readAt)}: some may be over, and new ones are missing. ` : 'Its alerts are unknown. ', h('span', { class: 'cause' }, s.error)))
+    } else if (s.state === 'unknown') {
+      list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
+    }
+  }
+  const next = h('div', {}, list)
+  if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
+}
+
+function draw() {
+  if (!data) return
+  document.getElementById('version').textContent = 'ba-dashboard ' + data.version
+  drawNotices()
+  const restore = keepFocus(content)
+  let next
+  try {
+    next = cards()
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) throw e
+    next = [h('p', { class: 'notice error', role: 'alert' }, 'Invalid filter: ' + e.message)]
+  }
+  hideTip()
+  content.replaceChildren(...next.flat(Infinity).filter(Boolean))
+  arrange()
+  restore()
+}
+
+// arrange puts each card right under another one, whatever their heights. The order of the
+// document remains the one of the levels.
+function arrange() {
+  const list = [...content.querySelectorAll('.board-card')]
+  const heights = list.map(e => e.getBoundingClientRect().height)
+  list.forEach((e, i) => { e.style.gridRowEnd = `span ${Math.ceil((heights[i] + 12) / 4)}` })
+}
+
+function cards() {
+  const matches = labelFilter(get('filter'))
+  const [server, level] = [get('server'), get('level')]
+  const found = data.alerts.filter(a => (!server || a.servers.some(s => s.name === server)) && matches(a.labels, ...Object.values(a.annotations)))
+  const firing = found.filter(a => !isMuted(a)), muted = found.filter(isMuted)
+  const ofState = { muted, all: found }[get('state')] ?? firing
+  const kept = level ? ofState.filter(a => levelOf(a) === level) : ofState
+  const all = data.alerts.filter(a => !isMuted(a)).length
+  document.title = (all ? `(${all}) ` : '') + 'ba-dashboard'
+
+  const labels = groupLabels()
+  const groups = new Map()
+  for (const a of kept) { // The most serious and recent ones are first, and so are their cards.
+    const values = labels?.map(name => [name, a.labels[name] ?? ''])
+    const key = labels ? JSON.stringify(values) : a.id
+    if (!groups.has(key)) groups.set(key, { key, labels: values?.filter(([, value]) => value) ?? [], alerts: [] })
+    groups.get(key).alerts.push(a)
+  }
+  const list = [...groups.values()]
+  const complete = data.servers.every(s => s.state === 'up')
+  const other = get('state') === 'muted' ? [firing.length, 'firing', ''] : get('state') === 'all' ? [0] : [muted.length, 'muted', 'muted']
+  return [
+    h('div', { class: 'levels board', role: 'group', 'aria-label': 'Alerts by level' }, levels.map(name => {
+      const n = ofState.filter(a => levelOf(a) === name).length
+      return (name !== 'none' || n > 0 || level === name) && h('button', {
+        type: 'button', class: `figure level ${name === 'none' ? 'other' : name} ${n ? '' : 'none'}`, 'data-key': 'level ' + name, 'aria-pressed': String(level === name),
+        onclick: () => set({ level: level === name ? '' : name }),
+      }, h('strong', {}, String(n)), h('span', {}, levelNames[name]))
+    })),
+    h('p', { class: 'totals' }, h('span', {}, h('b', {}, count(kept.length, 'alert')), ` in ${count(list.length, 'card')}`),
+      other[0] > 0 && button(`${other[0]} ${other[1]}`, () => set({ state: other[2] }, true), 'plain')),
+    list.length === 0 && h('p', { class: 'block empty' }, data.alerts.length ? 'No alert matches the filters.' : complete ? 'No alert. All is well.' : 'No known alert, but some servers do not answer.'),
+    h('div', { class: 'cards' }, limit(list, manyCards, card, 'cards')),
+    list.length > (page.shown.get('cards') ?? manyCards) && h('p', { class: 'more' }, more(list, manyCards, 'cards')),
+  ]
+}
+
+const limit = (list, many, draw, key) => list.slice(0, page.shown.get(key) ?? many).map(draw)
+const more = (list, many, key) => {
+  const shown = page.shown.get(key) ?? many
+  return list.length > shown && button(`Show more (${list.length - shown})`, () => { page.shown.set(key, shown + many * 4); draw() }, 'plain')
+}
+
+function addFilter(name, value) {
+  const matcher = matcherText({ name, op: '=', value }), filter = get('filter').trim()
+  if (!filter.includes(matcher)) set({ filter: filter ? `${filter}, ${matcher}` : matcher }, true)
+}
+
+function card(group) {
+  const { alerts } = group
+  const inTitle = new Set(group.labels.map(([name]) => name))
+  // What all the alerts of the card share is only written once.
+  const common = Object.fromEntries(Object.entries(alerts[0].labels).filter(([name, value]) => !inTitle.has(name) && alerts.every(a => a.labels[name] === value)))
+  const title = group.labels.length ? group.labels.map(([name, value]) => name === 'alertname' ? value : `${name}: ${value}`).join(', ') : groupLabels() ? 'Other alerts' : alerts[0].labels.alertname ?? '(no name)'
+  if (!group.labels.length && !groupLabels()) delete common.alertname
+  const level = levelOf(alerts[0])
+  const key = 'card ' + group.key
+  const names = a => a.servers.map(s => s.name).join(', ')
+  const several = data.servers.length > 1, together = alerts.every(a => names(a) === names(alerts[0]))
+  return h('section', { class: `block board-card ${level === 'none' ? 'other' : level}` },
+    h('header', {}, h('h2', {}, title), several && together && h('small', { class: 'servers' }, names(alerts[0])), alerts.length > 1 && badge(String(alerts.length)), badge(levelNames[level], 'level-badge')),
+    Object.keys(common).length > 0 && h('div', { class: 'common' }, labelChips(common, addFilter)),
+    limit(alerts, manyAlerts, a => line(a, common, inTitle, title, several && !together && names(a)), key), more(alerts, manyAlerts, key))
+}
+
+function line(a, common, inTitle, title, servers) {
+  const own = Object.entries(a.labels).filter(([name]) => !(name in common) && !inTitle.has(name) && !(name === 'alertname' && a.labels.alertname === title))
+  const several = data.servers.length > 1
+  const differences = own.map(([name, value]) => `${name}: ${value}`).join(', ')
+  const summary = a.annotations.summary ?? a.annotations.description ?? a.annotations.message
+  return fold(page, 'alert ' + a.id, {
+    state: a.state === 'firing' ? 'firing' : 'muted',
+    name: [summary || differences || a.labels.alertname || '(no name)', summary && differences && h('small', {}, differences),
+      servers && h('small', { class: 'servers' }, servers)],
+    badges: [a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
+    content: () => h('div', { class: 'details' }, facts([
+      ['Active since', time(a.startsAt)],
+      ['Labels', labelChips(a.labels, addFilter)],
+      ...Object.entries(a.annotations).map(([name, value]) => [name, annotated(value)]),
+      ...a.servers.map(s => [several ? s.name : 'State', onServer(a, s)]),
+      a.link && ['Source', link(a.link)],
+    ])),
+  })
+}
+
+// onServer tells what a server does with an alert, and why it may be quiet.
+function onServer(a, s) {
+  const { externalURL, state } = data.servers.find(one => one.name === s.name) ?? {}
+  const filter = '{' + Object.entries(a.labels).map(([name, value]) => matcherText({ name, op: '=', value })).join(', ') + '}'
+  return h('div', { class: 'on-server' },
+    h('div', {}, badge(s.state, s.state === 'firing' ? 'firing' : ''), state === 'down' && ' when it last answered', s.receivers.length > 0 && ` Receivers: ${s.receivers.join(', ')}`),
+    s.silences.map(one => h('div', {}, `Silenced${one.createdBy ? ' by ' + one.createdBy : ''}${one.endsAt ? ' until ' + time(one.endsAt) : ''}${one.comment ? ': ' : ''}`, one.comment && annotated(one.comment))),
+    s.inhibitedBy.length > 0 && h('div', {}, `Inhibited by another alert: ${s.inhibitedBy.join(', ')}`),
+    s.mutedBy.length > 0 && h('div', {}, `Muted by the time interval: ${s.mutedBy.join(', ')}`),
+    externalURL && h('div', {}, h('a', { href: `${externalURL}/#/alerts?` + new URLSearchParams({ filter }), rel: 'noreferrer' }, 'Open on ' + s.name)))
+}
+
+function openServers() {
+  // The versions are only useful here.
+  openSettings(draw)
+  document.querySelector('dialog .form').append(h('div', { class: 'server-list', role: 'group', 'aria-label': 'Servers' }, h('b', {}, 'Servers'), (data?.servers ?? []).map(s =>
+    h('div', {}, badge(s.state, { up: 'ok', down: 'firing' }[s.state] ?? ''), ` ${s.name} `, h('small', {}, s.version)))))
+}
+
+document.querySelector('.skip').addEventListener('click', e => { e.preventDefault(); main.focus() })
+document.getElementById('controls').append(h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Settings', title: 'Settings', onclick: openServers }, icon('gear')))
+document.querySelector('.logo').addEventListener('click', e => { e.preventDefault(); location.hash = '#/' })
+addEventListener('hashchange', readAddress)
+addEventListener('resize', arrange)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
+startTheme()
+readAddress()
+refresh()
+setInterval(refresh, interval) // Also when the page is hidden: its title has the number of alerts.

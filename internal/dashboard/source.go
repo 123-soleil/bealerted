@@ -1,0 +1,286 @@
+package dashboard
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/bealerted/bealerted/internal/httpclient"
+)
+
+// maxResponse is far more than the alerts of a large server.
+const maxResponse = 256 << 20
+
+// The states of an alert, from the most important one.
+const (
+	firing    = "firing"
+	silenced  = "silenced"
+	inhibited = "inhibited"
+	muted     = "muted"
+)
+
+var states = []string{firing, silenced, inhibited, muted}
+
+// source reads the alerts of a server. Only one goroutine uses it, except its result, which
+// the watcher protects.
+type source struct {
+	server  Server
+	clients []*httpclient.Client
+	// used is the instance that answered last.
+	used   int
+	result result
+}
+
+// result is what is known of a server.
+type result struct {
+	version string
+	alerts  []sourceAlert
+	// readAt is when the alerts were read. It is zero if they never were.
+	readAt time.Time
+	// err is the error of the last attempt, since failedAt.
+	err      string
+	failedAt time.Time
+	failures uint64
+}
+
+type sourceAlert struct {
+	labels, annotations map[string]string
+	startsAt            time.Time
+	link, state         string
+	receivers           []string
+	silences            []Silence
+	// intervals are the time intervals that mute the alert, and inhibitors the alerts.
+	intervals, inhibitors []string
+}
+
+// Silence mutes an alert. Only its identifier is always known.
+type Silence struct {
+	ID        string    `json:"id"`
+	CreatedBy string    `json:"createdBy"`
+	Comment   string    `json:"comment"`
+	EndsAt    time.Time `json:"endsAt,omitzero"`
+}
+
+func newSource(server Server) (*source, error) {
+	s := &source{server: server}
+	for _, address := range server.Addresses {
+		c := server.Connection
+		c.URL = address
+		if address.Scheme != "https" {
+			c.TLS = httpclient.TLS{} // It is only for the others.
+		}
+		client, err := httpclient.New(c)
+		if err != nil {
+			return nil, fmt.Errorf("server %q: %w", server.Name, err)
+		}
+		s.clients = append(s.clients, client)
+	}
+	return s, nil
+}
+
+// read asks the instance that answered last, then the others if it fails: they have the same
+// alerts.
+func (s *source) read(ctx context.Context) (version string, alerts []sourceAlert, err error) {
+	var errs []error
+	for i := range s.clients {
+		n := (s.used + i) % len(s.clients)
+		version, alerts, err = readAlerts(ctx, s.clients[n])
+		if err == nil {
+			s.used = n
+			return version, alerts, nil
+		}
+		if len(s.clients) > 1 {
+			err = fmt.Errorf("address %d: %w", n+1, err)
+		}
+		errs = append(errs, err)
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	texts := make([]string, len(errs))
+	for i, err := range errs {
+		texts[i] = err.Error()
+	}
+	return "", nil, errors.New(oneLine(strings.Join(texts, "; ")))
+}
+
+func oneLine(text string) string {
+	return strings.Map(func(r rune) rune {
+		if !unicode.IsPrint(r) {
+			return ' '
+		}
+		return r
+	}, text)
+}
+
+// errNotFound tells that a server does not have an address of the API.
+var errNotFound = errors.New("not found")
+
+func get(ctx context.Context, client *httpclient.Client, path string, answer any) error {
+	response, err := client.Do(ctx, httpclient.Request{Method: http.MethodGet, Path: path, Query: url.Values{}, MaxResponse: maxResponse})
+	switch {
+	case err != nil:
+		return err
+	case response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusNotImplemented: // Alertmanager uses both.
+		return errNotFound
+	case response.StatusCode == http.StatusUnauthorized:
+		return errors.New("it refuses the password or the token: check basic_auth or bearer_token")
+	case response.StatusCode/100 == 3:
+		return errors.New("it redirects to another address: use the final one")
+	case response.StatusCode != http.StatusOK:
+		return response.Error()
+	case json.Unmarshal(response.Body, answer) != nil:
+		return errOther
+	}
+	return nil
+}
+
+var errOther = errors.New("it does not answer like bealerted or an Alertmanager: check its address")
+
+// readAlerts reads the alerts that fire on a bealerted, whether it notifies or only evaluates
+// rules, or on an Alertmanager.
+func readAlerts(ctx context.Context, client *httpclient.Client) (version string, alerts []sourceAlert, err error) {
+	var own struct {
+		Version string `json:"version"`
+		// Another program would not have this field.
+		Notifications *bool `json:"notifications"`
+	}
+	switch err := get(ctx, client, "/api/bealerted/v1/status", &own); {
+	case err == nil && own.Notifications == nil:
+		return "", nil, errOther
+	case err == nil:
+		version = "bealerted " + own.Version
+		if !*own.Notifications {
+			alerts, err := readRuleAlerts(ctx, client)
+			return version, alerts, err
+		}
+	case errors.Is(err, errNotFound):
+		var other struct {
+			VersionInfo struct{ Version, Revision string }
+		}
+		if err := get(ctx, client, "/api/v2/status", &other); errors.Is(err, errNotFound) {
+			return "", nil, errOther
+		} else if err != nil {
+			return "", nil, err
+		}
+		version = "Alertmanager " + cmp.Or(other.VersionInfo.Version, "of an unknown version")
+		if other.VersionInfo.Revision == "" { // Before 0.7.0, only this differs.
+			version = "bealerted " + other.VersionInfo.Version
+		}
+	default:
+		return "", nil, err
+	}
+	alerts, err = readReceivedAlerts(ctx, client)
+	if errors.Is(err, errNotFound) {
+		err = errOther
+	}
+	return version, alerts, err
+}
+
+// readRuleAlerts reads the alerts of a bealerted that only evaluates rules.
+func readRuleAlerts(ctx context.Context, client *httpclient.Client) ([]sourceAlert, error) {
+	var answer struct {
+		Data struct {
+			Alerts []struct {
+				Labels, Annotations map[string]string
+				State               string
+				ActiveAt            time.Time
+			}
+		}
+	}
+	if err := get(ctx, client, "/api/v1/alerts", &answer); err != nil {
+		return nil, err
+	}
+	var list []sourceAlert
+	for _, a := range answer.Data.Alerts {
+		if a.State == firing {
+			list = append(list, sourceAlert{labels: a.Labels, annotations: a.Annotations, startsAt: a.ActiveAt, state: firing})
+		}
+	}
+	return list, nil
+}
+
+// readReceivedAlerts reads the alerts of an Alertmanager, or of a bealerted that notifies.
+func readReceivedAlerts(ctx context.Context, client *httpclient.Client) ([]sourceAlert, error) {
+	type name struct{ Name string }
+	// Only the groups tell which alerts a time interval mutes.
+	var groups []struct {
+		Receiver name
+		Alerts   []struct {
+			Labels, Annotations       map[string]string
+			StartsAt                  time.Time
+			GeneratorURL, Fingerprint string
+			Receivers                 []name
+			Status                    struct{ SilencedBy, InhibitedBy, MutedBy []string }
+		}
+	}
+	if err := get(ctx, client, "/api/v2/alerts/groups", &groups); err != nil {
+		return nil, err
+	}
+	list := []*sourceAlert{}
+	found, names := map[string]*sourceAlert{}, map[string]string{}
+	inhibitors, silences := map[string][]string{}, map[string][]string{}
+	for _, group := range groups {
+		for _, a := range group.Alerts {
+			one := found[a.Fingerprint]
+			if one == nil {
+				one = &sourceAlert{labels: a.Labels, annotations: a.Annotations, startsAt: a.StartsAt, link: a.GeneratorURL, state: muted}
+				for _, r := range a.Receivers {
+					one.receivers = append(one.receivers, r.Name)
+				}
+				slices.Sort(one.receivers)
+				one.receivers = slices.Compact(one.receivers)
+				found[a.Fingerprint] = one
+				list = append(list, one)
+				names[a.Fingerprint] = a.Labels["alertname"]
+				inhibitors[a.Fingerprint], silences[a.Fingerprint] = a.Status.InhibitedBy, a.Status.SilencedBy
+			}
+			switch {
+			case len(a.Status.SilencedBy) > 0:
+				one.state = silenced
+			case len(a.Status.InhibitedBy) > 0:
+				one.state = inhibited
+			case len(a.Status.MutedBy) == 0:
+				one.state = firing // A receiver gets it, even if a time interval stops others.
+			}
+			one.intervals = append(one.intervals, a.Status.MutedBy...)
+		}
+	}
+	known := map[string]Silence{}
+	if slices.ContainsFunc(list, func(a *sourceAlert) bool { return a.state == silenced }) {
+		var all []Silence
+		if err := get(ctx, client, "/api/v2/silences", &all); err != nil {
+			return nil, err
+		}
+		for _, s := range all {
+			known[s.ID] = s
+		}
+	}
+	result := make([]sourceAlert, 0, len(list))
+	for fingerprint, a := range found {
+		for _, id := range silences[fingerprint] {
+			s := known[id]
+			s.ID = id // It may have ended meanwhile.
+			a.silences = append(a.silences, s)
+		}
+		for _, id := range inhibitors[fingerprint] {
+			a.inhibitors = append(a.inhibitors, cmp.Or(names[id], id))
+		}
+		for _, texts := range []*[]string{&a.intervals, &a.inhibitors} {
+			slices.Sort(*texts)
+			*texts = slices.Compact(*texts)
+		}
+	}
+	for _, a := range list {
+		result = append(result, *a)
+	}
+	return result, nil
+}

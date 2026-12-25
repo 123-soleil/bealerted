@@ -4,18 +4,13 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
-import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { open, sleep } from './browser.mjs'
+import { freePort, open, sleep, tools } from './browser.mjs'
 
 const program = path.resolve(process.argv[2] ?? 'bin/bealerted')
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-ui-'))
 const file = (name, content) => { fs.writeFileSync(path.join(directory, name), content); return path.join(directory, name) }
-const freePort = () => new Promise(resolve => {
-  const server = net.createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)) })
-})
-
 // A text that would run a script if a page took it as HTML.
 const attack = '<img src=x onerror="document.title=1">'
 const series = {
@@ -69,19 +64,7 @@ async function start(...args) {
   throw new Error('bealerted does not start: ' + fs.readFileSync(path.join(directory, 'log')))
 }
 
-let page
-const click = (text, inside = 'body') => page.js(`(() => {
-  const found = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('button, a')].find(e => e.textContent.includes(${JSON.stringify(text)}))
-  if (!found) throw new Error('no button ' + ${JSON.stringify(text)})
-  found.click()
-})()`)
-const fill = (label, value, inside = 'body') => page.js(`(() => {
-  const input = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('.field')].find(e => e.firstChild.textContent === ${JSON.stringify(label)}).children[1]
-  input.value = ${JSON.stringify(value)}
-  input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
-})()`)
-const has = text => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`)
-const hasNot = text => page.until(`!document.body.innerText.includes(${JSON.stringify(text)})`)
+let page, click, fill, has, hasNot
 const names = selector => page.js(`[...document.querySelectorAll(${JSON.stringify(selector)})].map(e => e.innerText.split('\\n')[0])`)
 const figures = () => page.js(`[...document.querySelectorAll('.figure strong')].map(e => e.innerText)`)
 const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, name + '.png'))
@@ -91,6 +74,7 @@ const visit = (base, hash) => page.go(`${base}/ba-ui/?${++visits}#/${hash}`)
 
 try {
   page = await open() // First, to be closed if the rest fails.
+  ;({ click, fill, has, hasNot } = tools(page))
   const [base, alone] = await Promise.all([start('--config', file('all.yml', fs.readFileSync(config) + 'rule_files: [rules.yml]\n' + fs.readFileSync(routing))), start('--config', config, rules)])
   for (let i = 0; i < 100 && (await (await fetch(base + '/api/v2/alerts')).json()).length < 154; i++) await sleep(50)
 

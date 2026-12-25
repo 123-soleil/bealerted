@@ -1,10 +1,15 @@
 // A small driver for Firefox, with its WebDriver BiDi protocol, to need no dependency.
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+export const freePort = () => new Promise(resolve => {
+  const server = net.createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)) })
+})
 
 export async function open({ width = 1400, height = 900 } = {}) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-ui-'))
@@ -71,4 +76,21 @@ export async function open({ width = 1400, height = 900 } = {}) {
       fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     },
   }
+}
+
+// tools does what a person does on a page.
+export function tools(page) {
+  const click = (text, inside = 'body') => page.js(`(() => {
+    const found = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('button, a')].find(e => e.textContent.includes(${JSON.stringify(text)}))
+    if (!found) throw new Error('no button ' + ${JSON.stringify(text)})
+    found.click()
+  })()`)
+  const fill = (label, value, inside = 'body') => page.js(`(() => {
+    const input = [...document.querySelector(${JSON.stringify(inside)}).querySelectorAll('.field')].find(e => e.firstChild.textContent === ${JSON.stringify(label)}).children[1]
+    input.value = ${JSON.stringify(value)}
+    input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
+  })()`)
+  const has = text => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`)
+  const hasNot = text => page.until(`!document.body.innerText.includes(${JSON.stringify(text)})`)
+  return { click, fill, has, hasNot }
 }

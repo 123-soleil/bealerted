@@ -52,7 +52,7 @@ another program of the package.
 | Program | What it does | State |
 | ------- | ------------ | ----- |
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
-| `ba-dashboard` | The alerts of one or several bealerted on a single page | Planned |
+| `ba-dashboard` | The alerts of one or several bealerted on a single page | In progress: [first part](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with your web widgets and images | Planned |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
@@ -62,6 +62,40 @@ another program of the package.
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
 also has `ba-tool`.
+
+### ba-dashboard
+
+A web page with the alerts that fire now on several bealerted, each one only once. It only reads
+for now: the silences come next. It is not released yet: build it with `make build`.
+
+```yaml
+# ba-dashboard.yml
+servers:
+  - name: paris
+    url: http://localhost:8880 # or unix:///run/bealerted/bealerted.sock
+    external_url: https://alerts.example.com # optional: for the links to ba-ui
+  - name: lyon # the instances of a cluster: another one answers if the first one stops
+    urls: [https://lyon-1.example.com:8880, https://lyon-2.example.com:8880]
+    basic_auth: { username: dashboard, password_file: password.txt }
+refresh_interval: 15s
+group_by: [alertname] # the labels that make a card
+web:
+  listen: localhost:8881
+```
+
+```sh
+ba-dashboard check --config ba-dashboard.yml
+ba-dashboard run --config ba-dashboard.yml # then open http://localhost:8881
+```
+
+- An Alertmanager works too, and a bealerted that only evaluates rules.
+- If a server no longer answers, the page says it and keeps its last alerts: an outage never looks
+  like a quiet day.
+- The filters are in the address of the page, so that each team has its own link.
+- The level of a card comes from the label `level`, or else `severity`: `critical` or `page`,
+  `high` or `error`, `medium` or `warning`, `low` or `info`.
+- `web` has the same settings as in bealerted: passwords, HTTPS, a Unix socket, `allowed_hosts`.
+  `SIGHUP` reloads the file, and `/metrics` tells whether each server answers.
 
 ## Fully open source
 

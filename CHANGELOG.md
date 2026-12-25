@@ -3,6 +3,14 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+New:
+
+- `ba-dashboard`, first part: a web page with the alerts of one or several bealerted, or
+  Alertmanager, each one only once. It groups them in cards by label, filters them, tells why some
+  are muted, and shows which server no longer answers. It only reads for now.
+
 ## 0.7.0 - 2026-12-25
 
 `ba-tool`, the first of the [programs around bealerted](https://bealerted.github.io/docs/programs.html):

@@ -1,0 +1,22 @@
+/* What only ba-dashboard has. The rest is in style.css, common with ba-ui. */
+.board { grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); margin-bottom: 0.75rem; }
+.board .figure { border-width: 0 0 0 5px; border-style: solid; text-align: left; }
+.board .figure[aria-pressed="true"] { outline: 2px solid var(--level); outline-offset: 1px; }
+.other { --level: var(--series-other); }
+.totals { align-items: center; min-height: 1.9rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(25rem, 100%), 1fr)); grid-auto-rows: 4px; align-items: start; column-gap: 0.75rem; } /* Its rows: see arrange in app.js. */
+.board-card { margin: 0; padding: 0.6rem 0.75rem 0.75rem; border-top: 5px solid var(--level); overflow: hidden; }
+.board-card header { display: flex; align-items: baseline; gap: 0.5rem; }
+.board-card h2 { flex: 1; min-width: 0; margin: 0; font-size: 1rem; overflow-wrap: anywhere; }
+.level-badge { border-color: var(--level); color: var(--text); }
+.common { margin-top: 0.5rem; }
+.board-card .item > .fold { padding: 0.3rem 0.5rem; }
+.board-card .fold .name { flex-basis: 10rem; font-weight: 600; }
+.board-card .servers { color: var(--text-2); font-size: 0.75rem; }
+.board-card .details { padding: 0.25rem 0.6rem 0.75rem; }
+.board-card .facts { grid-template-columns: minmax(0, 1fr); gap: 0.15rem; }
+.board-card .facts dt { padding: 0.4rem 0 0; color: var(--text-2); }
+.on-server { display: grid; gap: 0.2rem; }
+.cause { color: var(--text-2); }
+.more { text-align: center; }
+.server-list { display: grid; gap: 0.4rem; padding: 1rem 0.75rem 0.75rem; border: 1px solid var(--field); border-radius: 4px; }
