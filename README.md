@@ -342,6 +342,20 @@ page: # optional
     some_unknown: L'état de certains services est inconnu
     since: depuis le {time}
     outdated: Cette page n'est plus à jour depuis le {time}.
+    # only with ba-incident:
+    incidents: Incidents
+    maintenances: Maintenances prévues
+    history: Incidents résolus
+    investigating: Analyse en cours
+    identified: Cause trouvée
+    monitoring: Sous surveillance
+    resolved: Résolu
+    in_progress: En cours
+    incidents_unknown: Les incidents et les maintenances ne peuvent pas être affichés.
+incidents: # optional: the public messages of a ba-incident, 0.11.0 or later
+  url: http://localhost:8883
+  basic_auth: { username: ba-status, password_file: password.txt } # a viewer of ba-incident
+  history: 7d # how long a resolved incident stays, 7d by default
 accounts: # optional: who can correct the page
   users:
     - { name: alice, password_hash: "$2y$10$...", role: editor }
@@ -373,6 +387,12 @@ ba-status run --config ba-status.yml # then open http://localhost:8884
   team, and `/metrics` is open to everyone: it has the names of the servers.
 - On the internet, the customers only need `/ba-status/` and `/api/ba-status/v1/status`. Your proxy can
   keep `/ba-status/team` and the rest of `/api/ba-status/` for your own network.
+- With `incidents`, the page also shows the incidents of ba-incident that have a public message, and its
+  maintenances that have a title for the customers. Only what is written for them leaves ba-incident,
+  never the title of the team, the alerts or a name. Without ba-incident, the rest of the page is the same.
+- The status of an incident is the one of its last public message. A later change without one is not
+  shown, except the end of the incident.
+- If ba-incident does not answer, its last messages remain, and the page says it after 5 minutes.
 - With `public: false`, the page of the customers asks for one of these accounts too.
 
 ## Fully open source

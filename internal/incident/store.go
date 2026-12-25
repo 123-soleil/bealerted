@@ -115,6 +115,8 @@ type Change struct {
 	Servers  []string        `json:"servers"`
 	StartsAt time.Time       `json:"startsAt,omitzero"`
 	EndsAt   time.Time       `json:"endsAt,omitzero"`
+	// PublicText is what the customers read about it, with PublicTitle.
+	PublicText string `json:"publicText"`
 	// Author is ignored if the person is logged in.
 	Author string `json:"author"`
 }
@@ -136,16 +138,18 @@ func (c *Change) clean() error {
 	c.Title = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Title, "")))
 	c.PublicTitle = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.PublicTitle, "")))
 	c.Author = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Author, "")))
-	c.Text = strings.TrimSpace(strings.Map(func(r rune) rune {
-		if r < ' ' && r != '\n' && r != '\t' {
-			return -1
-		}
-		return r
-	}, strings.ToValidUTF8(c.Text, "")))
+	for _, text := range []*string{&c.Text, &c.PublicText} {
+		*text = strings.TrimSpace(strings.Map(func(r rune) rune {
+			if r < ' ' && r != '\n' && r != '\t' {
+				return -1
+			}
+			return r
+		}, strings.ToValidUTF8(*text, "")))
+	}
 	for _, one := range []struct {
 		name, text string
 		most       int
-	}{{"title", c.Title, maxTitle}, {"public title", c.PublicTitle, maxTitle}, {"message", c.Text, maxText}, {"author", c.Author, maxAuthor}} {
+	}{{"title", c.Title, maxTitle}, {"public title", c.PublicTitle, maxTitle}, {"message", c.Text, maxText}, {"public text", c.PublicText, maxText}, {"author", c.Author, maxAuthor}} {
 		if utf8.RuneCountInString(one.text) > one.most {
 			return invalid("the %s must have %d characters at most", one.name, one.most)
 		}

@@ -83,6 +83,11 @@ func (s *store) message(ctx context.Context, q querier, id, now int64, c *Change
 	if err := c.checkPublic(); err != nil {
 		return nil, err
 	}
+	if c.Public && c.PublicTitle != "" { // Without any, ba-status does not show the incident.
+		if _, err := q.ExecContext(ctx, s.db.query("UPDATE incidents SET public_title = ? WHERE id = ?"), c.PublicTitle, id); err != nil {
+			return nil, err
+		}
+	}
 	entry, err := s.insertEntry(ctx, q, id, now, Entry{Author: c.Author, Kind: message, Text: c.Text, Public: c.Public, Status: changed})
 	if err != nil {
 		return nil, err

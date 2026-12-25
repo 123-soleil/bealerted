@@ -51,13 +51,16 @@ const (
 
 // Maintenance is a planned work, whose alerts are muted.
 type Maintenance struct {
-	ID       int64           `json:"id"`
-	Title    string          `json:"title"`
-	Text     string          `json:"text"`
-	Matchers []watch.Matcher `json:"matchers"`
-	StartsAt time.Time       `json:"startsAt"`
-	EndsAt   time.Time       `json:"endsAt"`
-	State    string          `json:"state"`
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	Text  string `json:"text"`
+	// PublicTitle and PublicText are for the customers. Without a title, they do not see it.
+	PublicTitle string          `json:"publicTitle"`
+	PublicText  string          `json:"publicText"`
+	Matchers    []watch.Matcher `json:"matchers"`
+	StartsAt    time.Time       `json:"startsAt"`
+	EndsAt      time.Time       `json:"endsAt"`
+	State       string          `json:"state"`
 	// UpdatedBy is who made the last change.
 	CreatedAt time.Time            `json:"createdAt"`
 	CreatedBy string               `json:"createdBy"`
@@ -100,6 +103,8 @@ func (c *Change) checkMaintenance(now time.Time) error {
 		return invalid("want from 1 to %d labels", maxMatchers)
 	case len(c.Servers) == 0:
 		return invalid("choose at least one server")
+	case c.PublicText != "" && c.PublicTitle == "":
+		return invalid("a public title is required: without it, the customers do not see the text for them")
 	}
 	precise := false
 	for i := range c.Matchers {
@@ -125,14 +130,14 @@ func (c *Change) checkMaintenance(now time.Time) error {
 	return nil
 }
 
-const maintenanceColumns = "id, token, title, content, matchers, starts_at, ends_at, canceled, created_at, created_by, updated_at, updated_by"
+const maintenanceColumns = "id, token, title, content, matchers, starts_at, ends_at, canceled, created_at, created_by, updated_at, updated_by, public_title, public_text"
 
 func scanMaintenance(scan func(...any) error, now time.Time) (*Maintenance, error) {
 	m := &Maintenance{Silences: []MaintenanceSilence{}}
 	var matchers string
 	var startsAt, endsAt, createdAt, updatedAt int64
 	var isCanceled int
-	err := scan(&m.ID, &m.token, &m.Title, &m.Text, &matchers, &startsAt, &endsAt, &isCanceled, &createdAt, &m.CreatedBy, &updatedAt, &m.UpdatedBy)
+	err := scan(&m.ID, &m.token, &m.Title, &m.Text, &matchers, &startsAt, &endsAt, &isCanceled, &createdAt, &m.CreatedBy, &updatedAt, &m.UpdatedBy, &m.PublicTitle, &m.PublicText)
 	if err != nil {
 		return nil, err
 	}
@@ -242,8 +247,8 @@ func (s *store) plan(ctx context.Context, c *Change) (m *Maintenance, err error)
 	token := make([]byte, 4)
 	_, _ = rand.Read(token) // It never fails.
 	err = s.write(ctx, func(q querier) error {
-		id, err := s.db.insert(ctx, q, "INSERT INTO maintenances (token, title, content, matchers, starts_at, ends_at, canceled, created_at, created_by, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)",
-			hex.EncodeToString(token), c.Title, c.Text, string(matchers), millis(c.StartsAt), millis(c.EndsAt), millis(now), c.Author, millis(now), c.Author)
+		id, err := s.db.insert(ctx, q, "INSERT INTO maintenances (token, title, content, matchers, starts_at, ends_at, canceled, created_at, created_by, updated_at, updated_by, public_title, public_text) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+			hex.EncodeToString(token), c.Title, c.Text, string(matchers), millis(c.StartsAt), millis(c.EndsAt), millis(now), c.Author, millis(now), c.Author, c.PublicTitle, c.PublicText)
 		if err != nil {
 			return err
 		}
@@ -285,8 +290,8 @@ func (s *store) editMaintenance(ctx context.Context, id int64, c *Change) (*Main
 		if err != nil {
 			return err
 		}
-		if _, err := q.ExecContext(ctx, s.db.query("UPDATE maintenances SET title = ?, content = ?, matchers = ?, starts_at = ?, ends_at = ? WHERE id = ?"),
-			c.Title, c.Text, string(matchers), millis(c.StartsAt), millis(c.EndsAt), id); err != nil {
+		if _, err := q.ExecContext(ctx, s.db.query("UPDATE maintenances SET title = ?, content = ?, matchers = ?, starts_at = ?, ends_at = ?, public_title = ?, public_text = ? WHERE id = ?"),
+			c.Title, c.Text, string(matchers), millis(c.StartsAt), millis(c.EndsAt), c.PublicTitle, c.PublicText, id); err != nil {
 			return err
 		}
 		same := millis(c.StartsAt) == millis(m.StartsAt) && millis(c.EndsAt) == millis(m.EndsAt) && reflect.DeepEqual(c.Matchers, m.Matchers)
