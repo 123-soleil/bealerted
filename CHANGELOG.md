@@ -3,14 +3,16 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.6.1 - 2026-12-25
 
-Fixes found by a review of all the code, mostly about restarts, and a test of the digests.
+Fixes found by a review of all the code, mostly about restarts, a test of the digests, and
+`allowed_hosts`.
 
 **Before an upgrade:** `gotify_token` in `global` is now only for the server of `gotify_url`. A
 receiver with another `url` needs its own token: without one, the configuration is refused. Run
 `bealerted check` first. A channel whose address redirects with the status 301, 302 or 303 now
-fails with a clear error: replace it by the final address.
+fails with a clear error: replace it by the final address. The instances of a cluster can be
+upgraded one after the other. To go back to 0.6.0, first remove `allowed_hosts` if you use it.
 
 New:
 
