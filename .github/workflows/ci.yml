@@ -109,6 +109,48 @@ jobs:
       - name: Build the release binary
         run: make build
 
+  databases:
+    name: Databases of ba-incident (MySQL, MariaDB, PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mysql: ["mysql:8.4", "mariadb:11.8"]
+    services:
+      mysql:
+        image: ${{ matrix.mysql }}
+        env: { MYSQL_DATABASE: bealerted, MYSQL_USER: bealerted, MYSQL_PASSWORD: bealerted, MYSQL_ROOT_PASSWORD: bealerted }
+        ports: ["3306:3306"]
+      postgresql:
+        image: postgres:18
+        env: { POSTGRES_DB: bealerted, POSTGRES_USER: bealerted, POSTGRES_PASSWORD: bealerted }
+        ports: ["5432:5432"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+
+      # They start a first time without their network, to create the user.
+      - name: Wait for the databases
+        timeout-minutes: 3
+        run: |
+          until docker exec "$MYSQL" sh -c '$(command -v mariadb || command -v mysql) -h127.0.0.1 -ubealerted -pbealerted -e "SELECT 1" bealerted'; do sleep 1; done
+          until docker exec "$POSTGRESQL" pg_isready -h 127.0.0.1 -U bealerted; do sleep 1; done
+        env:
+          MYSQL: ${{ job.services.mysql.id }}
+          POSTGRESQL: ${{ job.services.postgresql.id }}
+
+      - name: Integration tests
+        run: go test ./test -race -count=1 -v -run IntegrationIncident
+        env:
+          BEALERTED_TEST_MYSQL_ADDRESS: 127.0.0.1:3306
+          BEALERTED_TEST_POSTGRESQL_ADDRESS: 127.0.0.1:5432
+
   ui:
     name: Web interface in Firefox
     runs-on: ubuntu-latest
@@ -207,7 +249,7 @@ jobs:
         run: make build licenses package
 
       - name: Install the RPM package
-        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && id ba-dashboard && id ba-display && bealerted version && ba-tool version && ba-dashboard version && ba-display version'
+        run: docker run --rm -v "$PWD/dist:/dist:ro" fedora:43 sh -c 'dnf install -y /dist/*.rpm && id bealerted && id ba-dashboard && id ba-display && bealerted version && ba-tool version && ba-dashboard version && ba-display version && ba-incident version'
 
       # The runner has a real systemd.
       - name: Install, upgrade and remove the Debian package

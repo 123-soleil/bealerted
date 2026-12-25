@@ -69,8 +69,13 @@ BEALERTED_TEST_VICTORIAMETRICS_URL=http://localhost:8428 \
 BEALERTED_TEST_VICTORIALOGS_URL=http://localhost:9428 \
 BEALERTED_TEST_PROMETHEUS_URL=http://localhost:9090 \
 BEALERTED_TEST_ALERTMANAGER_URL=http://localhost:9093 \
+BEALERTED_TEST_MYSQL_ADDRESS=localhost:3306 \
+BEALERTED_TEST_POSTGRESQL_ADDRESS=localhost:5432 \
 go test ./test -run Integration -v
 ```
+
+MySQL, or MariaDB, and PostgreSQL need a database, a user and a password that are all
+`bealerted`.
 
 ## Use of AI
 

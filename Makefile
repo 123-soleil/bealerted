@@ -1,6 +1,6 @@
 # The service, and the programs of the package ba-utils.
 BINARY  := bealerted
-UTILS   := ba-tool ba-dashboard ba-display
+UTILS   := ba-tool ba-dashboard ba-display ba-incident
 BIN_DIR := bin
 VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//'),dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
@@ -49,6 +49,7 @@ test-ui: build ## Test the interfaces in a browser, needs Node.js and Firefox
 	node --experimental-websocket --no-warnings test/ui/run.mjs $(BIN_DIR)/$(BINARY)
 	node --experimental-websocket --no-warnings test/ui/dashboard.mjs $(BIN_DIR)
 	node --experimental-websocket --no-warnings test/ui/display.mjs $(BIN_DIR)
+	node --experimental-websocket --no-warnings test/ui/incident.mjs $(BIN_DIR)
 
 .PHONY: cover
 cover: ## Measure test coverage

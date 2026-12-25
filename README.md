@@ -54,7 +54,7 @@ another program of the package.
 | `ba-tool` | Command line: check and test your files, replay rules, manage the alerts and the silences, tell who is notified | Available from 0.7.0 |
 | `ba-dashboard` | The alerts of one or several bealerted on a single page | [Available from 0.8.0](#ba-dashboard) |
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
-| `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | Planned |
+| `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [In development](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | Planned |
 | `ba-inventory` | Versions of your internal services, and alerts for the updates | Planned |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
@@ -189,6 +189,44 @@ To use a widget and an image in another page:
   images ask for them too, unless they are `public`. GitHub can only show a public image that it can
   reach from the internet. Everyone can then read what a public widget shows: the names of the
   servers, the labels and the summaries of its alerts, and the version of ba-display.
+
+### ba-incident
+
+The log of the response to incidents. It is in development, and is not in a release yet: the package
+has it, but no service nor Docker image.
+
+```yaml
+# ba-incident.yml
+servers: # as for ba-dashboard
+  - { name: paris, url: "http://localhost:8880" }
+database: # optional: by default, the file ba-incident.db next to this one
+  type: postgresql # or mysql, also for MariaDB, or sqlite, which only has a path
+  address: db.example.com:5432
+  name: incidents
+  username: ba-incident
+  password_file: password.txt
+  tls: {} # connects with TLS; has ca_file, cert_file, key_file and server_name
+accounts: # optional: an editor writes, a viewer only reads
+  users:
+    - { name: alice, password_hash: "$2y$10$...", role: editor }
+web:
+  listen: localhost:8883
+```
+
+```sh
+ba-incident check --config ba-incident.yml
+ba-incident run --config ba-incident.yml # then open http://localhost:8883
+```
+
+- Choose one or several alerts to open an incident, or open one without any. An alert is in one open
+  incident at most.
+- The log has the messages of the team, the status (investigating, identified, monitoring, resolved)
+  and each change with its author. A message is for the team only, or public. The public ones are not
+  sent anywhere yet.
+- The incident tells which of its alerts still fire. Its end is your decision: it stays open when all
+  of them are over. While a server does not answer, none of its alerts is considered over.
+- The resolved incidents are kept, and can be searched.
+- Only one ba-incident at a time can use a database.
 
 ## Fully open source
 
