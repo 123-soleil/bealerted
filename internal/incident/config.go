@@ -28,10 +28,6 @@ import (
 const (
 	defaultListen = "localhost:8883"
 	defaultPath   = "ba-incident.db"
-	// packageConfig is where the service reads its configuration, which it cannot write, and
-	// packageState where it has its database.
-	packageConfig = "/etc/ba-incident"
-	packageState  = "/var/lib/ba-incident"
 	// maxDestination is the size of a column of the database.
 	maxDestination = 100
 )
@@ -272,9 +268,7 @@ var defaultPorts = map[string]string{"mysql": "3306", "postgresql": "5432"}
 
 // defaultDatabase is next to the configuration, except for the one of the service.
 func defaultDatabase(directory string) string {
-	if full, err := filepath.Abs(directory); err == nil && full == packageConfig {
-		directory = packageState
-	}
+	directory, _ = program.StateDirectory("ba-incident", directory)
 	return filepath.Join(directory, defaultPath)
 }
 

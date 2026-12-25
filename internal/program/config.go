@@ -43,3 +43,12 @@ func WebSection(p *document.Parser, directory string, n *yaml.Node, listen strin
 	}
 	return s
 }
+
+// StateDirectory returns where a program keeps its data by default. The service of the package
+// cannot write next to its configuration, so it has its own directory: service is then true.
+func StateDirectory(name, configuration string) (directory string, service bool) {
+	if full, err := filepath.Abs(configuration); err == nil && full == "/etc/"+name {
+		return "/var/lib/" + name, true
+	}
+	return configuration, false
+}

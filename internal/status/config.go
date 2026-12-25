@@ -25,7 +25,7 @@ const (
 	defaultListen = "localhost:8884"
 	// defaultDelay is how long an alert lasts before the customers see it.
 	defaultDelay = 5 * time.Minute
-	// defaultStorage is next to the configuration.
+	// defaultStorage is next to the configuration, except for the service.
 	defaultStorage = "ba-status-data"
 )
 
@@ -198,6 +198,9 @@ func Load(path string) (*Config, error) {
 		c.Users = accounts.Parse(p, users)
 		if c.StoragePath == "" {
 			c.StoragePath = defaultStorage
+			if state, service := program.StateDirectory("ba-status", directory); service {
+				c.StoragePath = state
+			}
 		}
 		if !filepath.IsAbs(c.StoragePath) {
 			c.StoragePath = filepath.Join(directory, c.StoragePath)

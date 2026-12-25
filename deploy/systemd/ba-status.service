@@ -1,0 +1,55 @@
+[Unit]
+Description=Status page of the products, from the alerts of bealerted
+Documentation=https://bealerted.github.io/docs/ba-status.html
+After=network-online.target bealerted.service ba-incident.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ba-status
+Group=ba-status
+ExecStart=/usr/bin/ba-status run --config /etc/ba-status/ba-status.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+# It waits for the end of the messages to the subscribers.
+TimeoutStopSec=45s
+
+# The corrections of the team and the subscriptions.
+StateDirectory=ba-status
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ba-status
+# For the Unix socket, if the configuration has one.
+RuntimeDirectory=ba-status
+UMask=0077
+
+# No privilege, and a read-only system except the directory above.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

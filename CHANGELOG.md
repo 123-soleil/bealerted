@@ -11,7 +11,7 @@ change the configuration or the behavior: read its notes before an upgrade.
   Your team can correct it by hand, with accounts. With `ba-incident`, it also shows its public messages
   and its maintenances. A customer can ask to know, by email or with a notification of the browser, when
   a product works again, and is forgotten once told. Several instances can share the corrections and the
-  subscriptions.
+  subscriptions. The package `ba-utils` has its systemd service, which does not start by itself.
 - `ba-incident`: a maintenance can have a title and a text for the customers, and
   `/api/ba-incident/v1/public` gives all that is written for them, for `ba-status`. The page now always
   asks for the public title of a public message, even one that is not sent anywhere. The database is

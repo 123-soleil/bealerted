@@ -9,9 +9,9 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident -u ba-status --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ] || [ -e /etc/ba-status ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
@@ -19,7 +19,7 @@ fi
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
-for service in ba-dashboard ba-display ba-incident; do
+for service in ba-dashboard ba-display ba-incident ba-status; do
 	id "$service"
 	if systemctl is-active --quiet "$service"; then fail "$service starts without a configuration"; fi
 done
@@ -111,6 +111,26 @@ systemctl reload ba-incident
 wait_for "new configuration of ba-incident" incident_shows alerts '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-incident)" = "$incident" ] || fail "ba-incident restarted"
 
+step "ba-status"
+STATUS_SOCKET=/run/ba-status/ba-status.sock
+status_configuration here "unix://$SOCKET" >"$WORK/ba-status.yml"
+install -m 0640 -g ba-status "$WORK/ba-status.yml" /etc/ba-status/ba-status.yml
+usermod -aG bealerted ba-status # For the socket of bealerted.
+systemctl enable --now ba-status
+wait_for "the product is degraded, even if the alert is muted" status_shows '"state":"degraded"'
+status_correct unavailable
+wait_for "the correction is on the page" status_shows '"state":"unavailable"'
+status=$(systemctl show -p MainPID --value ba-status)
+[ "$(ps -o user= -p "$status")" = ba-status ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$status/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$STATUS_SOCKET" http://localhost/-/healthy
+[ "$(stat -c '%a %U:%G' /var/lib/ba-status /var/lib/ba-status/corrections.json | tr '\n' ' ')" = "700 ba-status:ba-status 600 ba-status:ba-status " ] || fail "wrong permissions of the storage"
+systemd-analyze security ba-status --no-pager | tail -1
+sed -i 's/title: Shop/title: Renamed/' /etc/ba-status/ba-status.yml
+systemctl reload ba-status
+wait_for "new configuration of ba-status" status_shows '"title":"Renamed"'
+[ "$(systemctl show -p MainPID --value ba-status)" = "$status" ] || fail "ba-status restarted"
+
 step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
@@ -123,6 +143,8 @@ wait_for "ba-display still answers" screen_shows '"renamed"'
 [ "$(systemctl show -p MainPID --value ba-display)" != "$display" ] || fail "the old version of ba-display still runs"
 wait_for "ba-incident keeps its incidents" incident_shows incidents '"title":"First"'
 [ "$(systemctl show -p MainPID --value ba-incident)" != "$incident" ] || fail "the old version of ba-incident still runs"
+wait_for "ba-status keeps its corrections" status_shows '"state":"unavailable"'
+[ "$(systemctl show -p MainPID --value ba-status)" != "$status" ] || fail "the old version of ba-status still runs"
 sleep 3
 notifications 1
 
@@ -136,7 +158,7 @@ wait_for "the incident is back" incident_shows incidents '"title":"First"'
 
 step "Remove"
 apt-get remove -y ba-utils
-for service in ba-dashboard ba-display ba-incident; do
+for service in ba-dashboard ba-display ba-incident ba-status; do
 	if systemctl is-active --quiet "$service"; then fail "$service still runs"; fi
 	if systemctl is-enabled --quiet "$service" 2>/dev/null; then fail "$service is still enabled"; fi
 	[ -e "/etc/$service/$service.yml" ] || fail "the configuration of $service is lost"
@@ -144,5 +166,5 @@ done
 healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
-[ -e /var/lib/bealerted/data/silences.json ] && [ -e /var/lib/ba-incident/ba-incident.db ] || fail "the state is lost"
+[ -e /var/lib/bealerted/data/silences.json ] && [ -e /var/lib/ba-incident/ba-incident.db ] && [ -e /var/lib/ba-status/corrections.json ] || fail "the state is lost"
 echo "ok: the packages work"

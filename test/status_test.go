@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/status"
 )
 
@@ -118,6 +120,17 @@ page: {title: Example}
 	})
 	if logs := b.logs.String(); !strings.Contains(logs, `msg="the state of a product changes" product=shop before=operational after=unavailable cause="alert Network"`) {
 		t.Errorf("logs: %s", logs)
+	}
+}
+
+// The service cannot write next to its configuration.
+func TestStateDirectory(t *testing.T) {
+	for configuration, want := range map[string]string{
+		"/etc/ba-status": "/var/lib/ba-status true", "/etc/ba-status/": "/var/lib/ba-status true", "/etc": "/etc false", "/etc/ba-incident": "/etc/ba-incident false", "x": "x false",
+	} {
+		if directory, service := program.StateDirectory("ba-status", configuration); fmt.Sprint(directory, " ", service) != want {
+			t.Errorf("%s: %s %t, want %s", configuration, directory, service, want)
+		}
 	}
 }
 
