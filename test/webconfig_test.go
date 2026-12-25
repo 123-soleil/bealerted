@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -733,5 +734,27 @@ func TestAllowedHosts(t *testing.T) {
 	r.reload()
 	if code := status("GET", "/api/v1/rules", "evil.example.org"); code != 200 {
 		t.Errorf("once removed: status %d", code)
+	}
+}
+
+// The other instances of a cluster use the names that they are given, with the token or not.
+func TestAllowedHostsPeers(t *testing.T) {
+	r := &running{t: t, dir: t.TempDir()}
+	r.write("bealerted.conf", "web: {allowed_hosts: [alerts.example.com]}\nroute: {receiver: r}\nreceivers: [{name: r}]\n")
+	s, err := service.New(service.Options{
+		Config: filepath.Join(r.dir, "bealerted.conf"), PeerTimeout: time.Second,
+		Peers:       []*url.URL{{Scheme: "http", Host: "peer.example.com:8880"}},
+		ExternalURL: &url.URL{Scheme: "https", Host: "option.example.com"},
+	}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]int{"peer.example.com:8880": 200, "option.example.com": 200, "alerts.example.com": 200, "other.example.com": 403} {
+		request := httptest.NewRequest("GET", "/api/v2/status", nil)
+		request.Host = host
+		answer := httptest.NewRecorder()
+		if s.Handler().ServeHTTP(answer, request); answer.Code != want {
+			t.Errorf("%s: status %d, want %d", host, answer.Code, want)
+		}
 	}
 }
