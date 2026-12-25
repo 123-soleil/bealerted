@@ -4,17 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bealerted/bealerted/internal/cluster"
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/evaluation"
+	"github.com/bealerted/bealerted/internal/web"
 )
 
 var healthPaths = []string{"/-/healthy", "/-/ready", "/health"}
@@ -43,12 +42,11 @@ func (s *Service) Handler() http.Handler {
 	return s.options.Web.Handler(s.checkHost(http.NewCrossOriginProtection().Handler(mux)), s.open)
 }
 
-// checkHost refuses the requests for a name that is not in allowed_hosts, if there are some. A
-// page of another site can make a browser use its own name for the address of bealerted.
+// checkHost refuses the requests for a name that is not in allowed_hosts, if there are some.
 func (s *Service) checkHost(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.open(r) && !s.knownHost(r.Host) {
-			http.Error(w, "this host name is not in allowed_hosts, in the section web of the configuration", http.StatusForbidden)
+			web.RefuseHost(w)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -59,19 +57,15 @@ func (s *Service) knownHost(address string) bool {
 	s.mu.Lock()
 	c, set := s.config, s.channels
 	s.mu.Unlock()
-	if c == nil || len(c.Settings.AllowedHosts) == 0 {
+	if c == nil {
 		return true
 	}
-	// The name is not used to connect: only its text matters.
-	host := (&url.URL{Host: address}).Hostname()
-	if net.ParseIP(host) != nil {
-		return true // A page only has the name of its own site.
-	}
-	host = strings.ToLower(strings.TrimSuffix(host, "."))
-	same := func(u *url.URL) bool { return u != nil && strings.EqualFold(u.Hostname(), host) }
 	external, _ := url.Parse(c.External.URL) // It is already checked.
-	return host == "localhost" || slices.Contains(c.Settings.AllowedHosts, host) ||
-		slices.ContainsFunc(s.options.Peers, same) || same(external) || set != nil && same(set.ExternalURL())
+	others := append([]*url.URL{external}, s.options.Peers...)
+	if set != nil {
+		others = append(others, set.ExternalURL())
+	}
+	return web.KnownHost(address, c.Settings.AllowedHosts, others...)
 }
 
 // feature answers with an error while the configuration disables a feature.

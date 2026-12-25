@@ -11,6 +11,7 @@ import (
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/delivery"
 	"github.com/bealerted/bealerted/internal/ui"
+	"github.com/bealerted/bealerted/internal/web"
 )
 
 func (s *Service) webInterface(mux *http.ServeMux) {
@@ -20,8 +21,8 @@ func (s *Service) webInterface(mux *http.ServeMux) {
 		}
 		mux.Handle(pattern, s.feature(config.WebInterface, http.StatusNotFound, next))
 	}
-	handle("GET /{$}", http.HandlerFunc(ui.Redirect))
-	handle("GET /ba-ui", http.HandlerFunc(ui.Redirect))
+	handle("GET /{$}", web.Redirect(ui.Path))
+	handle("GET /ba-ui", web.Redirect(ui.Path))
 	handle("GET "+ui.Path, ui.Handler())
 	handle("GET /api/ui/v1/status", http.HandlerFunc(s.uiStatus))
 	handle("GET /api/ui/v1/datasources", http.HandlerFunc(s.uiSources))

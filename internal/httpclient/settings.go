@@ -1,0 +1,93 @@
+package httpclient
+
+import (
+	"net/url"
+	"time"
+
+	"go.yaml.in/yaml/v3"
+
+	"github.com/bealerted/bealerted/internal/document"
+)
+
+// ParseAddress reads a required URL. It returns nil if it is invalid.
+func ParseAddress(p *document.Parser, n *yaml.Node, found map[string]*yaml.Node, field, address string) *url.URL {
+	if !p.Required(n, found, field, address) {
+		return nil
+	}
+	u, err := url.Parse(address)
+	switch {
+	// Do not show the URL nor the error: they may hold a password.
+	case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
+		p.Errorf(found[field], "invalid %s, want http://host:port or https://host:port", field)
+	case u.User != nil:
+		p.Errorf(found[field], "the %s must not hold credentials, use basic_auth", field)
+	case u.Fragment != "":
+		p.Errorf(found[field], "the %s must not have a fragment (#)", field)
+	default:
+		return u
+	}
+	return nil
+}
+
+// Settings reads how to connect to a server, whatever its address.
+type Settings struct {
+	config                  *Config
+	timeout                 document.Duration
+	headers, basicAuth, tls *yaml.Node
+}
+
+// NewSettings returns the settings to read in a configuration.
+func NewSettings(c *Config, timeout time.Duration) *Settings {
+	return &Settings{config: c, timeout: document.Duration(timeout)}
+}
+
+// Fields returns the fields to read, as for document.Parser.Fields.
+func (s *Settings) Fields() map[string]any {
+	return map[string]any{
+		"timeout":           &s.timeout,
+		"headers":           &s.headers,
+		"basic_auth":        &s.basicAuth,
+		"bearer_token":      &s.config.BearerToken,
+		"bearer_token_file": &s.config.BearerTokenFile,
+		"tls":               &s.tls,
+	}
+}
+
+// Check checks the settings once they are read. The addresses that a discovery finds
+// may use https.
+func (s *Settings) Check(p *document.Parser, found map[string]*yaml.Node, discovered bool) {
+	c := s.config
+	if s.timeout <= 0 {
+		p.Errorf(found["timeout"], "timeout must be positive")
+	}
+	c.Timeout = time.Duration(s.timeout)
+	c.Headers = p.Headers(s.headers, "headers")
+
+	if !document.IsNull(s.basicAuth) {
+		auth := p.Fields(s.basicAuth, "basic_auth", map[string]any{
+			"username":      &c.Username,
+			"password":      &c.Password,
+			"password_file": &c.PasswordFile,
+		})
+		p.Required(s.basicAuth, auth, "username", c.Username)
+		p.Exclusive(auth, "password", "password_file")
+		p.Exclusive(found, "basic_auth", "bearer_token")
+		p.Exclusive(found, "basic_auth", "bearer_token_file")
+	}
+	p.Exclusive(found, "bearer_token", "bearer_token_file")
+	if !document.IsNull(s.tls) {
+		if c.URL != nil && c.URL.Scheme != "https" && !discovered {
+			p.Errorf(s.tls, "tls requires an https url")
+		}
+		fields := p.Fields(s.tls, "tls", map[string]any{
+			"ca_file":              &c.TLS.CAFile,
+			"cert_file":            &c.TLS.CertFile,
+			"key_file":             &c.TLS.KeyFile,
+			"server_name":          &c.TLS.ServerName,
+			"insecure_skip_verify": &c.TLS.InsecureSkipVerify,
+		})
+		if (fields["cert_file"] == nil) != (fields["key_file"] == nil) {
+			p.Errorf(s.tls, "cert_file and key_file must be set together")
+		}
+	}
+}

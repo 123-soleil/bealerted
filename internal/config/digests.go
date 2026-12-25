@@ -61,8 +61,8 @@ func (p *parser) digest(n *yaml.Node) digest.Digest {
 	if found == nil {
 		return r
 	}
-	p.required(n, found, "name", r.Name)
-	p.required(n, found, "receiver", r.Receiver)
+	p.Required(n, found, "name", r.Name)
+	p.Required(n, found, "receiver", r.Receiver)
 	location := time.Local
 	if timezone != "" {
 		var err error
@@ -71,7 +71,7 @@ func (p *parser) digest(n *yaml.Node) digest.Digest {
 			location = time.UTC
 		}
 	}
-	if p.required(n, found, "schedule", schedule) {
+	if p.Required(n, found, "schedule", schedule) {
 		var err error
 		if r.Schedule, err = digest.ParseSchedule(schedule, location); err != nil {
 			p.Errorf(found["schedule"], "invalid schedule: %w", err)

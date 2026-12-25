@@ -20,11 +20,11 @@ import (
 	"github.com/bealerted/bealerted/internal/config"
 	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/service"
+	"github.com/bealerted/bealerted/internal/web"
 	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 const (
-	defaultSocketMode        = 0o660
 	defaultStorage           = "data"
 	defaultNotifierRetention = 30 * 24 * time.Hour
 )
@@ -149,9 +149,6 @@ func (o *runOptions) settings(s config.Settings, notifies bool) config.Settings 
 	if o.set["socket"] {
 		s.Socket = o.socket
 	}
-	if s.SocketMode == 0 {
-		s.SocketMode = defaultSocketMode
-	}
 	replace("storage-path", &s.StoragePath, o.storage, storage)
 	keep := func(name string, target **time.Duration, value model.Duration, byDefault time.Duration) {
 		if o.set[name] {
@@ -250,14 +247,14 @@ func run(ctx context.Context, options service.Options, settings config.Settings,
 	if options.PeerToken, err = settings.Cluster.PeerToken(); err != nil {
 		return fail(err)
 	}
-	listeners, err := listen(ctx, settings)
+	listeners, err := web.Listen(ctx, settings.Section)
 	if err != nil {
 		return fail(err)
 	}
 	// Last, as it takes the storage.
 	s, err := service.New(options, log)
 	if err != nil {
-		closeAll(listeners)
+		web.CloseAll(listeners)
 		return fail(err)
 	}
 	s.Run(ctx, reload, listeners...)

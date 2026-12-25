@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"slices"
@@ -35,6 +34,7 @@ import (
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/silence"
 	"github.com/bealerted/bealerted/internal/template"
+	"github.com/bealerted/bealerted/internal/web"
 	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
@@ -365,20 +365,6 @@ func (s *Service) Reload(ctx context.Context) error {
 	return nil
 }
 
-// logListening warns if anyone on the network can use the API or read the passwords.
-func (s *Service) logListening(address net.Addr) {
-	web := s.options.Web
-	s.log.Info("listening", "address", address.String(), "https", web.TLS(), "users", web.Users())
-	tcp, ok := address.(*net.TCPAddr)
-	switch {
-	case !ok || tcp.IP.IsLoopback():
-	case web.Users() == 0 && !web.ClientCertificates():
-		s.log.Warn("anyone who can connect to this address can use the API: set basic_auth_users in the section web of the configuration, or limit who can connect")
-	case !web.TLS():
-		s.log.Warn("the passwords are sent in clear: set tls_server_config in the section web of the configuration, or only accept connections from a proxy that uses HTTPS")
-	}
-}
-
 // mutes tells whether a silence or another alert mutes an alert.
 func (s *Service) mutes(a *alert.Alert) bool {
 	now := time.Now()
@@ -441,34 +427,7 @@ func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ..
 	if s.cluster != nil {
 		wg.Go(func() { s.cluster.Run(ctx) })
 	}
-	if len(listeners) > 0 {
-		server := &http.Server{
-			Handler:           s.Handler(),
-			TLSConfig:         s.options.Web.TLSConfig(),
-			ReadHeaderTimeout: 10 * time.Second,
-			ReadTimeout:       30 * time.Second,
-			IdleTimeout:       2 * time.Minute,
-			ErrorLog:          slog.NewLogLogger(s.log.Handler(), slog.LevelWarn),
-		}
-		serve := server.Serve
-		if server.TLSConfig != nil {
-			serve = func(l net.Listener) error { return server.ServeTLS(l, "", "") }
-		}
-		for _, listener := range listeners {
-			wg.Go(func() {
-				if err := serve(listener); !errors.Is(err, http.ErrServerClosed) {
-					s.log.Error("the HTTP server stopped", "address", listener.Addr().String(), "error", err)
-				}
-			})
-			s.logListening(listener.Addr())
-		}
-		wg.Go(func() {
-			<-ctx.Done()
-			stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			defer cancel()
-			_ = server.Shutdown(stopCtx)
-		})
-	}
+	web.Serve(ctx, &wg, s.Handler(), s.options.Web, s.log, listeners...)
 	if s.dispatcher != nil {
 		if s.options.LogNotifications {
 			s.log.Warn("the notifications are only logged, not sent")

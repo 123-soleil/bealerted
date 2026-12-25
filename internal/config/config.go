@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,6 +25,7 @@ import (
 	"github.com/bealerted/bealerted/internal/remotewrite"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/template"
+	"github.com/bealerted/bealerted/internal/webconfig"
 )
 
 // Config is the configuration of bealerted.
@@ -194,7 +194,7 @@ func (p *parser) config(root *yaml.Node) {
 	found := p.Fields(root, "configuration", targets)
 	p.result.Sections = alertmanager.NewSections(p.name, root, found)
 	p.result.RuleFiles, p.result.RuleTemplates = p.paths(ruleFiles, "rule_files"), p.paths(ruleTemplates, "rule_templates")
-	p.web(web)
+	p.result.Settings.Section = webconfig.ParseSection(p.Parser, p.directory, web)
 	p.storage(storage)
 	p.cluster(cluster)
 	p.digests(digests)
@@ -268,7 +268,7 @@ func (p *parser) datasource(n *yaml.Node) datasource.Config {
 	)
 	defer func() { p.Context = "" }()
 	found := p.server(n, "data source", &d.Name, &d.Config, &d.Discovery, defaultTimeout, map[string]any{"type": &kind})
-	if found != nil && p.required(n, found, "type", kind) {
+	if found != nil && p.Required(n, found, "type", kind) {
 		d.Type = datasource.Type(kind)
 		if d.Type.Language() == "" {
 			p.Errorf(found["type"], "unknown type %q, want %s, %s or %s", kind,
@@ -338,9 +338,9 @@ func (p *parser) server(n *yaml.Node, what string, name *string, c *httpclient.C
 		p.Context = fmt.Sprintf("%s %q", what, name)
 	}
 	var address string
-	settings := newConnection(c, defaultTimeout)
+	settings := httpclient.NewSettings(c, defaultTimeout)
 	targets := map[string]any{"name": name, "url": &address}
-	maps.Copy(targets, settings.fields())
+	maps.Copy(targets, settings.Fields())
 	maps.Copy(targets, more)
 	var find discoveryFields
 	if finder != nil {
@@ -350,112 +350,13 @@ func (p *parser) server(n *yaml.Node, what string, name *string, c *httpclient.C
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return nil
 	}
-	p.required(n, found, "name", *name)
+	p.Required(n, found, "name", *name)
 	if finder != nil {
 		*finder = p.discovery(n, found, &find)
 	}
 	if finder == nil || *finder == nil {
-		p.address(n, found, "url", address, c)
+		c.URL = httpclient.ParseAddress(p.Parser, n, found, "url", address)
 	}
-	p.connection(found, settings, finder != nil && *finder != nil)
+	settings.Check(p.Parser, found, finder != nil && *finder != nil)
 	return found
-}
-
-// address reads a required URL.
-func (p *parser) address(n *yaml.Node, found map[string]*yaml.Node, field, address string, c *httpclient.Config) {
-	if !p.required(n, found, field, address) {
-		return
-	}
-	u, err := url.Parse(address)
-	switch {
-	// Do not show the URL nor the error: they may hold a password.
-	case err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "":
-		p.Errorf(found[field], "invalid %s, want http://host:port or https://host:port", field)
-	case u.User != nil:
-		p.Errorf(found[field], "the %s must not hold credentials, use basic_auth", field)
-	case u.Fragment != "":
-		p.Errorf(found[field], "the %s must not have a fragment (#)", field)
-	default:
-		c.URL = u
-	}
-}
-
-// connection has the settings to connect to a server, whatever its address.
-type connection struct {
-	config                  *httpclient.Config
-	timeout                 document.Duration
-	headers, basicAuth, tls *yaml.Node
-}
-
-func newConnection(c *httpclient.Config, timeout time.Duration) *connection {
-	return &connection{config: c, timeout: document.Duration(timeout)}
-}
-
-func (s *connection) fields() map[string]any {
-	return map[string]any{
-		"timeout":           &s.timeout,
-		"headers":           &s.headers,
-		"basic_auth":        &s.basicAuth,
-		"bearer_token":      &s.config.BearerToken,
-		"bearer_token_file": &s.config.BearerTokenFile,
-		"tls":               &s.tls,
-	}
-}
-
-// connection checks the settings once they are read. The addresses that a discovery finds
-// may use https.
-func (p *parser) connection(found map[string]*yaml.Node, s *connection, discovered bool) {
-	c := s.config
-	if s.timeout <= 0 {
-		p.Errorf(found["timeout"], "timeout must be positive")
-	}
-	c.Timeout = time.Duration(s.timeout)
-	c.Headers = p.Headers(s.headers, "headers")
-
-	if !document.IsNull(s.basicAuth) {
-		auth := p.Fields(s.basicAuth, "basic_auth", map[string]any{
-			"username":      &c.Username,
-			"password":      &c.Password,
-			"password_file": &c.PasswordFile,
-		})
-		p.required(s.basicAuth, auth, "username", c.Username)
-		p.exclusive(auth, "password", "password_file")
-		p.exclusive(found, "basic_auth", "bearer_token")
-		p.exclusive(found, "basic_auth", "bearer_token_file")
-	}
-	p.exclusive(found, "bearer_token", "bearer_token_file")
-	if !document.IsNull(s.tls) {
-		if c.URL != nil && c.URL.Scheme != "https" && !discovered {
-			p.Errorf(s.tls, "tls requires an https url")
-		}
-		fields := p.Fields(s.tls, "tls", map[string]any{
-			"ca_file":              &c.TLS.CAFile,
-			"cert_file":            &c.TLS.CertFile,
-			"key_file":             &c.TLS.KeyFile,
-			"server_name":          &c.TLS.ServerName,
-			"insecure_skip_verify": &c.TLS.InsecureSkipVerify,
-		})
-		if (fields["cert_file"] == nil) != (fields["key_file"] == nil) {
-			p.Errorf(s.tls, "cert_file and key_file must be set together")
-		}
-	}
-}
-
-// required reports a field that is missing or empty. It returns false if the
-// value cannot be used, an invalid one being already reported.
-func (p *parser) required(parent *yaml.Node, found map[string]*yaml.Node, name, value string) bool {
-	n := document.Resolve(found[name])
-	switch {
-	case document.IsNull(n):
-		p.Errorf(document.Resolve(parent), "%s is required", name)
-	case n.Kind == yaml.ScalarNode && n.Value == "":
-		p.Errorf(n, "%s must not be empty", name)
-	}
-	return value != ""
-}
-
-func (p *parser) exclusive(found map[string]*yaml.Node, a, b string) {
-	if !document.IsNull(found[a]) && !document.IsNull(found[b]) {
-		p.Errorf(found[b], "%s cannot be used with %s", b, a)
-	}
 }

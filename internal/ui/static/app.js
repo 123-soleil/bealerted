@@ -1,7 +1,7 @@
 import alerts from './alerts.js'
 import history from './history.js'
 import home from './home.js'
-import { api, button, dialog, h, hideTip, icon, select, settings } from './lib.js'
+import { api, button, h, hideTip, icon, keepFocus, openSettings, settings, startTheme } from './lib.js'
 import notifiers from './notifiers.js'
 import digests from './digests.js'
 import routes from './routes.js'
@@ -104,28 +104,6 @@ class Page {
   }
 }
 
-// keepFocus returns a function that gives the focus back to the same control, once the content is
-// new: the one with its key, or else at the same place of the same opened line.
-function keepFocus(content) {
-  const active = document.activeElement
-  if (!active || !content.contains(active)) return () => {}
-  const byKey = key => [...content.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)
-  const controls = area => [...area.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
-  const { key } = active.dataset
-  const line = key ? undefined : active.closest('.open')
-  const lineKey = line?.querySelector('[data-key]')?.dataset.key
-  const place = controls(line ?? content).indexOf(active), text = active.textContent
-  return () => {
-    let next = key && byKey(key)
-    if (!key) {
-      const head = lineKey && byKey(lineKey)
-      const all = controls(head?.parentElement ?? content)
-      next = all[place]?.textContent === text ? all[place] : all.find(e => text && e.textContent === text) ?? head
-    }
-    next?.focus({ preventScroll: true })
-  }
-}
-
 async function route() {
   const mine = ++visit
   document.querySelector('dialog')?.close()
@@ -164,18 +142,6 @@ function plan() {
   if (seconds) timer = setInterval(() => { if (!document.hidden) current ? current.refresh() : route() }, seconds * 1000)
 }
 
-const systemTheme = matchMedia('(prefers-color-scheme: dark)')
-function applyTheme() {
-  const theme = settings.get('theme', 'system')
-  document.documentElement.dataset.theme = theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : theme
-}
-
-function openSettings() {
-  dialog('Settings', () => h('div', { class: 'form' },
-    select('Theme', [['system', 'Same as the system'], ['light', 'Light'], ['dark', 'Dark']], settings.get('theme', 'system'), v => { settings.set('theme', v); applyTheme() }),
-    select('Time zone', [['local', 'This browser: ' + Intl.DateTimeFormat().resolvedOptions().timeZone], ['UTC', 'UTC']], settings.get('timezone', 'local'), v => { settings.set('timezone', v); current?.view.remote ? current.refresh() : current?.draw() })), 'small')
-}
-
 document.querySelector('.skip').addEventListener('click', e => { e.preventDefault(); main.focus() })
 menu.append(icon('menu'))
 menu.addEventListener('click', () => toggleMenu(!nav.classList.contains('open')))
@@ -184,10 +150,9 @@ document.getElementById('controls').append(
     'aria-label': 'Refresh interval', value: settings.get('refresh', '30'), onchange: e => { settings.set('refresh', e.target.value); plan() },
   }, [['0', 'Off'], ['5', '5s'], ['10', '10s'], ['30', '30s'], ['60', '1m'], ['300', '5m']].map(([value, text]) => h('option', { value }, text)))),
   h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Refresh now', title: 'Refresh now', onclick: () => current ? current.refresh() : route() }, icon('refresh')),
-  h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Settings', title: 'Settings', onclick: openSettings }, icon('gear')))
-systemTheme.addEventListener('change', applyTheme)
+  h('button', { type: 'button', class: 'icon-button', 'aria-label': 'Settings', title: 'Settings', onclick: () => openSettings(() => { current?.view.remote ? current.refresh() : current?.draw() }) }, icon('gear')))
 addEventListener('hashchange', route)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) current?.refresh() })
-applyTheme()
+startTheme()
 plan()
 route()

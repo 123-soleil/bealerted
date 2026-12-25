@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,7 +23,8 @@ import (
 
 // Config describes how to reach a server.
 type Config struct {
-	// URL is the address of the server, with a path if it is behind a prefix.
+	// URL is the address of the server, with a path if it is behind a prefix. For a Unix
+	// socket, it is unix:// and its path.
 	URL *url.URL
 	// Timeout is the maximum duration of a request.
 	Timeout time.Duration
@@ -68,6 +70,14 @@ func New(config Config) (*Client, error) {
 		return nil, err
 	}
 	transport.TLSClientConfig = tlsConfig
+	if config.URL != nil && config.URL.Scheme == "unix" {
+		socket := config.URL.Path
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}
+		transport.Proxy = nil
+		config.URL = &url.URL{Scheme: "http", Host: "localhost"}
+	}
 	return &Client{config: config, http: &http.Client{
 		Transport: transport,
 		// A redirection would drop the body and could send secret headers to

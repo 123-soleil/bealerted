@@ -288,7 +288,7 @@ func (p *parser) settings(root *yaml.Node, s *settings, section bool) {
 		"tls_server_config": &tlsNode, "http_server_config": &httpNode, "rate_limit": &limitNode, "basic_auth_users": &s.users,
 	}
 	if section {
-		for _, name := range []string{"allowed_hosts", "listen", "socket", "socket_mode", "config_file"} {
+		for _, name := range addressFields {
 			targets[name] = &other
 		}
 	}

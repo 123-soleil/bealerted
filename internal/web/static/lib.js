@@ -41,6 +41,9 @@ export const settings = {
   },
 }
 
+// The program that serves the page has its name in the address.
+export const program = location.pathname.split('/').at(-2) === 'ba-ui' ? 'bealerted' : location.pathname.split('/').at(-2)
+
 // The addresses are relative, as a proxy may add a prefix. A browser refuses them if the one
 // of the page has a password, so it is left out.
 export async function api(path, options) {
@@ -48,7 +51,7 @@ export async function api(path, options) {
   try {
     response = await fetch(new URL('../' + path, location.origin + location.pathname), options)
   } catch {
-    throw new Error('bealerted does not answer.')
+    throw new Error(program + ' does not answer.')
   }
   const text = await response.text()
   let body = text
@@ -198,3 +201,42 @@ export function confirm(title, text, action, run) {
 }
 
 export const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
+
+// keepFocus returns a function that gives the focus back to the same control, once the content is
+// new: the one with its key, or else at the same place of the same opened line.
+export function keepFocus(content) {
+  const active = document.activeElement
+  if (!active || !content.contains(active)) return () => {}
+  const byKey = key => [...content.querySelectorAll('[data-key]')].find(e => e.dataset.key === key)
+  const controls = area => [...area.querySelectorAll('a[href], button, input, select, textarea, [tabindex]')]
+  const { key } = active.dataset
+  const line = key ? undefined : active.closest('.open')
+  const lineKey = line?.querySelector('[data-key]')?.dataset.key
+  const place = controls(line ?? content).indexOf(active), text = active.textContent
+  return () => {
+    let next = key && byKey(key)
+    if (!key) {
+      const head = lineKey && byKey(lineKey)
+      const all = controls(head?.parentElement ?? content)
+      next = all[place]?.textContent === text ? all[place] : all.find(e => text && e.textContent === text) ?? head
+    }
+    next?.focus({ preventScroll: true })
+  }
+}
+
+// The theme and the time zone
+
+const systemTheme = matchMedia('(prefers-color-scheme: dark)')
+function applyTheme() {
+  const theme = settings.get('theme', 'system')
+  document.documentElement.dataset.theme = theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : theme
+}
+export function startTheme() {
+  systemTheme.addEventListener('change', applyTheme)
+  applyTheme()
+}
+export function openSettings(changed) {
+  dialog('Settings', () => h('div', { class: 'form' },
+    select('Theme', [['system', 'Same as the system'], ['light', 'Light'], ['dark', 'Dark']], settings.get('theme', 'system'), v => { settings.set('theme', v); applyTheme() }),
+    select('Time zone', [['local', 'This browser: ' + Intl.DateTimeFormat().resolvedOptions().timeZone], ['UTC', 'UTC']], settings.get('timezone', 'local'), v => { settings.set('timezone', v); changed() })), 'small')
+}
