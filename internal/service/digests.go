@@ -129,7 +129,7 @@ func (s *Service) digestError(w http.ResponseWriter, name string, err error) {
 		write(w, http.StatusNotFound, err.Error())
 		return
 	}
-	s.log.Error("the digest cannot be written", "digest", logText(name), "error", err)
+	s.log.Error("the digest cannot be written", "digest", logText(name), "error", logText(err.Error()))
 	write(w, http.StatusInternalServerError, err.Error())
 }
 

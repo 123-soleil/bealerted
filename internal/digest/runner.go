@@ -377,7 +377,7 @@ func (r *Runner) SendNow(ctx context.Context, name string) (map[string]Result, e
 		})
 	}
 	wg.Wait()
-	r.options.Log.Info("digest sent by hand", "digest", name, "receiver", one.Receiver)
+	r.options.Log.Info("digest sent by hand", "digest", one.Name, "receiver", one.Receiver)
 	return results, nil
 }
 
