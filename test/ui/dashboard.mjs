@@ -177,6 +177,7 @@ try {
         assert.equal(list.filter(s => s.comment === 'Almost done' && s.status.state === 'active').length, 1)
       }
       await visit('?state=muted')
+      await has('4 alerts in 4 cards')
       await click('1,204 orders wait')
       await click('Show the silence', '.on-server')
       await has('Only one silence.')
