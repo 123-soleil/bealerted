@@ -217,6 +217,11 @@ log_notifications: true
 	for content, want := range map[string]string{
 		"web: {listen: 1, lisen: a}":                                                     `unknown field "lisen" in web`,
 		"web: {config_file: a, basic_auth_users: {a: b}}":                                "basic_auth_users cannot be used with config_file",
+		"web: {allowed_hosts: ['http://a']}":                                             `invalid host "http://a" in allowed_hosts`,
+		"web: {allowed_hosts: ['a:80']}":                                                 "without scheme or port",
+		"web: {allowed_hosts: ['*.a']}":                                                  "invalid host",
+		"web: {allowed_hosts: ['']}":                                                     "invalid host",
+		"web: {allowed_hosts: a}":                                                        "allowed_hosts",
 		"web: {socket_mode: 0660}":                                                       "socket_mode needs socket",
 		"web: {socket: a, socket_mode: rw}":                                              "invalid socket_mode",
 		"web: {socket: a, socket_mode: 1777}":                                            "invalid socket_mode",
