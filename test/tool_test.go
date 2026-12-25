@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -81,7 +82,7 @@ func TestRouteFile(t *testing.T) {
 	}
 	for _, tt := range []struct{ labels, at, expect, wants string }{
 		{"Slow", monday, "ops", "webhook[0], webhook[1]|Route: first route\n|Group: {alertname=\"Slow\"}|after 30s, then at most every 5m, repeated every 4h"},
-		{"Slow team=db", monday, "office,dba", `Route: first route > {team="db"}|Group: {alertname="Slow", team="db"}|after 5s`},
+		{"Slow team=db", monday, "office, dba", `Route: first route > {team="db"}|Group: {alertname="Slow", team="db"}|after 5s`},
 		{"Slow team=db", sunday, "dba", "Muted by the time interval: office"},
 		{"Slow team=db severity=page", sunday, "phone", `first route > {team="db"} > {severity="page"}|repeated every 1h`},
 		{"alertname=Slow team=nobody", monday, "", "Notified: nobody|Channels: none"},
@@ -287,6 +288,16 @@ func TestToolSilences(t *testing.T) {
 	if a, b := read(r, "Later")[0], read(other, "Later")[0]; a.ID == b.ID || !a.StartsAt.Equal(b.StartsAt) || !a.EndsAt.Equal(b.EndsAt) || a.Comment != b.Comment {
 		t.Errorf("copy = %+v, want %+v", b, a)
 	}
+	// A silence that starts later is not the one that must mute now. A server may keep less
+	// precise times.
+	r.write("times.json", strings.ReplaceAll(r.tool("silences", "Later", "--output", "json"), read(r, "Later")[0].StartsAt.Format(time.RFC3339Nano), "2026-01-01T00:00:00Z"))
+	if got := other.tool("import-silences", filepath.Join(r.dir, "times.json")); got != "1 created, 0 changed, 0 already there, 0 over\n" || len(read(other, "Later", "--state", "active")) != 1 {
+		t.Errorf("import an earlier start: %s", got)
+	}
+	r.write("times.json", regexp.MustCompile(`("endsAt": "[^"]*\.\d{3})\d*`).ReplaceAllString(r.tool("silences", "--output", "json"), "$1"))
+	if got := r.tool("import-silences", filepath.Join(r.dir, "times.json")); got != "0 created, 0 changed, 2 already there, 0 over\n" {
+		t.Errorf("import milliseconds: %s", got)
+	}
 	// On the same server, what was changed or ended since comes back.
 	r.tool("update-silence", later, "--comment", "changed")
 	if code, stdout, stderr := baTool("end-silence", "--url", r.url, "unknown", replaced); code != 1 || stdout != "ended: "+replaced+"\n" || !strings.HasPrefix(stderr, "unknown: ") {
@@ -318,6 +329,27 @@ func TestToolStatus(t *testing.T) {
 		code, stdout, stderr := baTool("status", "--url", down.url)
 		return code == 1 && stderr == "" && strings.Contains(stdout, "data sources: 1 of 2 up\n") && strings.Contains(stdout, "\nproblem: the data source b is down: ") && !strings.Contains(stdout, "channels")
 	})
+	// Rules whose alerts and series cannot leave.
+	var broken atomic.Bool
+	broken.Store(true)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if broken.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	defer server.Close()
+	up := newMetrics(t, map[string][]string{"up": {"a"}})
+	stuck := startService(t, source(up.URL)+"alertmanagers: [{name: main, url: '"+server.URL+"'}]\nremote_write: [{name: store, url: '"+server.URL+"/api/v1/write'}]\n", map[string]string{"r.yml": ruleGroup("g", "alert: A, expr: up")})
+	waitFor(t, "failures", func() bool {
+		code, stdout, _ := baTool("status", "--url", stuck.url)
+		return code == 1 && strings.Contains(stdout, "\nproblem: the alerts are not sent to the Alertmanager main: ") && strings.Contains(stdout, "\nproblem: the series are not written to the remote_write store: ")
+	})
+	broken.Store(false)
+	waitFor(t, "success", func() bool {
+		code, stdout, _ := baTool("status", "--url", stuck.url)
+		return code == 0 && !strings.Contains(stdout, "problem")
+	})
+
 	code, stdout, _ := baTool("status", "--output", "json", "--url", down.url)
 	var answer struct {
 		Status      struct{ Rules bool }

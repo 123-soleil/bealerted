@@ -3,26 +3,38 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.7.0 - 2026-12-25
 
-**Before an upgrade:** the commands `check`, `replay`, `test-rules` and `test-receiver` are now
-in a program of their own, `ba-tool`, with the same options. Install the package `ba-utils`, or
+`ba-tool`, the first of the [programs around bealerted](https://bealerted.github.io/docs/programs.html):
+it checks your files, manages the alerts and the silences, and tells who is notified.
+
+**Before an upgrade:** the commands `check`, `replay`, `test-rules` and `test-receiver` of
+`bealerted` are now in `ba-tool`, with the same options. Install the package `ba-utils`, or
 download the archive `ba-utils`, and replace `bealerted check` with `ba-tool check` in your
-scripts. The Docker image has both: add `--entrypoint ba-tool`.
+scripts. The Docker image has both: add `--entrypoint ba-tool`. The configuration does not change,
+and the instances of a cluster can be upgraded one after the other. To go back to 0.6.1, first
+remove `route_simulator` from `features` if you use it.
 
 New:
 
-- `ba-tool`, the first of the [programs that go with bealerted](https://bealerted.github.io/docs/programs.html).
-- `ba-tool` lists and sends alerts (`alerts`, `send-alert`), and manages the silences: `silences`,
-  `add-silence`, `update-silence`, `end-silence`, and `import-silences` to restore them or copy them
-  to another server. These commands also work with an Alertmanager.
+- The package and the archive `ba-utils`, with `ba-tool`. The next programs will be there too, with
+  the same version as bealerted, which never needs them.
+- `ba-tool alerts` lists the current alerts, and `ba-tool send-alert` sends one, or its end.
+- `ba-tool silences`, `add-silence`, `update-silence`, `end-silence`, and `import-silences` to
+  restore the silences or copy them to another server. These commands and those of the alerts also
+  work with an Alertmanager.
 - `ba-tool route` and the page **Routes** of ba-ui tell who would be notified of an alert, and what
   mutes it: a silence, another alert or a time interval. Nothing is sent. With `--config`, the
   command reads the files instead of asking a server, and `--expect` makes it a test for a CI
-  pipeline. The feature `route_simulator` disables it.
-- `ba-tool status` shows the state of bealerted, and fails if a data source, a channel or another
-  instance has a problem.
+  pipeline. The feature `route_simulator` disables it on a server.
+- `ba-tool status` shows the state of bealerted, and fails if a data source, a channel, an
+  Alertmanager, a `remote_write` or another instance has a problem.
 - API: `/api/bealerted/v1/route`, `/api/bealerted/v1/status` and `/api/bealerted/v1/datasources`.
+
+Changed:
+
+- The program `bealerted` is smaller, as it only has the commands `run` and `version`.
+- The menu of ba-ui folds below a width of 1272 pixels, instead of 1184.
 
 ## 0.6.1 - 2026-12-25
 

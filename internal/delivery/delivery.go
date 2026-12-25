@@ -40,6 +40,8 @@ type Counters struct {
 	Dropped atomic.Uint64
 	// Failures counts the requests that failed and are tried again.
 	Failures atomic.Uint64
+	// Failing tells that the last request failed, and that its items still wait.
+	Failing atomic.Bool
 }
 
 // Adopt adds the values of the counters of a previous loop.
@@ -48,6 +50,7 @@ func (c *Counters) Adopt(old *Counters) {
 	c.Refused.Add(old.Refused.Load())
 	c.Dropped.Add(old.Dropped.Load())
 	c.Failures.Add(old.Failures.Load())
+	c.Failing.Store(old.Failing.Load())
 }
 
 // Status describes the deliveries to a server.
@@ -56,12 +59,14 @@ type Status struct {
 	Sent, Refused, Dropped, Failures uint64
 	// Pending is the number of items that wait.
 	Pending int
+	// Failing tells that the last request failed.
+	Failing bool
 }
 
 // Status returns the values of the counters.
 func (c *Counters) Status(name string, pending int) Status {
 	return Status{
-		Name: name, Pending: pending,
+		Name: name, Pending: pending, Failing: c.Failing.Load(),
 		Sent: c.Sent.Load(), Refused: c.Refused.Load(), Dropped: c.Dropped.Load(), Failures: c.Failures.Load(),
 	}
 }
@@ -83,20 +88,19 @@ func (l *Loop) Wake() {
 // queue.
 func (l *Loop) Run(ctx context.Context) {
 	wait := firstRetry
-	failing := false
 	for {
 		sent, err := l.Send(ctx)
 		switch {
 		case sent:
-			if failing {
+			if l.Counters.Failing.Swap(false) {
 				l.Log.Info(l.What + " are sent again")
 			}
-			failing, wait = false, firstRetry
+			wait = firstRetry
 		case ctx.Err() != nil:
 			return
 		case err != nil:
 			l.Log.Error(l.What+" not sent, they will be sent again", "error", err, "retry_in", wait)
-			failing = true
+			l.Counters.Failing.Store(true)
 			l.Counters.Failures.Add(1)
 			timer := time.NewTimer(wait)
 			select {
@@ -106,6 +110,7 @@ func (l *Loop) Run(ctx context.Context) {
 			}
 			wait = min(2*wait, lastRetry)
 		default:
+			l.Counters.Failing.Store(false) // Nothing waits.
 			select {
 			case <-l.wake:
 			case <-ctx.Done():

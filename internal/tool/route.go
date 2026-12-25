@@ -72,6 +72,9 @@ func route(ctx context.Context, c *call) (int, bool) {
 	}
 	if c.set("expect") {
 		want := strings.FieldsFunc(*expected, func(r rune) bool { return r == ',' })
+		for i := range want {
+			want[i] = strings.TrimSpace(want[i])
+		}
 		slices.Sort(want)
 		if got := slices.Sorted(slices.Values(result.Notified)); !slices.Equal(got, slices.Compact(want)) {
 			return c.fail(errors.New(client.Clean(fmt.Sprintf("expected %s, got %s", names(want), names(got)))))
