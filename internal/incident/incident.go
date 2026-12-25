@@ -272,7 +272,7 @@ func (s *service) write(do func(ctx context.Context, r *http.Request, c *Change)
 			fail(w, err)
 			return
 		}
-		s.Log.Info("incident changed", "id", i.ID, "request", r.Pattern, "by", c.Author)
+		s.Log.Info("incident changed", "id", i.ID, "request", r.Pattern, "by", watch.OneLine(c.Author))
 		reply(w, http.StatusOK, i)
 	}
 }
