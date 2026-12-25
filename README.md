@@ -242,6 +242,13 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
   its page: those that had an alert of the same name with at least one other common label. The page tells
   why they are similar, and shows their last message. The alerts of the past are compared up to the
   5000 most recent ones that have these names.
+- A maintenance is planned with a start, an end, and the labels of the alerts to mute. Its silence is
+  created at once in each server that you choose, a bealerted or an Alertmanager, so it works even if
+  `ba-incident` is stopped that day. A change of the maintenance changes the silence, and its end or
+  its cancellation removes it.
+- A server that does not answer gets the silence as soon as it does. If someone ends the silence on
+  the server, it is not created again without you: the page tells it. The metric
+  `ba_incident_failing_maintenance_silences` counts the silences that could not be created or removed.
 - Only one ba-incident at a time can use a database.
 
 ## Fully open source
