@@ -24,8 +24,8 @@ const (
 	// settle is how long the changes are gathered.
 	settle      = time.Second
 	sendTimeout = 30 * time.Second
-	// maxInstances limits those that an alert names.
-	maxInstances = 5
+	// maxNames limits the instances and the vulnerabilities that an alert names.
+	maxNames = 5
 )
 
 // alert is in the format of the API of Alertmanager.
@@ -39,7 +39,7 @@ type alert struct {
 
 // alerts are what the servers are told.
 type alerts struct {
-	// active has the services, and ended the labels.
+	// The keys of active are the services with the reason, and those of ended the labels.
 	active map[string]alert
 	ended  map[string]alert
 }
@@ -51,31 +51,98 @@ func key(labels map[string]string) string {
 	return string(text)
 }
 
-// alert returns the alert of a service, or nil if there is none.
-func (s *Status) alert(service *Service, common map[string]string) *alert {
-	level := service.Levels[s.Size]
-	if s.State != Update || level == "" {
-		return nil
+// update and vulnerability are the reasons of the alerts. The first one has the size as its level.
+const (
+	update        = "update"
+	vulnerability = "vulnerability"
+)
+
+// level returns the most serious level of the alerts of a service, or an empty text.
+func (s *Status) level(levels Levels) string {
+	of := func(reason string, exists bool) int {
+		if i := slices.Index(watch.Levels, levels[reason]); exists && i >= 0 {
+			return i
+		}
+		return len(watch.Levels)
 	}
+	return append(slices.Clone(watch.Levels), "")[min(of(s.Size, s.State == Update), of(vulnerability, len(s.Vulnerabilities) > 0))]
+}
+
+func labels(name, level string, service *Service, common map[string]string) map[string]string {
 	labels := map[string]string{}
 	maps.Copy(labels, common)
 	maps.Copy(labels, service.Labels)
-	maps.Copy(labels, map[string]string{"alertname": "ServiceUpdateAvailable", "service": s.Name, "level": level})
+	maps.Copy(labels, map[string]string{"alertname": name, "service": service.Name, "level": level})
+	return labels
+}
+
+// updateAlert returns the alert about an update, or nil if there is none. It is not known if one
+// of the versions is not.
+func (s *Status) updateAlert(service *Service, common map[string]string) (one *alert, known bool) {
+	level := service.Levels[s.Size]
+	if s.State != Update || level == "" {
+		return nil, s.State != Unknown
+	}
 	oldest := s.Running[0]
 	text := map[string]string{"major": "Major update.", "minor": "Minor update.", "patch": "Patch."}[s.Size]
 	if !s.Latest.PublishedAt.IsZero() {
 		text += " Published on " + s.Latest.PublishedAt.UTC().Format(time.DateOnly) + "."
 	}
 	if names := oldest.Instances; len(names) > 0 {
-		text += " Instances with " + oldest.Version + ": " + strings.Join(names[:min(len(names), maxInstances)], ", ")
-		if more := len(names) - maxInstances; more > 0 {
-			text += fmt.Sprintf(" and %d more", more)
-		}
-		text += "."
+		text += " Instances with " + oldest.Version + ": " + some(names) + "."
 	}
-	return &alert{Labels: labels, Link: s.Latest.Link, Annotations: map[string]string{
+	return &alert{Labels: labels("ServiceUpdateAvailable", level, service, common), Link: s.Latest.Link, Annotations: map[string]string{
 		"summary": fmt.Sprintf("%s: %s can be updated to %s", s.Title, oldest.Version, s.Latest.Version), "description": text,
-	}}
+	}}, true
+}
+
+// vulnerabilityAlert is the same for the known vulnerabilities.
+func (s *Status) vulnerabilityAlert(service *Service, common map[string]string) (one *alert, known bool) {
+	level, all := service.Levels[vulnerability], s.Vulnerabilities
+	if len(all) == 0 || level == "" {
+		return nil, all != nil || service.Vulnerabilities == nil || level == ""
+	}
+	var versions, names, ends []string
+	for _, v := range all {
+		for _, version := range v.Versions {
+			if !slices.Contains(versions, version) {
+				versions = append(versions, version)
+			}
+		}
+		names, ends = append(names, v.ID), append(ends, v.Fixed)
+	}
+	text := all[0].ID
+	if all[0].Summary != "" {
+		text += ": " + all[0].Summary
+	}
+	if len(names) > 1 {
+		text += " Also " + some(names[1:]) + "."
+	}
+	what := "a known vulnerability"
+	if len(all) > 1 {
+		what = fmt.Sprintf("%d known vulnerabilities", len(all))
+	}
+	if all[0].Severity != "" {
+		what += ", " + all[0].Severity
+		if len(all) > 1 {
+			what += " at most"
+		}
+	}
+	if fixed := last(ends); fixed != "" {
+		text += " Fixed in " + fixed + "."
+	}
+	return &alert{Labels: labels("ServiceVulnerable", level, service, common), Link: all[0].Link, Annotations: map[string]string{
+		"summary": fmt.Sprintf("%s: %s has %s", s.Title, some(versions), what), "description": text,
+	}}, true
+}
+
+// some writes the first names of a list.
+func some(names []string) string {
+	text := strings.Join(names[:min(len(names), maxNames)], ", ")
+	if more := len(names) - maxNames; more > 0 {
+		text += fmt.Sprintf(" and %d more", more)
+	}
+	return text
 }
 
 // refresh finds the alerts that start and those that end, and returns what to send. The lock must
@@ -88,30 +155,32 @@ func (i *inventory) refresh(now time.Time) []alert {
 		a.ended[key(one.Labels)] = one
 		delete(a.active, name)
 	}
-	services := map[string]bool{}
+	possible := map[string]bool{}
 	for _, e := range i.entries {
-		name := e.service.Name
-		services[name] = true
 		status := e.status()
-		if status.State == Unknown {
-			continue // Nobody knows whether it is over: it remains as it is.
+		for reason, find := range map[string]func(*Service, map[string]string) (*alert, bool){update: status.updateAlert, vulnerability: status.vulnerabilityAlert} {
+			name := reason + " " + e.service.Name
+			possible[name] = true
+			next, known := find(&e.service, i.config.Labels)
+			if !known {
+				continue // Nobody can tell that it is over: it remains as it is.
+			}
+			before, active := a.active[name]
+			if active && (next == nil || key(next.Labels) != key(before.Labels)) {
+				end(name)
+			}
+			if next == nil {
+				continue
+			}
+			if next.StartsAt = now; active {
+				next.StartsAt = before.StartsAt
+			}
+			a.active[name] = *next
+			delete(a.ended, key(next.Labels))
 		}
-		before, active := a.active[name]
-		next := status.alert(&e.service, i.config.Labels)
-		if active && (next == nil || key(next.Labels) != key(before.Labels)) {
-			end(name)
-		}
-		if next == nil {
-			continue
-		}
-		if next.StartsAt = now; active {
-			next.StartsAt = before.StartsAt
-		}
-		a.active[name] = *next
-		delete(a.ended, key(next.Labels))
 	}
 	for name := range a.active {
-		if !services[name] {
+		if !possible[name] {
 			end(name)
 		}
 	}

@@ -17,6 +17,8 @@ const answers = {
   '/prom/api/v1/query': JSON.stringify({ status: 'success', data: { resultType: 'vector', result: ['3.8.0', '3.9.0', '3.9.0'].map((version, i) => ({ metric: { version, instance: `node-${i}:9090` }, value: [1, '1'] })) } }),
   '/prometheus/latest': '3.9.0',
 }
+const vulnerability = (id, severity, fixed) => ({ id: 'BIT-' + id, aliases: ['CVE-' + id], summary: attack, database_specific: { severity }, affected: [{ package: { ecosystem: 'Bitnami', name: 'any' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '8.0' }, ...(fixed ? [{ fixed }] : [])] }] }] })
+answers['/v1/query'] = JSON.stringify({ vulns: [vulnerability('2026-1', 'High', '8.4.2'), vulnerability('2026-2', 'Critical', '8.4.3'), vulnerability('2026-3', 'Low', '8.4.0')] })
 const projects = http.createServer((request, response) => {
   const answer = answers[request.url.split('?')[0]]
   response.writeHead(answer ? 200 : 503).end(answer)
@@ -26,14 +28,16 @@ const at = `http://127.0.0.1:${projects.address().port}`
 const port = await freePort()
 const service = (name, title, team, more = '') => `  - {name: ${name}, title: ${JSON.stringify(title)}, labels: {team: ${team}}, version: {url: "${at}/${name}"}${more}}\n`
 const latest = name => `, latest: {url: "${at}/${name}/latest"}`
+const safe = ', vulnerabilities: {package: any}'
 const config = path.join(directory, 'ba-inventory.yml')
 fs.writeFileSync(config, `datasources: [{name: main, type: prometheus, url: "${at}/prom"}]
 refresh_interval: 1s
+osv: {url: "${at}"}
 servers: [{name: paris, url: "${at}/paris"}]
 alerts: {major: medium, patch: none}
 services:
-${service('grafana', 'Grafana', 'infra', latest('grafana') + ', link: "https://grafana.example.com"')}${service('postgresql', 'PostgreSQL', 'data', latest('postgresql'))}${service('redis', 'Redis', 'data', latest('redis'))}\
-${service('shop', 'Online shop', 'web')}${service('nginx', 'nginx', 'web', latest('nginx'))}${service('strange', attack, 'web', latest('strange'))}\
+${service('grafana', 'Grafana', 'infra', latest('grafana') + ', link: "https://grafana.example.com"')}${service('postgresql', 'PostgreSQL', 'data', latest('postgresql'))}${service('redis', 'Redis', 'data', latest('redis') + safe)}\
+${service('shop', 'Online shop', 'web')}${service('nginx', 'nginx', 'web', latest('nginx') + safe)}${service('strange', attack, 'web', latest('strange'))}\
   - {name: prometheus, title: Prometheus, labels: {team: infra}, version: {query: prometheus_build_info}, latest: {url: "${at}/prometheus/latest"}}
 web: {listen: "127.0.0.1:${port}"}
 `)
@@ -62,19 +66,29 @@ try {
   await step('the most important updates are first', async () => {
     await until('the versions', async () => (again(), (await rows()).length === 7))
     assert.deepEqual(await rows(), [
-      'PostgreSQL: Major update', 'Grafana: Minor update', 'Prometheus: Minor update', 'Redis: Patch', attack + ': Unknown', 'nginx: Up to date', 'Online shop: Not tracked',
+      'Redis: Vulnerable', 'PostgreSQL: Major update', 'Grafana: Minor update', 'Prometheus: Minor update', attack + ': Unknown', 'nginx: Up to date', 'Online shop: Not tracked',
     ])
     assert.equal(await page.js('document.title'), '(4) ba-inventory')
-    assert.deepEqual(await page.js(`[...document.querySelectorAll('.services tbody tr')].map(r => r.innerText.match(/Alert: (\\w+)/)?.[1] ?? '')`), ['medium', 'low', 'low', '', '', '', ''])
+    assert.deepEqual(await page.js(`[...document.querySelectorAll('.services tbody tr')].map(r => r.innerText.match(/Alert: (\\w+)/)?.[1] ?? '')`), ['high', 'medium', 'low', 'low', '', '', ''])
     await until('the server without alerts', async () => (again(), await page.js(`document.body.innerText.includes('paris does not receive the alerts: HTTP status 503')`)))
     answers['/paris/api/v2/alerts'] = '{}'
     await shot('page')
   })
   await step('the instances of each version', async () => {
-    assert.equal(await page.js(`(() => { const all = [...document.querySelectorAll('details')]; all[1].open = true; return all.map(e => e.textContent).join() })()`), '1 instancenode-0:9090,2 instancesnode-1:9090node-2:9090')
+    assert.equal(await page.js(`(() => { const all = [...document.querySelectorAll('[data-label=Running] details')]; all[1].open = true; return all.map(e => e.textContent).join() })()`), '1 instancenode-0:9090,2 instancesnode-1:9090node-2:9090')
     answers['/shop'] = '4.13.0'
     await until('the next version', async () => (again(), await page.js(`document.body.innerText.includes('4.13.0')`)))
-    assert.deepEqual(await page.js(`[...document.querySelectorAll('details')].map(e => e.open)`), [false, true])
+    assert.deepEqual(await page.js(`[...document.querySelectorAll('[data-label=Running] details')].map(e => e.open)`), [false, true])
+  })
+  await step('the known vulnerabilities', async () => {
+    const cells = await page.js(`[...document.querySelectorAll('[data-label=Vulnerabilities]')].map(e => e.textContent)`)
+    assert.equal(cells[0], `2, up to criticalCVE-2026-2 (critical): ${attack}Fixed in 8.4.3CVE-2026-1 (high): ${attack}Fixed in 8.4.2`)
+    assert.deepEqual(cells.slice(1), ['Not tracked', 'Not tracked', 'Not tracked', 'Not tracked', 'None', 'Not tracked'])
+    assert.equal(await page.js(`document.querySelector('.vulnerabilities a').href`), 'https://osv.dev/vulnerability/BIT-2026-2')
+    assert.deepEqual(await page.js(`[...document.querySelector('.services tbody tr').querySelectorAll('.badge')].map(b => b.innerText)`), ['Vulnerable', 'Patch'])
+    await page.js(`document.querySelector('[data-instances="vulnerabilities redis"]').open = true`)
+    await shot('vulnerabilities')
+    await page.js(`document.querySelector('[data-instances="vulnerabilities redis"]').open = false`)
   })
   await step('the filters', async () => {
     await page.js(`[...document.querySelectorAll('.summary button')].find(b => b.innerText.includes('Minor')).click()`)
@@ -82,7 +96,7 @@ try {
     assert.equal(await page.js('location.hash'), '#/?state=minor')
     await page.js(`document.querySelector('.summary button[aria-pressed=true]').click()`)
     await page.js(`[...document.querySelectorAll('.chip')].find(b => b.innerText === 'team: data').click()`)
-    assert.deepEqual(await rows(), ['PostgreSQL: Major update', 'Redis: Patch'])
+    assert.deepEqual(await rows(), ['Redis: Vulnerable', 'PostgreSQL: Major update'])
     await page.go(`http://127.0.0.1:${port}/ba-inventory/#/?filter=${encodeURIComponent('name=~"g.*"')}`)
     await until('the address', async () => (await rows()).join() === 'Grafana: Minor update')
     await page.js(`location.hash = '#/'`)

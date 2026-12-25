@@ -94,7 +94,7 @@ type Status struct {
 	Size string `json:"size,omitempty"`
 	// Reason tells why the state is unknown.
 	Reason string `json:"reason,omitempty"`
-	// Level is the one of the alert. It is empty without one.
+	// Level is the one of the alert, the most serious one if there are two. It is empty without one.
 	Level string `json:"level,omitempty"`
 	// Running has the oldest version first. It is empty until it is read.
 	Running []Version `json:"running"`
@@ -103,6 +103,10 @@ type Status struct {
 	// those of the last success. The latter is nil if nobody looks for the latest version.
 	RunningCheck Check  `json:"runningCheck"`
 	LatestCheck  *Check `json:"latestCheck,omitempty"`
+	// Vulnerabilities are those of the versions that run. They are nil if nobody looks for them, or
+	// if they are unknown: VulnerabilitiesCheck is then not nil.
+	Vulnerabilities      []Vulnerability `json:"vulnerabilities,omitzero"`
+	VulnerabilitiesCheck *Check          `json:"vulnerabilitiesCheck,omitempty"`
 }
 
 // Check is the result of the last read.
@@ -118,7 +122,9 @@ type entry struct {
 	service               Service
 	running               []Version
 	latest                *Release
+	advisories            []advisory
 	runningRead, lastRead Check
+	advisoriesRead        Check
 }
 
 type inventory struct {
@@ -149,6 +155,7 @@ type clients struct {
 	running, latest map[string]*httpclient.Client
 	datasources     map[string]*datasource.Client
 	gitHub          *gitHub
+	osv             *osv
 	servers         []*watch.Source
 }
 
@@ -184,7 +191,12 @@ func (c *Config) clients(log *slog.Logger) (*clients, error) {
 	if err != nil {
 		errs = append(errs, fmt.Errorf("github: %w", err))
 	}
-	all.gitHub = &gitHub{client: client, repositories: map[string]*repository{}, keep: min(c.RefreshLatest/2, time.Hour)}
+	keep := min(c.RefreshLatest/2, time.Hour)
+	all.gitHub = &gitHub{client: client, cache: newCache[[]gitHubRelease](keep), published: newCache[[]repositoryAdvisory](keep)}
+	if client, err = httpclient.New(c.OSV); err != nil {
+		errs = append(errs, fmt.Errorf("osv: %w", err))
+	}
+	all.osv = &osv{client: client, cache: newCache[[]advisory](keep)}
 	return all, errors.Join(errs...)
 }
 
@@ -213,6 +225,9 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 			if reflect.DeepEqual(old.service.Latest, s.Latest) {
 				e.latest, e.lastRead = old.latest, old.lastRead
 			}
+			if s.Vulnerabilities.same(old.service.Vulnerabilities) {
+				e.advisories, e.advisoriesRead = old.advisories, old.advisoriesRead
+			}
 		}
 		entries[k] = e
 	}
@@ -240,6 +255,12 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 			i.follow(ctx, room, e, &e.lastRead, "the latest version", c.RefreshLatest, min(c.RefreshLatest, retry), func(ctx context.Context) (func(), error) {
 				release, err := clients.readLatest(ctx, &e.service)
 				return func() { e.latest = release }, err
+			})
+		}
+		if v := e.service.Vulnerabilities; v != nil {
+			i.follow(ctx, room, e, &e.advisoriesRead, "the known vulnerabilities", c.RefreshLatest, min(c.RefreshLatest, retry), func(ctx context.Context) (func(), error) {
+				all, err := clients.readVulnerabilities(ctx, v)
+				return func() { e.advisories = all }, err
 			})
 		}
 	}
@@ -331,6 +352,26 @@ func (c *clients) readLatest(ctx context.Context, s *Service) (*Release, error) 
 	return s.Latest.newest(releases)
 }
 
+// readVulnerabilities needs all the sources: with a part of them, a version could look safe.
+func (c *clients) readVulnerabilities(ctx context.Context, v *Vulnerabilities) ([]advisory, error) {
+	var all []advisory
+	if v.Package != "" {
+		known, err := c.osv.read(ctx, v)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, known...)
+	}
+	if v.GitHub != "" {
+		published, err := c.gitHub.advisories(ctx, v.GitHub)
+		if err != nil {
+			return nil, fmt.Errorf("the advisories of the project: %w", err)
+		}
+		all = append(all, v.published(published)...)
+	}
+	return merge(all), nil
+}
+
 // Wait implements program.Service.
 func (i *inventory) Wait() { i.loops.Wait() }
 
@@ -343,6 +384,7 @@ func (e *entry) status() Status {
 	if one.Running == nil {
 		one.Running = []Version{}
 	}
+	e.vulnerable(&one)
 	if s.Latest == nil {
 		one.State = Untracked
 		return one
@@ -357,17 +399,38 @@ func (e *entry) status() Status {
 	}
 	latest, _ := parse(e.latest.Version) // It was chosen because it is one.
 	one.State = Current
-	for k, version := range e.running { // The oldest is the first, unless one is not a version.
-		running, ok := parse(version.Version)
-		if !ok {
-			one.State, one.Size, one.Reason = Unknown, "", fmt.Sprintf("%q cannot be compared", version.Version)
-			break
-		}
-		if k == 0 && running.compare(latest) < 0 {
-			one.State, one.Size = Update, running.size(latest)
-		}
+	if text := e.incomparable(); text != "" {
+		one.State, one.Reason = Unknown, fmt.Sprintf("%q cannot be compared", text)
+		return one
+	}
+	if oldest, _ := parse(e.running[0].Version); oldest.compare(latest) < 0 {
+		one.State, one.Size = Update, oldest.size(latest)
 	}
 	return one
+}
+
+// incomparable returns the first version that runs and is not one, or an empty text.
+func (e *entry) incomparable() string {
+	for _, version := range e.running {
+		if _, ok := parse(version.Version); !ok {
+			return version.Version
+		}
+	}
+	return ""
+}
+
+// vulnerable adds the vulnerabilities to a status, if they are known.
+func (e *entry) vulnerable(one *Status) {
+	v := e.service.Vulnerabilities
+	if v == nil {
+		return
+	}
+	check := e.advisoriesRead
+	one.VulnerabilitiesCheck = &check
+	if len(e.running) == 0 || check.ReadAt.IsZero() || e.incomparable() != "" {
+		return
+	}
+	one.Vulnerabilities = v.vulnerable(e.advisories, e.running)
 }
 
 // render writes the page once for everyone. The lock must be held.
@@ -376,7 +439,7 @@ func (i *inventory) render() {
 	for k, e := range i.entries {
 		view.Services[k] = e.status()
 		if len(i.receivers) > 0 {
-			view.Services[k].Level = e.service.Levels[view.Services[k].Size]
+			view.Services[k].Level = view.Services[k].level(e.service.Levels)
 		}
 	}
 	select {
@@ -433,7 +496,7 @@ func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
 // metrics tells the state of the services, for the rules of anyone.
 type metrics struct {
 	*inventory
-	update, info, up, read, server *prometheus.Desc
+	update, info, up, read, server, vulnerabilities *prometheus.Desc
 }
 
 // Metrics implements program.Service.
@@ -448,12 +511,13 @@ func (i *inventory) Metrics(prefix string) prometheus.Collector {
 		desc("check_up", "Whether the last read of the versions worked.", "check"),
 		desc("check_last_success_timestamp_seconds", "When the versions were read. Zero if they never were.", "check"),
 		prometheus.NewDesc(prefix+"server_up", "Whether the server received the last alerts.", []string{"server"}, nil),
+		desc("vulnerabilities", "Known vulnerabilities of the versions that run, by severity. There is none if they are unknown.", "severity"),
 	}
 }
 
 // Describe implements prometheus.Collector.
 func (m metrics) Describe(descs chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{m.update, m.info, m.up, m.read, m.server} {
+	for _, desc := range []*prometheus.Desc{m.update, m.info, m.up, m.read, m.server, m.vulnerabilities} {
 		descs <- desc
 	}
 }
@@ -504,5 +568,17 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		}
 		check("running", &s.RunningCheck)
 		check("latest", s.LatestCheck)
+		check("vulnerabilities", s.VulnerabilitiesCheck)
+		if s.Vulnerabilities != nil {
+			for _, severity := range append(severities, "") {
+				n := 0
+				for _, one := range s.Vulnerabilities {
+					if one.Severity == severity {
+						n++
+					}
+				}
+				gauge(m.vulnerabilities, float64(n), s.Name, cmp.Or(severity, "unknown"))
+			}
+		}
 	}
 }

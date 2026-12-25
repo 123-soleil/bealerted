@@ -6,11 +6,11 @@ const root = 'api/ba-inventory/v1/'
 // How often the page asks for the changes, in ms.
 const interval = 15000
 
-const names = { major: 'Major update', minor: 'Minor update', patch: 'Patch', unknown: 'Unknown', current: 'Up to date', untracked: 'Not tracked' }
-const colors = { major: 'firing', minor: 'pending', patch: 'ok', unknown: 'error-state', current: 'inactive', untracked: 'muted' }
+const names = { vulnerable: 'Vulnerable', major: 'Major update', minor: 'Minor update', patch: 'Patch', unknown: 'Unknown', current: 'Up to date', untracked: 'Not tracked' }
+const colors = { vulnerable: 'firing', major: 'pending', minor: 'pending', patch: 'ok', unknown: 'error-state', current: 'inactive', untracked: 'muted' }
 const order = Object.keys(names)
-// kind joins the state and the size of the update.
-const kind = s => s.size || s.state
+// kinds are what is told about a service: whether it is vulnerable, and its state or the size of its update.
+const kinds = s => [...(s.vulnerabilities?.length ? ['vulnerable'] : []), s.size || s.state]
 
 const notices = h('div', { role: 'status' }), summary = h('div', { class: 'block summary', role: 'group', 'aria-label': 'Filter by state' })
 const toolbar = h('div', { class: 'block toolbar' }), content = h('div', {})
@@ -52,17 +52,34 @@ function latest(s) {
   ]
 }
 
+// known tells about the vulnerabilities. Those that are unknown are never told as none.
+function known(s) {
+  const check = s.vulnerabilitiesCheck, all = s.vulnerabilities
+  if (!check) return h('small', {}, 'Not tracked')
+  return [
+    all?.length === 0 && h('small', {}, 'None'),
+    all?.length > 0 && h('details', { 'data-instances': 'vulnerabilities ' + s.name },
+      h('summary', { 'data-key': 'vulnerabilities ' + s.name }, `${all.length}${all[0].severity ? (all.length > 1 ? ', up to ' : ', ') + all[0].severity : ''}`),
+      h('ul', { class: 'vulnerabilities' }, all.map(one => h('li', {},
+        /^https?:\/\//i.test(one.link) ? h('a', { href: one.link, rel: 'noreferrer' }, one.id) : one.id, one.severity && ` (${one.severity})`, one.summary && ': ' + one.summary,
+        h('small', {}, [s.running.length > 1 && 'In ' + one.versions.join(', '), one.fixed ? 'Fixed in ' + one.fixed : 'The version with the correction is unknown'].filter(Boolean).join('. ')))))),
+    !all && !check.error && h('small', {}, !check.readAt ? 'Not read yet' : s.running.length === 0 ? 'Unknown without the version that runs' : 'Unknown: a version cannot be compared'),
+    failed(check, check.readAt),
+  ]
+}
+
 const addLabel = (name, value) => {
   const matcher = `${/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) ? name : JSON.stringify(name)}=${JSON.stringify(value)}`
   if (!get('filter').includes(matcher)) set('filter', (get('filter') + ' ' + matcher).trim())
   drawToolbar()
 }
 
-const row = s => h('tr', {},
+const row = (s, vulnerabilities) => h('tr', {},
   h('td', {}, h('span', { class: 'name' }, s.link ? h('a', { href: s.link, rel: 'noreferrer' }, s.title) : s.title), s.title !== s.name && h('small', {}, s.name), s.labels && labelChips(s.labels, addLabel)),
   h('td', { 'data-label': 'Running' }, running(s)),
   h('td', { 'data-label': 'Latest' }, latest(s)),
-  h('td', { 'data-label': 'State' }, badge(names[kind(s)] ?? kind(s), colors[kind(s)]), s.level && h('small', {}, 'Alert: ' + s.level), s.reason && h('small', {}, s.reason)))
+  vulnerabilities && h('td', { 'data-label': 'Vulnerabilities' }, known(s)),
+  h('td', { 'data-label': 'State' }, kinds(s).map(kind => badge(names[kind] ?? kind, colors[kind])), s.level && h('small', {}, 'Alert: ' + s.level), s.reason && h('small', {}, s.reason)))
 
 function draw() {
   const deaf = (data?.servers ?? []).filter(s => s.error)
@@ -74,20 +91,21 @@ function draw() {
   try { matches = labelFilter(get('filter')) } catch (e) { problem = 'Invalid filter: ' + e.message }
   const found = data.services.filter(s => matches({ ...s.labels, name: s.name }, s.title, ...s.running.map(one => one.version), s.latest?.version ?? ''))
   const chosen = get('state')
-  summary.replaceChildren(...order.map(state => [state, found.filter(s => kind(s) === state).length]).filter(([state, n]) => n > 0 || state === chosen).map(([state, n]) =>
+  summary.replaceChildren(...order.map(state => [state, found.filter(s => kinds(s).includes(state)).length]).filter(([state, n]) => n > 0 || state === chosen).map(([state, n]) =>
     h('button', { type: 'button', class: 'figure ' + colors[state], 'aria-pressed': String(state === chosen), 'data-key': state, onclick: () => set('state', state === chosen ? '' : state) },
       h('strong', {}, String(n)), h('span', {}, names[state]))))
-  const shown = found.filter(s => !chosen || kind(s) === chosen).sort((a, b) => order.indexOf(kind(a)) - order.indexOf(kind(b)))
+  const shown = found.filter(s => !chosen || kinds(s).includes(chosen)).sort((a, b) => order.indexOf(kinds(a)[0]) - order.indexOf(kinds(b)[0]))
+  const vulnerabilities = data.services.some(s => s.vulnerabilitiesCheck)
   content.replaceChildren(
     problem ? h('p', { class: 'notice error' }, problem) : '',
     h('p', { class: 'totals' }, shown.length === data.services.length ? count(shown.length, 'service') : `${shown.length} of ${count(data.services.length, 'service')}`),
     shown.length === 0 ? h('div', { class: 'block empty' }, 'No service matches the filters.')
       : h('div', { class: 'block scroll' }, h('table', { class: 'services' },
-        h('thead', {}, h('tr', {}, ['Service', 'Running', 'Latest', 'State'].map(name => h('th', { scope: 'col' }, name)))), h('tbody', {}, shown.map(row)))))
+        h('thead', {}, h('tr', {}, ['Service', 'Running', 'Latest', vulnerabilities && 'Vulnerabilities', 'State'].filter(Boolean).map(name => h('th', { scope: 'col' }, name)))), h('tbody', {}, shown.map(s => row(s, vulnerabilities))))))
   for (const e of content.querySelectorAll('details')) e.open = opened.has(e.dataset.instances)
   giveBack.forEach(f => f())
   document.getElementById('version').textContent = 'ba-inventory ' + data.version
-  const updates = data.services.filter(s => s.state === 'update').length
+  const updates = data.services.filter(s => s.state === 'update' || s.vulnerabilities?.length).length
   document.title = (updates ? `(${updates}) ` : '') + 'ba-inventory'
 }
 
