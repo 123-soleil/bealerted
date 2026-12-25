@@ -112,6 +112,24 @@ func TestClusterDispatch(t *testing.T) {
 			p.first.want(5*time.Minute, "10m30s ops A!,B!: all alerts resolved")
 			p.second.want(time.Hour)
 		},
+		// The end of a silence comes just after the timer of the first one, and just before
+		// that of the second one, which notifies alone.
+		"a change between the timers": func(p pair, fire func(alerts ...string)) {
+			mute := func(g *grouping, muted bool) {
+				g.mu.Lock()
+				defer g.mu.Unlock()
+				g.muted = map[string]bool{"M": muted}
+			}
+			mute(p.first, true)
+			mute(p.second, true)
+			fire("M")
+			time.Sleep(5*time.Minute + 29*time.Second)
+			mute(p.second, false)
+			time.Sleep(2 * time.Second)
+			mute(p.first, false)
+			p.first.want(time.Hour)
+			p.second.want(0, "5m45s ops M: first notification")
+		},
 		// The turn of the second one is when the timer of the first one ends again.
 		"group interval equal to the turn": func(p pair, fire func(alerts ...string)) {
 			for i := range 20 {
@@ -279,6 +297,10 @@ func TestClusterMergeSilences(t *testing.T) {
 	})
 }
 
+// memberTurn is how long each instance waits for the one before it. If it was the group
+// interval, a turn would end when the timer of another instance does: both could notify.
+const memberTurn = 1500 * time.Millisecond
+
 // members are instances that have the same options, except their files.
 type members struct {
 	t      *testing.T
@@ -312,7 +334,7 @@ func (m *members) start(i int) {
 	m.t.Helper()
 	r := m.list[i]
 	options := service.Options{
-		Alertmanager: filepath.Join(r.dir, "am.yml"), Storage: filepath.Join(r.dir, "state"), Peers: m.peers, PeerTimeout: time.Second,
+		Alertmanager: filepath.Join(r.dir, "am.yml"), Storage: filepath.Join(r.dir, "state"), Peers: m.peers, PeerTimeout: memberTurn,
 	}
 	if m.changes != nil {
 		m.changes(i, &options)
@@ -353,7 +375,7 @@ func (m *members) want(want string) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	time.Sleep(time.Duration(len(m.list)) * time.Second)
+	time.Sleep(time.Duration(len(m.list)) * memberTurn)
 	if got := m.server.notified(); got != want {
 		m.t.Errorf("notifications = %s, want %s", got, want)
 		for i, r := range m.list {
