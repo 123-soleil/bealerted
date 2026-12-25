@@ -546,6 +546,9 @@ sudo systemctl enable --now ba-inventory
 sudo usermod -aG bealerted ba-inventory # only to use the Unix socket of bealerted, then restart
 ```
 
+The image `ghcr.io/bealerted/ba-inventory` reads the same file. There is an
+[example for Docker Compose](deploy/docker/ba-inventory.yml).
+
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no
