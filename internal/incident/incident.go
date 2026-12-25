@@ -190,7 +190,12 @@ func (s *service) Handle(mux *http.ServeMux) {
 	mux.Handle("GET "+Path, web.Interface(Path, embedded))
 	mux.HandleFunc("GET "+apiPath+"session", s.session)
 	mux.HandleFunc("GET "+apiPath+"alerts", s.read(s.alerts))
+	mux.HandleFunc("GET "+apiPath+"alerts/similar", s.read(s.similarAlerts))
+	mux.HandleFunc("GET "+apiPath+"similar", s.read(s.similar))
 	mux.HandleFunc("GET "+apiPath+"incidents", s.read(s.list))
+	mux.HandleFunc("GET "+apiPath+"incidents/{id}/similar", s.read(func(ctx context.Context, r *http.Request) (any, error) {
+		return s.store.similarTo(ctx, number(r, "id"))
+	}))
 	mux.HandleFunc("GET "+apiPath+"incidents/{id}", s.read(func(ctx context.Context, r *http.Request) (any, error) {
 		return s.store.get(ctx, number(r, "id"))
 	}))

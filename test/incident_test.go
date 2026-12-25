@@ -119,6 +119,7 @@ func TestIntegrationIncident(t *testing.T) {
 			database := fmt.Sprintf(`{type: %s, address: %q, name: bealerted, username: bealerted, password: bealerted}`, kind, address)
 			testIncident(t, database)
 			testIncidentSend(t, database)
+			testIncidentSimilar(t, database)
 		})
 	}
 }
@@ -373,7 +374,7 @@ accounts: {users: [{name: alice, password_hash: "` + hash + `", role: editor}, {
 	if response, _ := b.logged(nil, "POST", incidentAPI+"incidents", body); response.StatusCode != 401 {
 		t.Errorf("nobody: status %d", response.StatusCode)
 	}
-	for _, path := range []string{"alerts", "incidents", "incidents/1", "session"} {
+	for _, path := range []string{"alerts", "incidents", "incidents/1", "incidents/1/similar", "similar", "alerts/similar", "session"} {
 		if response, _ := b.logged(nil, "GET", incidentAPI+path, ""); response.StatusCode != 401 {
 			t.Errorf("%s: status %d", path, response.StatusCode)
 		}

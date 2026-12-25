@@ -238,6 +238,10 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
 - The incident tells which of its alerts still fire. Its end is your decision: it stays open when all
   of them are over. While a server does not answer, none of its alerts is considered over.
 - The resolved incidents are kept, and can be searched.
+- Similar incidents are suggested for each alert without an incident, when you open an incident, and on
+  its page: those that had an alert of the same name with at least one other common label. The page tells
+  why they are similar, and shows their last message. The alerts of the past are compared up to the
+  5000 most recent ones that have these names.
 - Only one ba-incident at a time can use a database.
 
 ## Fully open source
