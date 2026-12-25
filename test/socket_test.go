@@ -78,6 +78,8 @@ receivers: [{name: a}]
 web:
   listen: 127.0.0.1:0
   socket: b.sock
+  socket_mode: 0660
+  allowed_hosts: [alerts.example.com]
   basic_auth_users: {alice: '`+hashed(t, "hello")+`'}
 `)
 	// A crash left a socket, that nobody uses.
@@ -110,6 +112,13 @@ web:
 		}
 		if got := statusOf(t, c.client, c.address+"/api/v2/alerts", ""); got != 401 {
 			t.Errorf("%s: status %d without password, want 401", name, got)
+		}
+	}
+
+	// All the settings of the section work together.
+	for host, want := range map[string]int{"alerts.example.com": 200, "other.example.com": 403} {
+		if got := statusOf(t, overSocket(path), "http://"+host+"/api/v2/alerts", "alice"); got != want {
+			t.Errorf("%s: status %d, want %d", host, got, want)
 		}
 	}
 
