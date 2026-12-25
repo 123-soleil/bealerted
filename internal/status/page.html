@@ -1,0 +1,32 @@
+{{- define "icon"}}<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="
+{{- if eq . "operational"}}M7 12.5l3.5 3.5L17 9{{else if eq . "degraded"}}M12 6v7.5M12 17v.5{{else if eq . "unavailable"}}M8 8l8 8M16 8l-8 8{{else}}M9 9.5a3 3 0 1 1 4 2.8c-.7.3-1 .8-1 1.7M12 17.4v.4{{end}}"/></svg>{{end -}}
+<!DOCTYPE html>
+<html lang="{{.Language}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{.Page.Title}}</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="status.css">
+  <script type="module" src="status.js"></script>
+  <noscript><meta http-equiv="refresh" content="60"></noscript>
+</head>
+<body>
+  <header><h1>{{.Page.Title}}</h1></header>
+  <p id="lost" role="alert" hidden>{{with around .Texts.Outdated}}{{index . 0}}<time></time>{{index . 1}}{{end}}</p>
+  <div id="summary" role="status"><p class="{{.State}}">{{template "icon" .State}}{{.Summary}}</p></div>
+  <main id="products">
+    <ul>
+    {{- $page := .}}
+    {{- range .Products}}
+      <li>
+        <div><h2>{{.Title}}</h2>{{with .Description}}<p>{{.}}</p>{{end}}</div>
+        <div class="state {{.State}}"><p>{{template "icon" .State}}{{index $page.Names .State}}</p>
+        {{- if not .Since.IsZero}}<p class="since">{{$since := .Since}}{{with around $page.Texts.Since}}{{index . 0}}<time datetime="{{$since.Format "2006-01-02T15:04:05Z07:00"}}">{{$since.Format "2006-01-02 15:04 UTC"}}</time>{{index . 1}}{{end}}</p>{{end}}</div>
+      </li>
+    {{- end}}
+    </ul>
+  </main>
+  <footer><a href="https://bealerted.github.io/">bealerted</a></footer>
+</body>
+</html>
