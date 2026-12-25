@@ -118,7 +118,7 @@ func TestCLITestReceiver(t *testing.T) {
 		"invalid --external-url": append(config, "--external-url", "a", "ops"),
 		"Usage":                  config,
 		"Usage: ":                {"ops"},
-		"Usage: ba-tool":       append(config, "ops", "incidents"),
+		"Usage: ba-tool":         append(config, "ops", "incidents"),
 		"not defined":            append(config, "--unknown", "ops"),
 	} {
 		if code, _, stderr := testReceiver(t, args...); code != 2 || !strings.Contains(stderr, want) {
