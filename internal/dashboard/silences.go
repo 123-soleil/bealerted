@@ -204,8 +204,8 @@ func (d *dashboard) change(one func(ctx context.Context, s *source, c *Change, i
 				results[i].Target = c.Targets[i]
 				id, err := one(ctx, s, &c, c.Targets[i].ID)
 				if err != nil {
-					results[i].Error = err.Error()
-					d.log.Warn("silence not changed", "server", s.server.Name, "id", oneLine(c.Targets[i].ID), "by", oneLine(c.CreatedBy), "error", err)
+					results[i].Error = oneLine(err.Error())
+					d.log.Warn("silence not changed", "server", s.server.Name, "id", oneLine(c.Targets[i].ID), "by", oneLine(c.CreatedBy), "error", results[i].Error)
 					return
 				}
 				results[i].ID = id
