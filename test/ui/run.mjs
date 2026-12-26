@@ -433,7 +433,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
       const broken = `http://127.0.0.1:${server.address().port}`
       const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: db}]}
-receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, fallback: later, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
 `))
       await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"A"}},{"labels":{"alertname":"B","team":"db"}}]' })
       for (let i = 0; i < 100 && requests < 2; i++) await sleep(50)
@@ -456,6 +456,7 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       await has('sent later')
       await has('Kept for 30d.')
       assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
+      await has('If a channel fails: later')
       await shot('notifiers-error')
       for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {
         await fill(label, value)
@@ -469,6 +470,8 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [e.querySelectorAll('.bar').length, e.querySelector('.bar-name').innerText])`), [[1, 'ops'], [1, 'db'], [0, 'later']])
       await page.js(`document.querySelector('.notifications li a').click()`)
       await has('Receivers: 1 / 4')
+      await visit(notifiers, 'routes?labels=team%3D%22db%22')
+      await has('If a channel fails')
     },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')

@@ -60,9 +60,11 @@ func (c email) prepare(m *message) (attempt, error) {
 	}, nil
 }
 
+const defaultSubject = `{{ template "email.default.subject" . }}`
+
 // content writes the headers and the texts.
 func (c email) content(m *message) ([]byte, error) {
-	headers := map[string]string{"Subject": `{{ template "email.default.subject" . }}`, "To": c.To, "From": c.From}
+	headers := map[string]string{"Subject": defaultSubject, "To": c.To, "From": c.From}
 	maps.Copy(headers, c.Headers)
 	buffer := &bytes.Buffer{}
 	add := func(name, value string) { _, _ = fmt.Fprintf(buffer, "%s: %s\r\n", name, value) }

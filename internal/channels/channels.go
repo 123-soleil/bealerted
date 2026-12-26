@@ -191,6 +191,13 @@ func (s *Set) Send(ctx context.Context, n dispatch.Notification) error {
 		return errors.New("unknown channel")
 	}
 	log := s.log.With("receiver", key.receiver, "channel", key.channel, "group", n.GroupKey)
+	if n.FallbackFor != "" {
+		log = log.With("fallback_for", n.FallbackFor)
+		var err error
+		if channel, n, err = s.asFallback(channel, n); err != nil {
+			return err
+		}
+	}
 	attempts, problem, err := channel.deliver(ctx, newMessage(s.template, n, log))
 	switch {
 	case err == nil:

@@ -23,7 +23,7 @@ export default {
   draw(page, status) {
     const state = page.get('state'), words = page.get('search').toLowerCase().split(/\s+/).filter(Boolean)
     const kept = status.receivers.filter(r => {
-      const all = [r.name, ...r.channels.flatMap(c => [c.name, c.lastError])].join('\n').toLowerCase()
+      const all = [r.name, r.fallback ?? '', ...r.channels.flatMap(c => [c.name, c.lastError])].join('\n').toLowerCase()
       return (!state || stateOf(r) === state) && words.every(word => all.includes(word))
     })
     const failing = status.receivers.flatMap(inError).length, channels = status.receivers.flatMap(r => r.channels).length
@@ -46,6 +46,7 @@ function receiverItem(page, status, r) {
   return h('div', { class: 'block source ' + states[state] }, fold(page, 'receiver ' + r.name, {
     state: states[state],
     name: [r.name, h('small', {}, r.channels.length ? r.channels.map(c => c.name).join(', ') : 'No channel: its alerts are not notified'),
+      r.fallback && h('small', {}, 'If a channel fails: ' + r.fallback),
       failing.map(c => h('small', { class: 'failure' }, `${c.name}: ${c.lastError}`))],
     badges: [r.channels.length > 0 && h('span', {}, count(r.channels.length, 'channel')),
       shown && badge(failing.length ? `in error: ${failing.length}` : titles[state], states[state])],

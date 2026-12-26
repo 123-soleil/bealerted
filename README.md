@@ -806,6 +806,26 @@ format of Alertmanager: copy them from your file. Or give this file as it is, al
 the configuration, whose content has priority. Try it first next to your Alertmanager:
 `--log-notifications` logs the notifications instead of sending them.
 
+A receiver can also name another one, used only when one of its channels fails, as the server is
+down or refuses the message:
+
+```yaml
+receivers:
+  - name: team
+    fallback: phone
+    slack_configs: [{api_url: https://hooks.slack.com/services/..., channel: "#alerts"}]
+  - name: phone
+    sms_configs: [{freemobile: {user: "12345678", password_file: sms.key}}]
+```
+
+- The fallback is used at once if the message is refused, and after one minute of failed attempts
+  otherwise. The first receiver is still tried, so that both may get the alert.
+- Its message starts with `[Fallback for team]`, even with your own texts. A webhook has the label
+  `fallback_for` in `routeLabels`, which is `.RouteLabels.fallback_for` in a template.
+- When the first receiver works again, the fallback is only told that the alerts it knows are over.
+- A fallback may have its own. `ba-tool check` refuses a loop. This is not an escalation: nothing
+  happens if nobody answers.
+
 ```sh
 ba-tool check --alertmanager-config alertmanager.yml
 bealerted run --alertmanager-config alertmanager.yml --log-notifications
