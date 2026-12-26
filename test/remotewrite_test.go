@@ -168,7 +168,7 @@ func (f *fakeStorage) all() [][]string {
 	return slices.Clone(f.requests)
 }
 
-func newWriter(t *testing.T, log *slog.Logger, addresses ...string) *remotewrite.Writer {
+func newWriter(t testing.TB, log *slog.Logger, addresses ...string) *remotewrite.Writer {
 	t.Helper()
 	var configs []remotewrite.Config
 	for i, address := range addresses {
@@ -274,7 +274,13 @@ func TestRemoteWriteQueue(t *testing.T) {
 			many[i] = series("m", 0)
 		}
 		w.Write(series("first", 1), series("second", 2))
+		many[0] = series("oldest", 0)
+		many[1] = series("kept", 1)
 		w.Write(many...)
+		w.Write(series("newest", 2))
+		if got := w.Status()[0]; got.Pending != len(many) || got.Dropped != 3 {
+			t.Fatalf("full queue: %+v", got)
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		var wg sync.WaitGroup
 		wg.Go(func() { w.Run(ctx) })
@@ -284,8 +290,13 @@ func TestRemoteWriteQueue(t *testing.T) {
 		}
 		cancel()
 		wg.Wait()
-		if storage.count() != 40 || strings.Contains(storage.all()[0][0], "first") || !strings.Contains(logs.String(), "count=2") {
-			t.Errorf("%d requests, first series = %s, logs = %s", storage.count(), storage.all()[0][0], &logs)
+		requests := storage.all()
+		if len(requests) != 40 || !strings.Contains(logs.String(), "count=2") {
+			t.Fatalf("%d requests, logs = %s", len(requests), &logs)
+		}
+		last := requests[len(requests)-1]
+		if !strings.HasPrefix(requests[0][0], "kept{") || !strings.HasPrefix(last[len(last)-1], "newest{") {
+			t.Errorf("unexpected queue order: first %s, last %s", requests[0][0], last[len(last)-1])
 		}
 	})
 }
@@ -678,5 +689,22 @@ func TestAlertRestoreSharedName(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func BenchmarkRemoteWriteFullQueue(b *testing.B) {
+	w := newWriter(b, slog.New(slog.DiscardHandler), "http://localhost/w")
+	one := series("m", 1)
+	many := make([]remotewrite.Series, 200_000)
+	for i := range many {
+		many[i] = one
+	}
+	w.Write(many...)
+	b.ReportAllocs()
+	for b.Loop() {
+		w.Write(one)
+	}
+	if got := w.Status()[0]; got.Pending != len(many) || got.Dropped != uint64(b.N) {
+		b.Fatalf("queue after %d writes: %+v", b.N, got)
 	}
 }
