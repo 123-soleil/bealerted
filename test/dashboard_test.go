@@ -796,3 +796,18 @@ func TestDashboardSilenceCluster(t *testing.T) {
 		t.Errorf("silences = %+v", s)
 	}
 }
+
+func TestDashboardPendingSilences(t *testing.T) {
+	a, b, c := newFakeServer(t, "[]"), newFakeServer(t, "[]"), newFakeServer(t, "[]")
+	first := `[{"id":"one","startsAt":"2035-01-01T10:00:00Z","endsAt":"2035-01-01T12:00:00Z","status":{"state":"pending"},"matchers":[{"name":"team","value":"db"}]}]`
+	second := strings.Replace(first, "10:00", "11:00", 1)
+	a.silences.Store(&first)
+	b.silences.Store(&second)
+	c.silences.Store(&first)
+	board := startBoard(t, `servers: [{name: a, url: "`+a.URL+`/prefix"}, {name: b, url: "`+b.URL+`/prefix"}, {name: c, url: "`+c.URL+`/prefix"}]`)
+	waitFor(t, "all servers", func() bool { return board.states() == "a=up b=up c=up" })
+	got := board.page().Silences
+	if len(got) != 2 || got[0].StartsAt.Equal(got[1].StartsAt) || len(got[0].Targets) != 2 || len(got[1].Targets) != 1 {
+		t.Errorf("expected separate pending windows, got %d silences", len(got))
+	}
+}
