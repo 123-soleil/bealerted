@@ -159,6 +159,13 @@ func TestDashboardIncidents(t *testing.T) {
 	if got := b.openIncidents(); got != "#3 New: 1" { // Nothing tells that they are over.
 		t.Errorf("during an outage: %s", got)
 	}
+	reload(accounts + servers + "read_only: true\n" + section("board", "one"))
+	waitFor(t, "reload during an outage", func() bool { return b.page().ReadOnly && b.page().Incidents.Error != "" })
+	if got := b.openIncidents(); got != "#3 New: 1" {
+		t.Errorf("after reload during an outage: %s", got)
+	}
+	reload(accounts + servers + section("board", "one"))
+	waitFor(t, "writable again", func() bool { return !b.page().ReadOnly && b.page().Incidents.Error != "" })
 	if got := b.newIncident(last); !strings.HasPrefix(got, "502 ") || strings.Contains(got, "nobody knows") {
 		t.Errorf("during an outage: %s", got) // It is certain: there was no connection.
 	}
