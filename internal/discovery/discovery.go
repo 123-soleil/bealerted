@@ -337,7 +337,7 @@ func (c *Config) target(found labels) (*url.URL, error) {
 	}
 	path = set[c.PathLabel]
 	if c.PathLabel == AlertsPath {
-		path = strings.TrimSuffix(path, alertsAPI)
+		path = strings.TrimSuffix(strings.TrimRight(path, "/"), alertsAPI)
 	}
 	if path = strings.Trim(path, "/"); path != "" {
 		path = "/" + path
