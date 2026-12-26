@@ -94,13 +94,12 @@ inventory_configuration() { # <address of bealerted> <the same one for its versi
 inventory_shows() { grep -qF "$1" <<<"$(curl -fsS --max-time 5 "$INVENTORY/api/ba-inventory/v1/services")"; }
 # ba-action
 ACTION=http://127.0.0.1:18887
-action_configuration() { # <address of bealerted>
-	printf 'servers: [{name: main, url: "%s"}]\nrefresh_interval: 1s\nalerts: {level: none}\nactions:\n' "$1"
-	action slow Here /usr/local/bin/ba-action-slow
-	action restart Restart '/usr/bin/systemctl, restart, worker.service'
-	action forbidden Forbidden '/usr/bin/systemctl, --no-ask-password, restart, other.service'
-	action sudo Sudo '/usr/bin/sudo, -n, /usr/bin/true'
+action_configuration() { # <address of bealerted> <actions>
+	printf 'servers: [{name: main, url: "%s"}]\nrefresh_interval: 1s\nalerts: {level: none}\nactions:\n%s\n' "$1" "$2"
 	printf 'web: {listen: "127.0.0.1:18887"%s}\n' "${ACTION_SOCKET:+, socket: $ACTION_SOCKET}"
+}
+slow_script() { # It must not be stopped in the middle, nor run twice.
+	printf '#!/bin/sh\necho start >>/var/lib/ba-action/slow\nsleep 5\necho end >>/var/lib/ba-action/slow\n'
 }
 action() { # <name> <title> <command>
 	printf '  - {name: %s, title: %s, when: [{matchers: [alertname=Muted], muted: true}], command: [%s]}\n' "$1" "$2" "$3"

@@ -1,0 +1,38 @@
+# ba-action with Docker Compose. Put ba-action.yml in the directory action, readable by the user 65532
+# of the image, with your actions and:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]
+#   web: {listen: ":8886"}   # the default only listens inside the container
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-action.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-action.yml up -d
+
+services:
+  ba-action:
+    # It has no shell: for the actions with a command, the README tells how to build your own image.
+    image: ghcr.io/bealerted/ba-action:latest # better: an exact version
+    restart: unless-stopped
+    # Without accounts in the configuration, whoever reaches this port sees the actions and the
+    # output of the commands.
+    ports: ["127.0.0.1:8886:8886"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced. The file of
+      # a token can be there too.
+      - ./action:/etc/ba-action:ro
+      # The runs: without them, an action could run again after a restart.
+      - action:/var/lib/ba-action
+    # tmpfs: [/tmp] # if a command needs it
+    init: true # it cleans up what the commands leave behind
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # A stop waits for the end of the commands. More if the timeout of an action is longer.
+    stop_grace_period: 5m
+
+volumes:
+  action:

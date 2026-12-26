@@ -638,10 +638,26 @@ polkit.addRule(function (action, subject) {
 });
 ```
 
-- To write elsewhere, run `sudo systemctl edit ba-action` and add `[Service]` and `ReadWritePaths=/srv/shop`,
+The image `ghcr.io/bealerted/ba-action` reads the same file, and keeps the runs in the volume
+`/var/lib/ba-action`. There is an [example for Docker Compose](deploy/docker/ba-action.yml). It has no shell
+and no other program: it is enough for the requests. For the commands, build your own image, with what they need:
+
+```dockerfile
+FROM docker.io/library/alpine:3
+RUN apk add --no-cache ca-certificates curl
+COPY --from=ghcr.io/bealerted/ba-action:latest /usr/bin/ba-action /usr/bin/
+COPY --from=ghcr.io/bealerted/ba-action:latest --chown=65532:65532 /var/lib/ba-action /var/lib/ba-action
+COPY --chmod=0755 restart-worker /usr/local/bin/
+USER 65532:65532
+WORKDIR /var/lib/ba-action
+ENTRYPOINT ["/usr/bin/ba-action"]
+CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
+```
+
+- With systemd, to write elsewhere, run `sudo systemctl edit ba-action` and add `[Service]` and `ReadWritePaths=/srv/shop`,
   then restart it.
 - A stop or an upgrade waits for the end of the commands that run, up to 5 minutes. After it, they are
-  killed: for longer ones, set `TimeoutStopSec` in the same way.
+  killed: for longer ones, set `TimeoutStopSec` in the same way, or `stop_grace_period` in Docker Compose.
 - The actions are only declared in the file. The page shows them, with their conditions and their last runs.
 - If a server or a data source does not answer, or only in part, its conditions are `Unknown`, and nothing runs.
 - An alert that is silenced or inhibited does not count, as someone knows about it: `muted: true` next to

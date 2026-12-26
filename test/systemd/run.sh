@@ -160,9 +160,15 @@ systemctl daemon-reload
 systemctl start worker other
 worker=$(systemctl show -p MainPID --value worker)
 other=$(systemctl show -p MainPID --value other)
-printf '#!/bin/sh\necho start >>/var/lib/ba-action/slow\nsleep 5\necho end >>/var/lib/ba-action/slow\n' >/usr/local/bin/ba-action-slow
+slow_script >/usr/local/bin/ba-action-slow
 chmod 0755 /usr/local/bin/ba-action-slow
-action_configuration "unix://$SOCKET" >"$WORK/ba-action.yml"
+actions=$(
+	action slow Here /usr/local/bin/ba-action-slow
+	action restart Restart '/usr/bin/systemctl, restart, worker.service'
+	action forbidden Forbidden '/usr/bin/systemctl, --no-ask-password, restart, other.service'
+	action sudo Sudo '/usr/bin/sudo, -n, /usr/bin/true'
+)
+action_configuration "unix://$SOCKET" "$actions" >"$WORK/ba-action.yml"
 install -m 0640 -g ba-action "$WORK/ba-action.yml" /etc/ba-action/ba-action.yml
 usermod -aG bealerted ba-action # For the socket of bealerted.
 systemctl enable --now ba-action
