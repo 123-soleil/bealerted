@@ -157,7 +157,7 @@ func (p Program[C]) prepare(path string, log *slog.Logger) (C, *webconfig.Web, e
 	if err == nil && c.Accounts() != nil && protection.Users() > 0 {
 		err = fmt.Errorf("%s: accounts cannot be used with basic_auth_users: move these users to accounts", path)
 	}
-	if guarded, ok := any(c).(Guarded); ok && c.Accounts() == nil && protection.Users() == 0 {
+	if guarded, ok := any(c).(Guarded); ok && err == nil && c.Accounts() == nil && protection.Users() == 0 {
 		if problem := guarded.NeedsUsers(); problem != nil {
 			err = errors.Join(err, fmt.Errorf("%s: %w", path, problem))
 		}

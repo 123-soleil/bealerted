@@ -149,6 +149,8 @@ type Request struct {
 	Headers []document.Header
 	// MaxResponse limits the memory used by the response, in bytes.
 	MaxResponse int64
+	// NoBody reads the response until its end, but does not keep it: its size does not matter.
+	NoBody bool
 	// Once is for a request that must not be sent twice, even when the connection is cut
 	// before the answer.
 	Once bool
@@ -194,6 +196,12 @@ func (c *Client) Do(ctx context.Context, r Request) (*Response, error) {
 		return nil, c.explain(ctx, err, timeout)
 	}
 	defer func() { _ = response.Body.Close() }()
+	if r.NoBody {
+		if _, err := io.Copy(io.Discard, response.Body); err != nil {
+			return nil, c.explain(ctx, err, timeout)
+		}
+		return &Response{StatusCode: response.StatusCode, Status: response.Status, Header: response.Header}, nil
+	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, r.MaxResponse+1))
 	if err != nil {
 		return nil, c.explain(ctx, err, timeout)
@@ -234,7 +242,10 @@ func (c *Client) request(ctx context.Context, r Request) (*http.Request, error) 
 	if r.ContentType != "" {
 		request.Header.Set("Content-Type", r.ContentType)
 	}
-	if !r.Once {
+	if r.Once {
+		// Otherwise net/http sends a GET again when a connection that it uses again is cut.
+		request.Close = true
+	} else {
 		// Not sent, but tells net/http that the request can be sent again when the
 		// server has closed an idle connection.
 		request.Header["Idempotency-Key"] = []string{}

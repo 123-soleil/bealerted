@@ -49,16 +49,33 @@ func (c *Condition) status() ConditionStatus {
 	return ConditionStatus{Kind: "alert", Text: strings.Join(texts, ", "), State: Unsure}
 }
 
-// evaluate looks at all the conditions, and adds what it finds to the input.
-func (a *Action) evaluate(ctx context.Context, state watch.State, sources map[string]*datasource.Client, interval time.Duration) (all []ConditionStatus, together string, in input) {
+// asked is the answer of a data source to a condition. It is empty for a condition on the alerts.
+type asked struct {
+	status  ConditionStatus
+	queries []inputQuery
+}
+
+// query asks the data sources, which can take a while.
+func (a *Action) query(ctx context.Context, sources map[string]*datasource.Client, interval time.Duration) []asked {
+	all := make([]asked, len(a.When))
+	for i := range a.When {
+		if c := &a.When[i]; c.Query != "" {
+			all[i] = c.ask(ctx, sources[c.Datasource], interval)
+		}
+	}
+	return all
+}
+
+// evaluate looks at all the conditions: the answers of the data sources, and the alerts of now.
+func (a *Action) evaluate(answers []asked, state watch.State) (all []ConditionStatus, together string, in input) {
 	in = input{Action: a.Name, Time: time.Now().UTC(), Alerts: []inputAlert{}, Queries: []inputQuery{}}
 	together = Met
 	for i := range a.When {
-		c := &a.When[i]
-		one := c.status()
+		c, one := &a.When[i], answers[i].status
 		if c.Query != "" {
-			c.ask(ctx, &one, &in, sources[c.Datasource], interval)
+			in.Queries = append(in.Queries, answers[i].queries...)
 		} else {
+			one = c.status()
 			c.look(&one, &in, state)
 		}
 		all = append(all, one)
@@ -103,31 +120,36 @@ func (c *Condition) look(one *ConditionStatus, in *input, state watch.State) {
 }
 
 // ask sends the query. As in a rule, each series that it finds counts, whatever its value.
-func (c *Condition) ask(ctx context.Context, one *ConditionStatus, in *input, client *datasource.Client, interval time.Duration) {
+func (c *Condition) ask(ctx context.Context, client *datasource.Client, interval time.Duration) asked {
+	one := asked{status: c.status()}
 	result, err := client.Query(ctx, datasource.Query{Expr: c.Query, Time: time.Now(), Interval: interval})
 	switch {
 	case err != nil:
-		one.Detail = watch.OneLine(err.Error())
-		return
+		one.status.Detail = watch.OneLine(err.Error())
+		return one
 	case result.Partial:
-		one.Detail = "the answer of the data source is partial"
-		return
+		one.status.Detail = "the answer of the data source is partial"
+		return one
+	case len(result.Warnings) > 0: // Thanos tells in this way that its answer is partial.
+		one.status.Detail = "the data source has a warning: " + watch.OneLine(some(result.Warnings))
+		return one
 	case len(result.Samples) == 0:
-		one.State = Unmet
-		return
+		one.status.State = Unmet
+		return one
 	}
-	asked := inputQuery{Query: c.Query}
+	found := inputQuery{Query: c.Query}
 	var values []string
 	for _, sample := range result.Samples {
 		value := strconv.FormatFloat(sample.Value, 'g', -1, 64)
-		asked.Series = append(asked.Series, inputSeries{sample.Labels, value})
+		found.Series = append(found.Series, inputSeries{sample.Labels, value})
 		if instance := sample.Labels["instance"]; instance != "" {
 			value += " (" + instance + ")"
 		}
 		values = append(values, watch.OneLine(value))
 	}
-	in.Queries = append(in.Queries, asked)
-	one.State, one.Detail = Met, some(values)
+	one.queries = []inputQuery{found}
+	one.status.State, one.status.Detail = Met, some(values)
+	return one
 }
 
 // some writes the first texts of a list.

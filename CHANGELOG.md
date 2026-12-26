@@ -3,13 +3,29 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.13.0 - 2026-12-26
 
-- `ba-action`, in development: it runs a command, or sends an HTTP request, when alerts and metrics meet
-  all your conditions. The number of runs is limited, and an alert tells when an action did not help. An action can
-  wait for the approval of someone, on its page, on the one of `ba-dashboard`, or in the incidents of
-  `ba-incident` that have similar alerts, with their new setting `actions`. It is in
-  the package `ba-utils`, with a systemd service, and has a Docker image.
+`ba-action`, the seventh of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html), and the last one planned:
+your own actions, when alerts and metrics meet several conditions.
+
+An upgrade needs nothing: the configurations and the stored data do not change, and the instances of
+a cluster can be upgraded one after the other. bealerted never needs `ba-action`, whose service does
+not start by itself.
+
+New:
+
+- [`ba-action`](https://bealerted.github.io/docs/ba-action.html) runs a command, or sends an HTTP
+  request, when alerts and metrics meet all your conditions. Its actions are only in its configuration.
+- An action runs once by default, and never without end. If a server or a data source does not answer,
+  nothing runs.
+- An alert tells when an action failed, or did not help.
+- An action can wait for the approval of someone, which only covers what they saw. `dry_run` only tells what would have run.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-action`. The image has no shell: to run your commands, build your own from it.
+- `ba-dashboard` and `ba-incident`: with the new setting `actions`, people can approve the runs of
+  `ba-action` there. An incident only shows those that have an alert similar to its own ones. To go
+  back to 0.12.0, remove this setting first.
 
 ## 0.12.0 - 2026-12-26
 

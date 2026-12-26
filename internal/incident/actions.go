@@ -74,19 +74,24 @@ func (s *service) actionsOf(i *Incident) Actions {
 	return found
 }
 
-func (s *service) readActions(ctx context.Context, r *http.Request) (any, error) {
-	if len(s.actions.View().Waiting) == 0 { // Almost always: the database is not needed.
-		return s.actionsOf(&Incident{}), nil
+func (s *service) readActions(w http.ResponseWriter, r *http.Request) {
+	if len(s.actions.View().Waiting) == 0 { // Almost always: the database is not needed, and says nothing of its state.
+		reply(w, http.StatusOK, s.actionsOf(&Incident{}))
+		return
 	}
-	i, err := s.store.get(ctx, number(r, "id"))
-	if err != nil {
-		return nil, err
-	}
-	return s.actionsOf(&i), nil
+	s.read(func(ctx context.Context, r *http.Request) (any, error) {
+		i, err := s.store.get(ctx, number(r, "id"))
+		if err != nil {
+			return nil, err
+		}
+		return s.actionsOf(&i), nil
+	})(w, r)
 }
 
 // answerAction gives an answer to ba-action, then writes it in the log of the incident.
 func (s *service) answerAction(w http.ResponseWriter, r *http.Request) {
+	s.loop.Add(1) // A stop waits for the log to have the answer.
+	defer s.loop.Done()
 	who := accounts.From(r)
 	if !who.Editor || who.Name == "" { // ba-action must know who it is.
 		fail(w, refusal{http.StatusForbidden, "your account can only read"})
@@ -119,12 +124,14 @@ func (s *service) answerAction(w http.ResponseWriter, r *http.Request) {
 	}
 	problem := s.actions.Answer(ctx, answer.Server, answer.ID, answer.Approve, who.Name)
 	if problem != nil {
-		s.Log.Warn("the answer is not given", "incident", id, "ba-action", watch.OneLine(answer.Server), "by", watch.OneLine(who.Name), "error", watch.OneLine(problem.Error()))
+		s.Log.Warn("the answer is not given", "incident", id, "ba-action", watch.OneLine(answer.Server), "decision", kind, "by", watch.OneLine(who.Name), "error", watch.OneLine(problem.Error()))
 		if !errors.Is(problem, approval.ErrLost) {
 			fail(w, refusal{http.StatusBadGateway, problem.Error()})
 			return
 		}
 		kind = actionUnknown
+	} else {
+		s.Log.Info("the answer is given", "incident", id, "ba-action", watch.OneLine(answer.Server), "decision", kind, "by", watch.OneLine(who.Name))
 	}
 	err = s.use(ctx, func(ctx context.Context) error {
 		if err := s.store.change(ctx, id, func(q querier, _ Incident, now int64) error {
@@ -136,12 +143,13 @@ func (s *service) answerAction(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	switch {
+	case problem != nil && err != nil:
+		fail(w, refusal{http.StatusBadGateway, problem.Error() + ". The database no longer answers either: the log of the incident may not have it"})
 	case problem != nil:
 		fail(w, refusal{http.StatusBadGateway, problem.Error()})
 	case err != nil:
 		fail(w, refusal{http.StatusServiceUnavailable, "ba-action has your answer, but the database no longer answers: the log of the incident may not have it"})
 	default:
-		s.Log.Info("the answer is given", "incident", id, "ba-action", watch.OneLine(answer.Server), "decision", kind, "by", watch.OneLine(who.Name))
 		reply(w, http.StatusOK, i)
 	}
 }

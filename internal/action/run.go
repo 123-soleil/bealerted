@@ -23,8 +23,7 @@ const (
 	// maxOutput is what is kept of the output of a command: its end.
 	maxOutput = 4 << 10
 	// grace is what a command has to stop by itself, after its timeout.
-	grace       = 5 * time.Second
-	maxResponse = 1 << 20
+	grace = 5 * time.Second
 )
 
 // Results of a run.
@@ -111,21 +110,33 @@ func (a *Action) command(in []byte) outcome {
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGTERM) }
 	command.WaitDelay = grace
 	err = command.Run()
+	if err == nil || errors.Is(err, exec.ErrWaitDelay) { // A program that it left behind still has its output.
+		return outcome{Success, "exit code 0", output.text()}
+	}
 	late := ctx.Err() != nil
 	if late && command.Process != nil {
-		_ = syscall.Kill(-command.Process.Pid, syscall.SIGKILL) // Those that ignored the first signal.
+		stopGroup(ctx, command.Process.Pid)
 	}
 	text := output.text()
-	switch {
-	case err == nil || errors.Is(err, exec.ErrWaitDelay) && !late: // A program that it left behind still has its output.
-		return outcome{Success, "exit code 0", text}
-	case late:
+	if late {
 		return outcome{Failed, fmt.Sprintf("stopped after %s: it was not over", a.Timeout), text}
 	}
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 		return outcome{Failed, exit.String(), text}
 	}
 	return outcome{Failed, err.Error(), text}
+}
+
+// stopGroup waits for the programs that received the first signal, then kills those that ignored it.
+func stopGroup(ctx context.Context, group int) {
+	limit, _ := ctx.Deadline()
+	for time.Now().Before(limit.Add(grace)) {
+		if syscall.Kill(-group, 0) != nil { // They are all over.
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	_ = syscall.Kill(-group, syscall.SIGKILL)
 }
 
 // tail keeps the end of what it receives.
@@ -160,7 +171,7 @@ func (r *Request) send(client *httpclient.Client, body []byte) outcome {
 	// Once there is a connection, nobody knows what the server received.
 	var connected atomic.Bool
 	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { connected.Store(true) }})
-	request := httpclient.Request{Method: r.Method, ContentType: "application/json", Body: body, MaxResponse: maxResponse, Once: true}
+	request := httpclient.Request{Method: r.Method, ContentType: "application/json", Body: body, NoBody: true, Once: true}
 	if r.Body != nil {
 		request.Body = []byte(*r.Body)
 	}

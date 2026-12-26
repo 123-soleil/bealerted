@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bealerted/bealerted/internal/incident"
 )
@@ -129,5 +130,55 @@ actions: [{name: web-1, url: %q, basic_auth: {username: tickets, password: one}}
 	waitFor(t, "the outage", func() bool { return actions(other).Servers[1].Error != "" })
 	if got := actions(first); got.Servers[0].Error != "" || len(b.incidentAlerts().Alerts) != 3 {
 		t.Errorf("actions: %+v", got)
+	}
+}
+
+// A stop during an answer waits for the log to have it, even if ba-action is slow.
+func TestIncidentActionsStop(t *testing.T) {
+	t.Parallel()
+	s := newSite(t, `{"alertname":"Other","a":"b"}`)
+	received := make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			close(received)
+			time.Sleep(6 * time.Second) // The HTTP server only waits 5 seconds.
+		}
+		_, _ = io.WriteString(w, `{"actions":[{"title":"Restart it","does":"x","approval":{"id":"1","since":"2026-12-26T00:00:00Z","reasons":[],"alerts":[{"alertname":"Other","a":"b"}]}}]}`)
+	}))
+	t.Cleanup(slow.Close)
+	config := fmt.Sprintf(`accounts: {users: [{name: ann, password_hash: %q, role: editor}]}
+servers: [{name: main, url: %q}]
+database: {path: %q}
+actions: [{name: slow, url: %q}]
+`, hashed(t, "one"), s.URL, filepath.Join(t.TempDir(), "a.db"), slow.URL)
+	b := startProgram(t, incident.Run, config)
+	b.user, b.passwd = "ann", "one"
+	waitFor(t, "the alert", func() bool { return len(b.incidentAlerts().Alerts) == 1 })
+	id := b.must("POST", "incidents", incident.Change{Title: "x", Alerts: []string{b.incidentAlerts().Alerts[0].ID}}).ID
+	path := fmt.Sprintf("%sincidents/%d/actions", incidentAPI, id)
+	waitFor(t, "the run", func() bool { _, body := b.ask("GET", path); return strings.Contains(body, `"id":"1"`) })
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, b.url+path, strings.NewReader(`{"server":"slow","id":"1","approve":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.SetBasicAuth("ann", "one")
+	request.Header.Set("Content-Type", "application/json")
+	go func() {
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			_ = response.Body.Close()
+		}
+	}()
+	select {
+	case <-received:
+	case <-time.After(5 * time.Second):
+		t.Fatal("ba-action received nothing")
+	}
+	b.stop()
+
+	b = startProgram(t, incident.Run, config)
+	b.user, b.passwd = "ann", "one"
+	if got := incidentLog(b.must("GET", fmt.Sprintf("incidents/%d", id), incident.Change{})); !strings.HasSuffix(got, "\naction-approved by ann: Restart it") {
+		t.Errorf("log: %s", got)
 	}
 }
