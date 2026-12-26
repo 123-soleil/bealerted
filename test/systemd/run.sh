@@ -9,9 +9,9 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident -u ba-status -u ba-inventory --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident -u ba-status -u ba-inventory -u ba-action --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ] || [ -e /etc/ba-status ] || [ -e /etc/ba-inventory ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ] || [ -e /etc/ba-status ] || [ -e /etc/ba-inventory ] || [ -e /etc/ba-action ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
@@ -19,7 +19,7 @@ fi
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
-for service in ba-dashboard ba-display ba-incident ba-status ba-inventory; do
+for service in ba-dashboard ba-display ba-incident ba-status ba-inventory ba-action; do
 	id "$service"
 	if systemctl is-active --quiet "$service"; then fail "$service starts without a configuration"; fi
 done
@@ -149,6 +149,44 @@ systemctl reload ba-inventory
 wait_for "new configuration of ba-inventory" inventory_shows '"title":"Renamed"'
 [ "$(systemctl show -p MainPID --value ba-inventory)" = "$inventory" ] || fail "ba-inventory restarted"
 
+step "ba-action"
+ACTION_SOCKET=/run/ba-action/ba-action.sock
+# The rule of the documentation lets it restart one service, and nothing else.
+printf '[Service]\nExecStart=/usr/bin/sleep infinity\n' | tee /run/systemd/system/worker.service >/run/systemd/system/other.service
+install -d /etc/polkit-1/rules.d
+awk '/^```js$/ { inside = 1; next } /^```$/ { inside = 0 } inside' "$(dirname "$0")/../../README.md" >/etc/polkit-1/rules.d/50-ba-action.rules
+grep -q '"worker.service"' /etc/polkit-1/rules.d/50-ba-action.rules || fail "the rule is not in the README"
+systemctl daemon-reload
+systemctl start worker other
+worker=$(systemctl show -p MainPID --value worker)
+other=$(systemctl show -p MainPID --value other)
+printf '#!/bin/sh\necho start >>/var/lib/ba-action/slow\nsleep 5\necho end >>/var/lib/ba-action/slow\n' >/usr/local/bin/ba-action-slow
+chmod 0755 /usr/local/bin/ba-action-slow
+action_configuration "unix://$SOCKET" >"$WORK/ba-action.yml"
+install -m 0640 -g ba-action "$WORK/ba-action.yml" /etc/ba-action/ba-action.yml
+usermod -aG bealerted ba-action # For the socket of bealerted.
+systemctl enable --now ba-action
+wait_for "the slow command runs" test -s /var/lib/ba-action/slow
+systemctl stop ba-action # It waits for the command.
+[ "$(tr '\n' ' ' </var/lib/ba-action/slow)" = "start end " ] || fail "the command was stopped in the middle"
+systemctl start ba-action
+wait_for "the runs are kept" action_result slow success
+wait_for "the service is restarted" action_result restart success
+[ "$(systemctl show -p MainPID --value worker)" != "$worker" ] || fail "worker is not restarted"
+wait_for "another service is refused" action_result forbidden failed
+[ "$(systemctl show -p MainPID --value other)" = "$other" ] || fail "other is restarted"
+wait_for "sudo is refused" action_result sudo failed
+action=$(systemctl show -p MainPID --value ba-action)
+[ "$(ps -o user= -p "$action")" = ba-action ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$action/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$ACTION_SOCKET" http://localhost/-/healthy
+[ "$(stat -c '%a %U:%G' /var/lib/ba-action /var/lib/ba-action/actions.json | tr '\n' ' ')" = "700 ba-action:ba-action 600 ba-action:ba-action " ] || fail "wrong permissions of the storage"
+systemd-analyze security ba-action --no-pager | tail -1
+sed -i 's/title: Here/title: Renamed/' /etc/ba-action/ba-action.yml
+systemctl reload ba-action
+wait_for "new configuration of ba-action" action_shows '"title":"Renamed"'
+[ "$(systemctl show -p MainPID --value ba-action)" = "$action" ] || fail "ba-action restarted"
+
 step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
@@ -165,7 +203,10 @@ wait_for "ba-status keeps its corrections" status_shows '"state":"unavailable"'
 [ "$(systemctl show -p MainPID --value ba-status)" != "$status" ] || fail "the old version of ba-status still runs"
 wait_for "ba-inventory still answers" inventory_shows '"size":"major"'
 [ "$(systemctl show -p MainPID --value ba-inventory)" != "$inventory" ] || fail "the old version of ba-inventory still runs"
+wait_for "ba-action keeps its runs" action_result slow success
+[ "$(systemctl show -p MainPID --value ba-action)" != "$action" ] || fail "the old version of ba-action still runs"
 sleep 3
+[ "$(grep -c start /var/lib/ba-action/slow)" = 1 ] || fail "an action ran again after a restart"
 notifications 2 # The first alert, and the one of ba-inventory.
 
 step "Restore a backup of ba-incident, as in the documentation"
@@ -178,7 +219,7 @@ wait_for "the incident is back" incident_shows incidents '"title":"First"'
 
 step "Remove"
 apt-get remove -y ba-utils
-for service in ba-dashboard ba-display ba-incident ba-status ba-inventory; do
+for service in ba-dashboard ba-display ba-incident ba-status ba-inventory ba-action; do
 	if systemctl is-active --quiet "$service"; then fail "$service still runs"; fi
 	if systemctl is-enabled --quiet "$service" 2>/dev/null; then fail "$service is still enabled"; fi
 	[ -e "/etc/$service/$service.yml" ] || fail "the configuration of $service is lost"
@@ -186,5 +227,5 @@ done
 healthy || fail "bealerted needs ba-utils"
 apt-get remove -y bealerted
 if systemctl is-active --quiet bealerted; then fail "it still runs"; fi
-[ -e /var/lib/bealerted/data/silences.json ] && [ -e /var/lib/ba-incident/ba-incident.db ] && [ -e /var/lib/ba-status/corrections.json ] || fail "the state is lost"
+[ -e /var/lib/bealerted/data/silences.json ] && [ -e /var/lib/ba-incident/ba-incident.db ] && [ -e /var/lib/ba-status/corrections.json ] && [ -e /var/lib/ba-action/actions.json ] || fail "the state is lost"
 echo "ok: the packages work"

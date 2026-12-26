@@ -1,0 +1,58 @@
+[Unit]
+Description=Actions that run when alerts and metrics meet conditions
+Documentation=https://bealerted.github.io/docs/ba-action.html
+After=network-online.target bealerted.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ba-action
+Group=ba-action
+ExecStart=/usr/bin/ba-action run --config /etc/ba-action/ba-action.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+# It waits for the end of the commands that run, so only it gets the signal. After this time, they are
+# killed: for a longer one, change it with "systemctl edit".
+KillMode=mixed
+TimeoutStopSec=5min
+
+# The runs, unless the configuration has another storage_path.
+StateDirectory=ba-action
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ba-action
+# For the Unix socket, if the configuration has one.
+RuntimeDirectory=ba-action
+UMask=0077
+
+# No privilege, and a read-only system, also for the commands: sudo does not work there. The
+# documentation tells how to let them restart a service. For what they write, add ReadWritePaths with
+# "systemctl edit".
+# Unlike the other programs of bealerted, there is no ProtectProc, ProcSubset nor
+# MemoryDenyWriteExecute: a command could believe that a program is stopped, or not start.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

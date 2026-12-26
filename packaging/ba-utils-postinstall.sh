@@ -3,7 +3,7 @@
 set -e
 
 if command -v systemd-sysusers >/dev/null 2>&1; then
-	systemd-sysusers ba-dashboard.conf ba-display.conf ba-incident.conf ba-status.conf ba-inventory.conf
+	systemd-sysusers ba-dashboard.conf ba-display.conf ba-incident.conf ba-status.conf ba-inventory.conf ba-action.conf
 fi
 # Before the first start, to restore a backup.
 if id ba-incident >/dev/null 2>&1; then
@@ -13,5 +13,5 @@ fi
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload
 	# Only those that run: nothing starts by itself.
-	systemctl try-restart ba-dashboard.service ba-display.service ba-incident.service ba-status.service ba-inventory.service || true
+	systemctl try-restart ba-dashboard.service ba-display.service ba-incident.service ba-status.service ba-inventory.service ba-action.service || true
 fi

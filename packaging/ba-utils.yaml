@@ -19,6 +19,8 @@ description: |
   ba-status is a status page of your products for your customers.
   ba-inventory shows the versions of your services, with their updates and
   their known vulnerabilities.
+  ba-action runs a command, or sends a request, when alerts and metrics meet
+  your conditions.
 homepage: https://bealerted.github.io
 license: AGPL-3.0-or-later
 
@@ -40,6 +42,9 @@ contents:
     file_info: { mode: 0755 }
   - src: bin/ba-inventory
     dst: /usr/bin/ba-inventory
+    file_info: { mode: 0755 }
+  - src: bin/ba-action
+    dst: /usr/bin/ba-action
     file_info: { mode: 0755 }
   - src: deploy/systemd/ba-dashboard.service
     dst: /usr/lib/systemd/system/ba-dashboard.service
@@ -84,6 +89,15 @@ contents:
     dst: /usr/lib/sysusers.d/ba-inventory.conf
     file_info: { mode: 0644 }
   - dst: /etc/ba-inventory
+    type: dir
+    file_info: { mode: 0755 }
+  - src: deploy/systemd/ba-action.service
+    dst: /usr/lib/systemd/system/ba-action.service
+    file_info: { mode: 0644 }
+  - src: deploy/sysusers/ba-action.conf
+    dst: /usr/lib/sysusers.d/ba-action.conf
+    file_info: { mode: 0644 }
+  - dst: /etc/ba-action
     type: dir
     file_info: { mode: 0755 }
   - src: LICENSE
