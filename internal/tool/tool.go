@@ -73,6 +73,14 @@ Commands:
            alert_relabel_configs.
   status [--output text|json]
            Show the state of bealerted, and fail if something is wrong.
+  migrate --output <file> [--datasource-type <type>]
+          [--command-file <file>] [<command>] [-- <command>]
+           Write the configuration of bealerted from the command of vmalert, of
+           Alertmanager, or both, such as "vmalert -rule=rules.yml ...", and tell
+           what has no equivalent. Run it in the directory where the command
+           starts. The file must not exist. The type is victoriametrics, the
+           default, or prometheus. --command-file reads the commands in a file,
+           such as /proc/<pid>/cmdline, so that a password is not typed.
   version, --version
            Show the version
 
@@ -101,6 +109,7 @@ func Run(ctx context.Context, args []string, version string, stdout, stderr io.W
 	maps.Copy(commands, map[string]func(args []string) (int, bool){
 		"check":         func(args []string) (int, bool) { return checkCommand(args, stdout, stderr) },
 		"replay":        func(args []string) (int, bool) { return replay(ctx, args, stderr) },
+		"migrate":       func(args []string) (int, bool) { return migrateCommand(args, stdout, stderr) },
 		"test-rules":    func(args []string) (int, bool) { return testRules(ctx, args, stdout, stderr) },
 		"test-receiver": func(args []string) (int, bool) { return testReceiver(ctx, args, version, stdout, stderr) },
 	})
