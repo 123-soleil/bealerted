@@ -887,3 +887,19 @@ func TestDigestIncompleteHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestDigestLastLeapDay(t *testing.T) {
+	s, err := digest.ParseSchedule("0 0 29 2 *", time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The year 2100 is not a leap year.
+	want := time.Date(2096, time.February, 29, 0, 0, 0, 0, time.UTC)
+	until := time.Date(2103, time.March, 1, 0, 0, 0, 0, time.UTC)
+	if got := s.Last(want.Add(-time.Minute), until); !got.Equal(want) {
+		t.Errorf("last leap day = %s, want %s", got, want)
+	}
+	if got := s.Last(want, until); !got.IsZero() {
+		t.Errorf("unexpected leap day after %s: %s", want, got)
+	}
+}
