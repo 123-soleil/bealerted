@@ -71,6 +71,23 @@ func TestActionHours(t *testing.T) {
 	}
 }
 
+func TestActionMaintenanceTimes(t *testing.T) {
+	s := newSite(t, stuck)
+	path, _ := script(t, "")
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `{"maintenances":[{"id":7,"title":"Work","startsAt":"2026-01-01T10:00:00Z"}]}`)
+	}))
+	t.Cleanup(fake.Close)
+	b := startAction(t, fmt.Sprintf("incidents: {url: %q}\n", fake.URL)+s.config(`  - {name: a, dry_run: true, when: [{matchers: [alertname=QueueStuck]}], command: [`+path+"]}\n"))
+	waitFor(t, "a maintenance without an end", func() bool {
+		got := b.actions()["a"]
+		return got.Runs > 0 || strings.Contains(got.Hold, "the maintenance #7 has an invalid time interval")
+	})
+	if got := b.actions()["a"]; got.State != "held" || got.Runs != 0 {
+		t.Errorf("incomplete maintenance: %+v", got)
+	}
+}
+
 // With a real ba-incident.
 func TestActionMaintenance(t *testing.T) {
 	s := newSite(t, stuck)
