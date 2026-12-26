@@ -3,6 +3,30 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## 0.13.2 - 2026-12-26
+
+Corrections in bealerted and in its programs. Thank you to GautDlpr, who reported and fixed all of them.
+
+An upgrade needs nothing: the configurations and the stored data do not change, and the instances of
+a cluster can be upgraded one after the other.
+
+Fixed:
+
+- An active silence keeps its exact start when it is changed. Before, it lost the fraction of a second.
+- `labelmap_all` no longer loses a value when a new name of a label is also the old name of another one.
+- ba-dashboard no longer shows as one silence those that have not started yet and start at different
+  times.
+- ba-status uses the start of an alert on the servers of the product. When another server had the same
+  alert for longer, the product could change its state too early.
+- `ba-tool import-silences` sees a change of the annotations of a silence, and no longer skips it. A
+  file with several versions of the same silence is also imported correctly.
+
+Improved:
+
+- `ba-tool replay` stops at once after an error or an interruption, even for a long period.
+- The silences of a large cluster are merged faster, and so are the lists of alerts of `ba-tool` and the
+  similar incidents of ba-incident.
+
 ## 0.13.1 - 2026-12-26
 
 Corrections, most of them in bealerted. Thank you to GautDlpr, who reported and fixed all of them.
