@@ -212,7 +212,13 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		active[key] = Alert{Labels: labels, Annotations: annotations, State: Pending, Value: sample.Value, ActiveAt: activeAt}
 	}
 
-	var changes []Change
+	// Keep the keys already computed for the alerts. Rebuilding them for
+	// every comparison would sort and format the labels many times.
+	type change struct {
+		key   string
+		value Change
+	}
+	var changes []change
 	for key, seen := range active {
 		alert, ok := next[key]
 		from := alert.State
@@ -227,7 +233,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		}
 		next[key] = alert
 		if alert.State != from {
-			changes = append(changes, Change{Alert: alert, From: from, To: alert.State})
+			changes = append(changes, change{key, Change{Alert: alert, From: from, To: alert.State}})
 		}
 	}
 	for key, alert := range next {
@@ -245,7 +251,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		}
 		if alert.State == Pending {
 			delete(next, key)
-			changes = append(changes, Change{Alert: alert, From: Pending})
+			changes = append(changes, change{key, Change{Alert: alert, From: Pending}})
 			continue
 		}
 		if alert.KeepFiringSince.IsZero() {
@@ -253,7 +259,7 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		}
 		if at.Sub(alert.KeepFiringSince) >= r.rule.KeepFiringFor {
 			alert.State, alert.ResolvedAt, alert.KeepFiringSince = Resolved, at, time.Time{}
-			changes = append(changes, Change{Alert: alert, From: Firing, To: Resolved})
+			changes = append(changes, change{key, Change{Alert: alert, From: Firing, To: Resolved}})
 		}
 		next[key] = alert
 	}
@@ -268,10 +274,13 @@ func (r *AlertingRule) Eval(ctx context.Context, at time.Time, result datasource
 		r.fired = nil
 		r.endRestore()
 	}
-	slices.SortFunc(changes, func(a, b Change) int {
-		return cmp.Compare(labelsKey(a.Alert.Labels), labelsKey(b.Alert.Labels))
-	})
-	outcome.Changes = changes
+	slices.SortFunc(changes, func(a, b change) int { return cmp.Compare(a.key, b.key) })
+	if len(changes) > 0 {
+		outcome.Changes = make([]Change, len(changes))
+		for i, c := range changes {
+			outcome.Changes[i] = c.value
+		}
+	}
 	return outcome, nil
 }
 

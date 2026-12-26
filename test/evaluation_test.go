@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/url"
@@ -541,5 +542,28 @@ func TestGroupInterrupted(t *testing.T) {
 	g.Eval(context.Background(), evalTime.Add(time.Minute))
 	if len(querier.queries) != 5 {
 		t.Errorf("%d queries, want 5", len(querier.queries))
+	}
+}
+
+func BenchmarkAlertChanges(b *testing.B) {
+	var input datasource.Result
+	for i := range 1000 {
+		input.Samples = append(input.Samples, sample(1, labels{"host": fmt.Sprintf("node-%04d", i), "region": "west", "service": "api"}))
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		rule, err := evaluation.NewAlertingRule(&rules.Group{Name: "g"}, rules.Rule{Alert: "Down"}, template.External{})
+		if err != nil {
+			b.Fatal(err)
+		}
+		changes, err := evalRule(rule, evalTime, input)
+		if err != nil || len(changes) != len(input.Samples) {
+			b.Fatalf("got %d changes: %v", len(changes), err)
+		}
+		for i, change := range changes {
+			if change.Alert.Labels["host"] != input.Samples[i].Labels["host"] {
+				b.Fatalf("out of order at %d", i)
+			}
+		}
 	}
 }
