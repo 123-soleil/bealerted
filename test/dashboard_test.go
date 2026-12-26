@@ -472,7 +472,7 @@ func TestDashboardWeb(t *testing.T) {
 			todo = append(todo, found[1])
 		}
 	}
-	if len(seen) != 12 {
+	if len(seen) != 13 {
 		t.Errorf("files = %v", seen)
 	}
 }
@@ -549,7 +549,12 @@ servers:
 		one + "actions: [{name: b, url: 'http://b'}, {name: b, url: 'http://c'}]":                `ba-action "b" is defined twice`,
 		one + "read_only: true\nactions: [{name: b, url: 'https://b', tls: {ca_file: missing}}]": `ba-action "b": open `,
 		one + "actions: [{name: b, url: 'http://b'}]":                                            "actions needs accounts, or basic_auth_users in web",
-		one + "rules: []": `unknown field "rules"`,
+		one + "incidents: a":                                                    "incidents must be a mapping",
+		one + "incidents: {timeout: 1s}":                                        "url is required",
+		one + "incidents: {url: 'http://hidden:x@b'}":                           "must not hold credentials",
+		one + "incidents: {url: 'http://b', external_url: 'http://b?hidden=1'}": "invalid external_url",
+		one + "incidents: {url: 'https://b', tls: {ca_file: missing}}":          "incidents: open ",
+		one + "rules: []":                                                       `unknown field "rules"`,
 	} {
 		code, stdout, stderr := check(content)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "hidden") {

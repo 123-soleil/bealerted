@@ -25,3 +25,7 @@
 .mute:hover { background: var(--hover); color: var(--primary); }
 .form .failure { margin: 0; white-space: pre-line; }
 .form .notice { margin: 0; }
+.incident-link { font-size: 0.8125rem; overflow-wrap: anywhere; }
+.choose { display: grid; gap: 0.35rem; max-height: 14rem; overflow-y: auto; }
+.choose label { display: flex; align-items: baseline; gap: 0.5rem; min-width: 0; overflow-wrap: anywhere; }
+.choose small { display: block; color: var(--text-2); }

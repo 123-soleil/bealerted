@@ -131,6 +131,18 @@ func New(log *slog.Logger, changed func(State)) *Watcher {
 // Wait returns once the reads have stopped, after the end of the context of Update.
 func (w *Watcher) Wait() { w.loops.Wait() }
 
+// Refresh reads all the servers again, and returns once the state has their answers.
+func (w *Watcher) Refresh(ctx context.Context) {
+	w.mu.Lock()
+	sources := slices.Clone(w.sources)
+	w.mu.Unlock()
+	var all sync.WaitGroup
+	for _, s := range sources {
+		all.Go(func() { s.Refresh(ctx) })
+	}
+	all.Wait()
+}
+
 // Source returns a server by its name, or nil.
 func (w *Watcher) Source(name string) *Source {
 	w.mu.Lock()
