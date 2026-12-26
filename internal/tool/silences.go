@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -94,7 +95,8 @@ func (s *apiSilence) same(o *apiSilence, now time.Time) bool {
 		}
 		return one.StartsAt
 	}
-	return slices.Equal(slices.Sorted(slices.Values(s.matcherTexts())), slices.Sorted(slices.Values(o.matcherTexts()))) &&
+	return maps.Equal(s.Annotations, o.Annotations) &&
+		slices.Equal(slices.Sorted(slices.Values(s.matcherTexts())), slices.Sorted(slices.Values(o.matcherTexts()))) &&
 		near(start(s), start(o)) && near(s.EndsAt, o.EndsAt) && s.CreatedBy == o.CreatedBy && s.Comment == o.Comment
 }
 
