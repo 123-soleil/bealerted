@@ -8,9 +8,10 @@ const durations = [['30m', 30], ['1h', 60], ['2h', 120], ['4h', 240], ['8h', 480
 // - preview(matchers): returns an element with the alerts that match;
 // - extra: an element to add, or nothing;
 // - before: the same, at the top;
+// - when: { fields, read } replaces the start and the end by other fields, whose values read returns;
 // - texts: other words than those of a silence;
 // - author: who is logged in, if it cannot be chosen.
-export function silenceForm(values, { save, preview, extra, before, texts = {}, author: user }) {
+export function silenceForm(values, { save, preview, extra, before, when, texts = {}, author: user }) {
   const now = new Date()
   const starts = new Date(values.startsAt ?? now), ends = new Date(values.endsAt ?? now.getTime() + 2 * 3600000)
   const input = (value, props = {}) => h('input', { value, required: true, autocomplete: 'off', ...props })
@@ -42,8 +43,10 @@ export function silenceForm(values, { save, preview, extra, before, texts = {}, 
         if (!user) settings.set('author', author.value)
         try {
           await save({
-            matchers: read().map(toAPI), createdBy: author.value, comment: comment.value, annotations: values.annotations,
-            startsAt: values.startsAt || start.value !== toField(starts) ? exact(start, starts, values.startsAt) : new Date().toISOString(), endsAt: exact(end, ends, values.endsAt ?? ends.toISOString()),
+            matchers: read().map(toAPI), createdBy: author.value, comment: comment.value, ...when ? when.read() : {
+              annotations: values.annotations,
+              startsAt: values.startsAt || start.value !== toField(starts) ? exact(start, starts, values.startsAt) : new Date().toISOString(), endsAt: exact(end, ends, values.endsAt ?? ends.toISOString()),
+            },
           })
           box.close()
           toast(values.id ? texts.changed ?? 'The silence is changed.' : texts.created ?? 'The silence is created.')
@@ -54,10 +57,10 @@ export function silenceForm(values, { save, preview, extra, before, texts = {}, 
       },
     },
     before,
-    h('div', { class: 'row' }, field('Start', start), field('End', end)),
+    when ? when.fields : [h('div', { class: 'row' }, field('Start', start), field('End', end)),
     h('div', { class: 'chips', role: 'group', 'aria-label': 'Duration' }, durations.map(([text, minutes]) => h('button', {
       type: 'button', class: 'chip', onclick: () => { end.value = toField(new Date(fromField(start.value).getTime() + minutes * 60000)) },
-    }, text))),
+    }, text)))],
     h('fieldset', {}, h('legend', {}, 'Alerts to mute: those that match all these labels'), rows, button('Add a label', () => addRow(), 'plain', 'plus')),
     h('div', { class: 'row' }, field(texts.author ?? 'Created by', author)),
     field(texts.comment ?? 'Comment', comment),

@@ -235,3 +235,37 @@ func (s Schedule) Last(after, until time.Time) time.Time {
 	}
 	return time.Time{}
 }
+
+// Period returns the first period that ends after a time. It starts at a time of the schedule, and
+// lasts for a duration on the clock: from 2:00 to 4:00, whatever the changes of the clock between
+// them. It is zero if there is none.
+func (s Schedule) Period(after time.Time, length time.Duration) (start, end time.Time) {
+	if len(s.hours) == 24 { // It follows the real time.
+		for start = s.Next(after.Add(-length)); !start.IsZero(); start = s.Next(start) {
+			if end = start.Add(length); end.After(after) {
+				return start, end
+			}
+		}
+		return time.Time{}, time.Time{}
+	}
+	// One day more is for the changes of the clock.
+	year, month, day := after.Add(-length).In(s.location).AddDate(0, 0, -1).Date()
+	for i := range maxDays {
+		date := time.Date(year, month, day+i, 12, 0, 0, 0, s.location)
+		if !s.matchesDay(date) {
+			continue
+		}
+		for _, hour := range s.hours {
+			for _, minute := range s.minutes {
+				// The hours of UTC never change: they are those of the clock.
+				last := time.Date(date.Year(), date.Month(), date.Day(), hour, minute, 0, 0, time.UTC).Add(length)
+				start = onDay(date, hour, minute)
+				end = onDay(time.Date(last.Year(), last.Month(), last.Day(), 12, 0, 0, 0, s.location), last.Hour(), last.Minute()).Add(time.Duration(last.Second()) * time.Second)
+				if end.After(after) && end.After(start) {
+					return start, end
+				}
+			}
+		}
+	}
+	return time.Time{}, time.Time{}
+}

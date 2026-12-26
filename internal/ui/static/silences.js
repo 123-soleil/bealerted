@@ -1,5 +1,6 @@
 import { api, badge, button, confirm, count, duration, facts, fold, fromAPI, h, labelChips, matcherChips, matcherText, parseFilter, search, select, time, toast } from './lib.js'
 import { silenceForm as askSilence } from './silenceform.js'
+import { describe, repetition } from './recurring.js'
 
 const states = { active: 'firing', pending: 'pending', expired: 'muted' }
 const remaining = s => {
@@ -9,17 +10,21 @@ const remaining = s => {
 
 export default {
   title: 'Silences',
-  load: () => api('api/v2/silences'),
+  async load(status) {
+    const [silences, recurring] = await Promise.all([api('api/v2/silences'), repeats(status) ? api('api/bealerted/v1/recurring-silences') : []])
+    return { silences, recurring }
+  },
   toolbar: page => [
     select('State', [['', 'Active and pending'], ['active', 'Active'], ['pending', 'Pending'], ['expired', 'Expired'], ['all', 'All']], page.get('state'), v => page.set({ state: v })),
     search('Search', 'Filter by matcher, author or comment', page.get('search'), v => page.set({ search: v })),
     button('New silence', () => silenceForm(page, {}), 'filled', 'plus'),
+    repeats(page.status) && button('New recurring silence', () => recurringForm(page, {}), '', 'refresh'),
   ],
   // Links to #/silences/new are those of Alertmanager.
   start(page) {
     if (page.path[1] === 'new') silenceForm(page, { matchers: parseFilter(page.get('filter')).matchers, comment: page.get('comment') })
   },
-  draw(page, silences) {
+  draw(page, { silences, recurring }) {
     const id = page.get('id') || (page.path[1] !== 'new' && page.path[1]) || ''
     const state = page.get('state'), words = page.get('search').toLowerCase().split(/\s+/).filter(Boolean)
     if (id && page.once('link')) page.opened.add('silence ' + id)
@@ -28,21 +33,65 @@ export default {
       const all = [s.id, s.createdBy, s.comment, ...s.matchers.map(m => matcherText(fromAPI(m)))].join('\n').toLowerCase()
       return (state === 'all' || (state ? s.status.state === state : s.status.state !== 'expired')) && words.every(word => all.includes(word))
     })
+    const origin = new Map(recurring.flatMap(r => r.silences.map(one => [one, r])))
+    const coming = id || !['', 'all'].includes(state) ? [] : recurring.filter(r => {
+      const all = [r.id, r.createdBy, r.comment, describe(r), ...r.matchers.map(m => matcherText(fromAPI(m)))].join('\n').toLowerCase()
+      return words.every(word => all.includes(word))
+    })
     return [
       id && h('p', { class: 'notice' }, 'Only one silence. ', h('a', { href: '#/silences' }, 'Show all the silences')),
       h('p', { class: 'totals' }, h('span', {}, 'Silences: ', h('b', {}, String(kept.length))), h('span', {}, 'Total: ', h('b', {}, String(silences.length)))),
+      coming.length > 0 && h('section', { class: 'block card' }, h('h2', {}, count(coming.length, 'recurring silence')),
+        h('div', { class: 'items' }, page.limit(coming, r => recurringItem(page, r, silences.some(s => s.status.state === 'active' && r.silences.includes(s.id))), 'recurring'))),
       kept.length === 0 && h('p', { class: 'block empty' }, id ? 'This silence does not exist, or it was forgotten.' : 'No silence.'),
       page.limit(kept, s => fold(page, 'silence ' + s.id, {
         block: true,
         name: [matcherChips(s.matchers.map(fromAPI)), h('small', {}, `${s.createdBy}: ${s.comment}`)],
-        badges: [h('span', {}, remaining(s)), badge(s.status.state, states[s.status.state])],
-        content: () => details(page, s),
+        badges: [origin.has(s.id) && badge('recurring'), h('span', {}, remaining(s)), badge(s.status.state, states[s.status.state])],
+        content: () => details(page, s, origin.get(s.id)),
       })),
     ]
   },
 }
 
-function details(page, s) {
+const repeats = status => !status.disabled.includes('recurring_silences')
+
+function recurringItem(page, r, active) {
+  const values = { id: r.id, matchers: r.matchers.map(fromAPI), comment: r.comment, createdBy: r.createdBy, schedule: r.schedule, timeZone: r.timeZone, duration: r.duration }
+  const started = r.next && new Date(r.next.startsAt) <= Date.now()
+  return fold(page, 'recurring ' + r.id, {
+    state: active ? 'firing' : 'pending',
+    name: [matcherChips(values.matchers), h('small', {}, describe(r)), h('small', {}, `${r.createdBy}: ${r.comment}`)],
+    badges: [r.next && h('span', {}, active ? 'now, until ' + time(r.next.endsAt) : started ? 'ended, for this period' : 'next: ' + time(r.next.startsAt))],
+    content: () => h('div', { class: 'details' },
+      h('div', { class: 'actions' }, button('Edit', () => recurringForm(page, values)),
+        button('Stop', () => confirm('Stop the recurring silence', 'It will not come back, and its current silence ends now.', 'Stop', async () => {
+          try {
+            await api('api/bealerted/v1/recurring-silences/' + encodeURIComponent(r.id), { method: 'DELETE' })
+            toast('The silence does not come back anymore.')
+          } catch (e) { toast(e.message) }
+          page.refresh()
+        }), 'danger')),
+      facts([
+        ['Repeated', describe(r)],
+        r.next && [started ? 'Current period' : 'Next period', `${time(r.next.startsAt)} to ${time(r.next.endsAt)}`],
+        ['Time zone', r.timeZone], ['Schedule', r.schedule], ['Created by', r.createdBy], ['Comment', r.comment], ['Updated', time(r.updatedAt)], ['Identifier', r.id],
+      ]),
+      h('p', { class: 'note' }, 'Each period is an ordinary silence, created up to 7 days before. End this one to skip only this period.')),
+  })
+}
+
+const recurringForm = (page, values) => askSilence(values, {
+  preview: matchers => affected(matchers),
+  when: repetition(values),
+  texts: { create: 'New recurring silence', edit: 'Edit the recurring silence', created: 'The recurring silence is created.', changed: 'The recurring silence is changed.' },
+  async save(silence) {
+    await api('api/bealerted/v1/recurring-silences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: values.id, ...silence }) })
+    page.refresh()
+  },
+})
+
+function details(page, s, origin) {
   const values = { matchers: s.matchers.map(fromAPI), comment: s.comment, createdBy: s.createdBy, annotations: s.annotations }
   return h('div', { class: 'details' },
     h('div', { class: 'actions' }, s.status.state === 'expired'
@@ -55,7 +104,7 @@ function details(page, s) {
             } catch (e) { toast(e.message) }
             page.refresh()
           }), 'danger')]),
-    facts([['Starts', time(s.startsAt)], ['Ends', time(s.endsAt)], ['Created by', s.createdBy], ['Comment', s.comment], ['Updated', time(s.updatedAt)], ['Identifier', s.id]]),
+    facts([['Starts', time(s.startsAt)], ['Ends', time(s.endsAt)], origin && ['Repeated', describe(origin)], ['Created by', s.createdBy], ['Comment', s.comment], ['Updated', time(s.updatedAt)], ['Identifier', s.id]]),
     s.status.state !== 'expired' && affected(values.matchers, kept(page, s)))
 }
 

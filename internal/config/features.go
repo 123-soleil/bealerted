@@ -13,20 +13,21 @@ type Feature string
 
 // The features.
 const (
-	WebInterface     Feature = "web_interface"
-	HomePage         Feature = "home_page"
-	History          Feature = "history"
-	ReceiverTests    Feature = "receiver_tests"
-	DatasourceChecks Feature = "datasource_checks"
-	Metrics          Feature = "metrics"
-	HTTPReload       Feature = "http_reload"
-	NotifierHistory  Feature = "notifier_history"
-	Digests          Feature = "digests"
-	RouteSimulator   Feature = "route_simulator"
-	Messages         Feature = "messages"
+	WebInterface      Feature = "web_interface"
+	HomePage          Feature = "home_page"
+	History           Feature = "history"
+	ReceiverTests     Feature = "receiver_tests"
+	DatasourceChecks  Feature = "datasource_checks"
+	Metrics           Feature = "metrics"
+	HTTPReload        Feature = "http_reload"
+	NotifierHistory   Feature = "notifier_history"
+	Digests           Feature = "digests"
+	RouteSimulator    Feature = "route_simulator"
+	Messages          Feature = "messages"
+	RecurringSilences Feature = "recurring_silences"
 )
 
-var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Digests, RouteSimulator, Messages}
+var allFeatures = []Feature{WebInterface, HomePage, History, ReceiverTests, DatasourceChecks, Metrics, HTTPReload, NotifierHistory, Digests, RouteSimulator, Messages, RecurringSilences}
 
 // Enabled tells whether a feature is enabled. It accepts a nil configuration.
 func (c *Config) Enabled(f Feature) bool { return c == nil || !c.disabled[f] }

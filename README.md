@@ -794,6 +794,10 @@ While it runs, open <http://localhost:8880> to see ba-ui, its web interface.
 <http://localhost:8880/metrics> has the metrics of bealerted. After a change of the
 files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload`.
 
+A silence can come back, such as every Sunday from 2:00 to 4:00: see "New recurring silence" in the
+page Silences of ba-ui. Each period is an ordinary silence, created up to 7 days before its start,
+that `amtool` sees and can end.
+
 ## Good to know
 
 - An unavailable data source never resolves an alert: when a query fails, alerts
