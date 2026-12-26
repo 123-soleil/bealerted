@@ -134,6 +134,30 @@ func TestStateDirectory(t *testing.T) {
 	}
 }
 
+func TestStatusServerDelay(t *testing.T) {
+	paris, lyon := newFakeServer(t, "[]"), newFakeServer(t, "[]")
+	recent := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	paris.fire(fakeAlert(`{"a":"down"}`, recent.Format(time.RFC3339), free))
+	lyon.fire(fakeAlert(`{"a":"down"}`, before(2*time.Hour), free))
+	b := startProgram(t, status.Run, `servers: [{name: paris, url: "`+paris.URL+`/prefix"}, {name: lyon, url: "`+lyon.URL+`/prefix"}]
+products:
+  - {name: both, delay: 1h, unavailable: [{matchers: [a="down"]}]}
+  - {name: paris, servers: [paris], delay: 1h, unavailable: [{matchers: [a="down"]}]}
+  - {name: immediate, servers: [paris], delay: 0s, unavailable: [{matchers: [a="down"]}]}
+`)
+	waitFor(t, "both servers", func() bool {
+		v := b.products().Products
+		return v[0].State == "unavailable" && v[2].State == "unavailable"
+	})
+	v := b.products().Products
+	if v[1].State != "operational" {
+		t.Errorf("Paris after one minute: %s", v[1].State)
+	}
+	if !v[2].Since.Equal(recent) {
+		t.Errorf("Paris unavailable since %s, want %s", v[2].Since, recent)
+	}
+}
+
 func TestStatusDelay(t *testing.T) {
 	server := newFakeServer(t, "[]")
 	b := startProgram(t, status.Run, `servers: [{name: main, url: "`+server.URL+`/prefix"}]
