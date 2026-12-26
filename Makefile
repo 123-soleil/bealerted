@@ -3,6 +3,8 @@ BINARY  := bealerted
 UTILS   := ba-tool ba-dashboard ba-display ba-incident ba-status ba-inventory ba-action
 BIN_DIR := bin
 VERSION ?= $(or $(shell git describe --tags --always --dirty 2>/dev/null | sed 's/^v//'),dev)
+# The one of the Go that go.mod asks for, as in the CI: the one of the system may be older.
+GOFMT    = $(shell go env GOROOT)/bin/gofmt
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .DEFAULT_GOAL := help
@@ -69,11 +71,11 @@ vet: ## Run go vet
 
 .PHONY: fmt
 fmt: ## Format the code
-	gofmt -w cmd internal test
+	$(GOFMT) -w cmd internal test
 
 .PHONY: fmt-check
 fmt-check: ## Check formatting without changing files
-	@files="$$(gofmt -l cmd internal test)" || exit 1; \
+	@files="$$($(GOFMT) -l cmd internal test)" || exit 1; \
 	if [ -n "$$files" ]; then echo "Not formatted (run make fmt):"; echo "$$files"; exit 1; fi
 
 .PHONY: tidy-check

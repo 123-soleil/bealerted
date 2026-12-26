@@ -554,7 +554,7 @@ servers:
 		one + "incidents: {url: 'http://hidden:x@b'}":                           "must not hold credentials",
 		one + "incidents: {url: 'http://b', external_url: 'http://b?hidden=1'}": "invalid external_url",
 		one + "incidents: {url: 'https://b', tls: {ca_file: missing}}":          "incidents: open ",
-		one + "rules: []":                                                       `unknown field "rules"`,
+		one + "rules: []": `unknown field "rules"`,
 	} {
 		code, stdout, stderr := check(content)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "hidden") {
