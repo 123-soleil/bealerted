@@ -138,7 +138,7 @@ func (s *store) past(ctx context.Context, alerts []named, except int64) (map[str
 }
 
 // rank finds the incidents that are the most like some alerts. They only have their identifier.
-func rank(ctx context.Context, known numbers, alerts []named, found map[string][]past, most int) ([]*Similar, error) {
+func rank(ctx context.Context, known numbers, alerts []named, found map[string][]past) ([]*Similar, error) {
 	type match struct {
 		score float64
 		a     *named
@@ -176,7 +176,7 @@ func rank(ctx context.Context, known numbers, alerts []named, found map[string][
 		list = append(list, one)
 	}
 	slices.SortFunc(list, func(a, b *Similar) int { return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(b.ID, a.ID)) })
-	list = list[:min(len(list), most)]
+	list = list[:min(len(list), maxSimilar)]
 	for _, one := range list {
 		for name, m := range best[one.ID] {
 			one.Reasons = append(one.Reasons, reason(name, m.score, m.a.labels, m.b.labels))
@@ -217,7 +217,7 @@ func (s *store) similar(ctx context.Context, alerts []named, except int64) ([]*S
 	if err != nil {
 		return nil, err
 	}
-	list, err := rank(ctx, known, alerts, found, maxSimilar)
+	list, err := rank(ctx, known, alerts, found)
 	if err != nil {
 		return nil, err
 	}
@@ -245,6 +245,23 @@ func (s *store) similarTo(ctx context.Context, id int64) ([]*Similar, error) {
 	return s.similar(ctx, alerts, id)
 }
 
+// closest keeps only the best match for a single alert. As in rank, a tie
+// goes to the higher incident ID, then to the first alert in that incident.
+func closest(a named, pairs []int, history []past) *Similar {
+	var best *past
+	var score float64
+	for i := range history {
+		one := &history[i]
+		if n := compare(pairs, one.pairs); n > score || (n == score && best != nil && one.incident > best.incident) {
+			best, score = one, n
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	return &Similar{Incident: Incident{ID: best.incident}, score: score, Reasons: []Reason{reason(a.name, score, a.labels, best.labels)}}
+}
+
 // similarToEach returns the incident that is the most like each alert, by the key of the alert.
 func (s *store) similarToEach(ctx context.Context, alerts []named) (map[string]*Similar, error) {
 	found, known, err := s.past(ctx, alerts, 0)
@@ -253,14 +270,13 @@ func (s *store) similarToEach(ctx context.Context, alerts []named) (map[string]*
 	}
 	byKey := map[string]*Similar{}
 	var all []*Similar
-	for i, a := range alerts {
-		list, err := rank(ctx, known, alerts[i:i+1], found, 1)
-		if err != nil {
+	for _, a := range alerts {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if len(list) > 0 {
-			byKey[a.key] = list[0]
-			all = append(all, list[0])
+		if one := closest(a, known.of(a.labels), found[a.name]); one != nil {
+			byKey[a.key] = one
+			all = append(all, one)
 		}
 	}
 	return byKey, s.fill(ctx, all)

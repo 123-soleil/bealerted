@@ -144,6 +144,11 @@ func testIncidentSimilar(t *testing.T, database string) {
 	if got := reasons(ask("n9")); got != "5 SimMany(rack,team); 4 SimMany(rack,team); 3 SimMany(rack,team); 2 SimMany(rack,team); 1 SimMany(rack,team)" {
 		t.Errorf("many: %s", got)
 	}
+	byKey = nil
+	read("alerts/similar", &byKey)
+	if got := byKey[keys["n9"]]; names[got.ID] != "5" || len(got.Reasons) != 1 || got.Reasons[0].Same || len(got.Reasons[0].Labels) != 2 {
+		t.Errorf("best of many: %+v", got)
+	}
 	// The best reason is given for each name, whatever the order of the alerts.
 	keys = fire(`{"alertname":"SimBest","host":"far","team":"a"}`, `{"alertname":"SimBest","host":"near","team":"a"}`)
 	id = open("best", map[string]string{"": keys["far"]})
