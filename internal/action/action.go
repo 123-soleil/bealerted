@@ -337,7 +337,7 @@ func (a *actions) use(c *Config, clients *clients) {
 			}
 			if !old.action.same(&action) { // Someone corrected it.
 				e.progress.reset()
-			} else {
+			} else if !action.DryRun {
 				e.request = old.request
 			}
 		}

@@ -607,12 +607,14 @@ func TestActionApproval(t *testing.T) {
 	if status, text := b.answer(last.ID, true, ""); status != 409 || !strings.Contains(text, "no longer waits") {
 		t.Errorf("an old page: %d %s", status, text)
 	}
-	// A trial asks nobody.
+	// A trial asks nobody and ends the pending approval alert.
+	waitFor(t, "the pending approval", func() bool { return strings.HasPrefix(s.alert("a"), "ActionToApprove ") })
 	b.configure("storage_path: " + directory + "\n" + config(", dry_run: true"))
 	b.reload()
 	if got := b.waitAction("a", "waiting 1/2 trial"); got.History[0].Detail != "it would wait for an approval" || runs() != 1 {
 		t.Errorf("trial: %+v", got)
 	}
+	waitFor(t, "the end of the approval alert", func() bool { return s.alert("a") == "" })
 }
 
 func TestDashboardApprovals(t *testing.T) {
