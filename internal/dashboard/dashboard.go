@@ -1,6 +1,6 @@
 // Package dashboard is ba-dashboard: a web page with the alerts that fire on one or several
 // bealerted. It only uses their API, and only changes their silences. It also gives the answers of
-// people to ba-action.
+// people to ba-action, and creates incidents in ba-incident.
 package dashboard
 
 import (
@@ -52,12 +52,15 @@ type Page struct {
 	Silences []*watch.MergedSilence `json:"silences"`
 	// Actions are the runs of ba-action that wait for someone.
 	Actions approval.View `json:"actions"`
+	// Incidents are those of ba-incident. It is null without one.
+	Incidents *IncidentsView `json:"incidents"`
 }
 
 type dashboard struct {
 	program.Host
-	watcher *watch.Watcher
-	actions *approval.Follower
+	watcher   *watch.Watcher
+	actions   *approval.Follower
+	incidents *incidents
 
 	mu      sync.Mutex
 	current *Config
@@ -75,16 +78,21 @@ func newDashboard(host program.Host) program.Service[*Config] {
 		d.state = state
 		d.render()
 	})
-	d.actions = approval.New(host.Log, func() {
+	again := func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.render()
-	})
+	}
+	d.actions = approval.New(host.Log, again)
+	d.incidents = &incidents{log: host.Log, changed: again}
 	return d
 }
 
 // Update implements program.Service.
 func (d *dashboard) Update(ctx context.Context, c *Config) error {
+	if _, err := c.Incidents.client(); err != nil {
+		return err
+	}
 	if err := approval.Check(c.Actions); err != nil {
 		return err
 	}
@@ -95,6 +103,9 @@ func (d *dashboard) Update(ctx context.Context, c *Config) error {
 	}); err != nil {
 		return err
 	}
+	if err := d.incidents.update(ctx, c.Incidents, c.Refresh); err != nil {
+		return err
+	}
 	return d.actions.Update(ctx, c.Actions, c.Refresh)
 }
 
@@ -102,6 +113,7 @@ func (d *dashboard) Update(ctx context.Context, c *Config) error {
 func (d *dashboard) Wait() {
 	d.watcher.Wait()
 	d.actions.Wait()
+	d.incidents.loop.Wait()
 }
 
 // Metrics implements program.Service.
@@ -116,7 +128,7 @@ func (d *dashboard) config() *Config {
 // render writes the page once for everyone. The lock must be held.
 func (d *dashboard) render() {
 	state := d.state
-	content, err := json.Marshal(Page{d.Version, d.current.GroupBy, d.current.ReadOnly, state.Servers, state.Alerts, state.Silences, d.actions.View()})
+	content, err := json.Marshal(Page{d.Version, d.current.GroupBy, d.current.ReadOnly, state.Servers, state.Alerts, state.Silences, d.actions.View(), d.incidents.current()})
 	if err != nil {
 		d.Log.Error("the page cannot be written", "error", err)
 		return
@@ -138,6 +150,7 @@ func (d *dashboard) Handle(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/ba-dashboard/v1/silences", d.change(d.setSilence))
 	mux.HandleFunc("POST /api/ba-dashboard/v1/silences/end", d.change(d.endSilence))
 	mux.HandleFunc("POST /api/ba-dashboard/v1/approvals", d.approve)
+	mux.HandleFunc("POST /api/ba-dashboard/v1/incidents", d.createIncident)
 }
 
 func (d *dashboard) alerts(w http.ResponseWriter, r *http.Request) {
