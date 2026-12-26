@@ -1,0 +1,161 @@
+package action
+
+import (
+	"cmp"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/watch"
+)
+
+const (
+	// maxAnswer is far more than an answer needs, and maxName than the name of a person.
+	maxAnswer = 4 << 10
+	maxName   = 100
+)
+
+// Approval is a run that waits for the agreement of someone.
+type Approval struct {
+	// ID is another one each time that the conditions start to be met: an old page cannot approve
+	// what it did not show.
+	ID    string    `json:"id"`
+	Since time.Time `json:"since"`
+}
+
+// Answer is what someone decides.
+type Answer struct {
+	ID      string `json:"id"`
+	Approve bool   `json:"approve"`
+	// OnBehalfOf is the person, when another program sends the answer with its own account.
+	OnBehalfOf string `json:"onBehalfOf"`
+}
+
+// refusal is an answer that changes nothing, with its HTTP status.
+type refusal struct {
+	status int
+	text   string
+}
+
+// member tells whether someone may answer. Without accounts nor passwords, nobody knows who it is.
+func member(r *http.Request) bool {
+	who := accounts.From(r)
+	return who.Editor && who.Name != ""
+}
+
+func (a *actions) approve(w http.ResponseWriter, r *http.Request) {
+	reply := func(status int, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body) // The client may be gone.
+	}
+	if !member(r) {
+		reply(http.StatusForbidden, "your account can only read")
+		return
+	}
+	var answer Answer
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxAnswer))
+	if err == nil {
+		err = json.Unmarshal(data, &answer)
+	}
+	if err == nil && (answer.ID == "" || len(answer.OnBehalfOf) > maxName) {
+		err = errors.New("id is required, and onBehalfOf is a name")
+	}
+	if err != nil {
+		reply(http.StatusBadRequest, "invalid request: "+watch.OneLine(err.Error()))
+		return
+	}
+	by := accounts.From(r).Name
+	if person := strings.TrimSpace(watch.OneLine(answer.OnBehalfOf)); person != "" {
+		by = person + ", through " + by
+	}
+	if refused := a.answer(answer, by); refused != nil {
+		a.Log.Warn("the answer changes nothing", "by", watch.OneLine(by), "reason", refused.text)
+		reply(refused.status, refused.text)
+		return
+	}
+	reply(http.StatusOK, struct{}{})
+}
+
+// answer runs what someone approved, or remembers that they refused it.
+func (a *actions) answer(answer Answer, by string) *refusal {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer a.render()
+	for _, e := range a.entries {
+		if e.request == nil || e.request.ID != answer.ID {
+			continue
+		}
+		now := time.Now()
+		if !answer.Approve {
+			return a.refuse(e, by, now)
+		}
+		if !e.ready(now) {
+			return &refusal{http.StatusConflict, "nobody knows whether its conditions are still met: try again later"}
+		}
+		if a.start(e, now, by); e.blocked != "" {
+			return &refusal{http.StatusServiceUnavailable, e.blocked}
+		}
+		e.request = nil
+		return nil
+	}
+	return &refusal{http.StatusConflict, "this run no longer waits: someone answered, or its conditions are no longer met"}
+}
+
+// refuse does not ask again until the conditions have not been met for a while. The lock must be held.
+func (a *actions) refuse(e *entry, by string, now time.Time) *refusal {
+	before := *e.progress
+	e.progress.add(Record{StartedAt: now, EndedAt: now, Result: Refused, By: by, Reasons: reasons(e.conditions)})
+	e.progress.Refused = true
+	if err := a.save(); err != nil {
+		*e.progress = before
+		return &refusal{http.StatusServiceUnavailable, "the state cannot be saved: " + err.Error()}
+	}
+	e.request = nil
+	a.Log.Info("the run is refused", "action", e.action.Name, "by", watch.OneLine(by))
+	return nil
+}
+
+// ask waits for someone, instead of a run. The lock must be held.
+func (a *actions) ask(e *entry, now time.Time) {
+	if e.request == nil {
+		e.request = &Approval{ID: rand.Text(), Since: now}
+		a.Log.Info("the action waits for an approval", "action", e.action.Name, "reasons", strings.Join(reasons(e.conditions), "; "))
+	}
+}
+
+// approvalNotice is the alert about a run that waits, or nil. It is not known during an outage.
+func (e *entry) approvalNotice(c *Config) watch.Finding {
+	if e.request == nil {
+		return watch.Finding{Known: true}
+	}
+	if e.state == Unsure {
+		return watch.Finding{}
+	}
+	return watch.Finding{Known: true, Notice: c.notice(approvalName, e, e.action.Title+" waits for an approval",
+		"It would run "+e.action.does()+". "+strings.Join(reasons(e.conditions), "; "))}
+}
+
+// notice writes an alert about an action.
+func (c *Config) notice(name string, e *entry, summary, description string) *watch.Notice {
+	labels := map[string]string{}
+	for label, value := range c.Labels {
+		labels[label] = value
+	}
+	labels["alertname"], labels["action"], labels["level"] = name, e.action.Name, c.Level
+	return &watch.Notice{Labels: labels, Link: c.Link, Annotations: map[string]string{"summary": summary, "description": description}}
+}
+
+func reasons(conditions []ConditionStatus) []string {
+	texts := make([]string, len(conditions))
+	for i, c := range conditions {
+		texts[i] = c.Text + ": " + cmp.Or(c.Detail, c.State)
+	}
+	return texts
+}

@@ -582,10 +582,15 @@ actions:
       method: POST # by default
       bearer_token_file: token.txt # or the other settings of a server of ba-dashboard
       body: '{"replicas": 5}' # optional
+    approval: true # someone must agree before each run
 refresh_interval: 15s # how often the conditions are evaluated, by default
 alerts: # optional: about the actions that need someone
   level: high # by default, or none for no alert
   labels: { team: infra }
+external_url: https://actions.example.com # optional: the page, for the link of these alerts
+accounts: # as for ba-dashboard: approval needs them, or basic_auth_users in web
+  users:
+    - { name: alice, password_hash: "$2b$12$…", role: editor }
 web:
   listen: localhost:8886
 ```
@@ -602,6 +607,9 @@ ba-action run --config ba-action.yml # then open http://localhost:8886
 - An action never runs without end. After `runs` runs, it waits until its conditions have not been
   met for `reset_after`, even if they come and go. If the last run failed, or if the conditions are still met
   after `wait`, bealerted receives the alert `ActionFailed`, with the label `action`. This alert never starts an action.
+- With `approval`, the action waits for a user with the role `editor`, who approves or refuses on the page. bealerted receives the
+  alert `ActionToApprove` until then. The conditions must still be met at this time. After a refusal, the action does not
+  ask again until its conditions have not been met for `reset_after`.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.
 - The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
   that restarts the machine does not run in a loop. If the disk refuses, nothing runs.
@@ -612,10 +620,10 @@ ba-action run --config ba-action.yml # then open http://localhost:8886
   `HOME`, `USER`, `LANG`, `TZ` and `BA_ACTION`, the name of the action. The page shows the end of its output: do not
   write secrets there.
 - A request is sent only once. If the answer is lost, the result is `Unknown`, and it counts as a run.
-- After a reload, an action whose conditions, command or request changed can run again at once.
+- After a reload, an action whose conditions, command, request or approval changed can run again at once.
 - If ba-action stops, it first waits for the end of the runs.
 - `/metrics` has `ba_action_needs_attention` and `ba_action_runs_total`. `/api/ba-action/v1/actions` has all the page as
-  JSON. `accounts` works as in ba-dashboard.
+  JSON.
 
 ## Fully open source
 
