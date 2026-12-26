@@ -17,6 +17,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/alertmanager/alert"
 	"github.com/prometheus/common/model"
 
 	"github.com/bealerted/bealerted/internal/alertstore"
@@ -69,6 +70,16 @@ func TestAlertStore(t *testing.T) {
 			receive(t, s, named("a", 0, 0))
 			if active := s.Active(); len(active) != 1 || !active[0].StartsAt.Equal(time.Now()) {
 				t.Errorf("the alert keeps the start of the previous one: %+v", active)
+			}
+		},
+		"late resolution of a previous occurrence": func(t *testing.T, _ *alertstore.Store) {
+			var updates int
+			s := alertstore.New(func(batch []*alert.Alert) { updates += len(batch) })
+			current := named("a", -time.Minute, time.Hour)
+			receive(t, s, current)
+			receive(t, s, named("a", -10*time.Minute, -7*time.Minute), named("b", -time.Minute, time.Hour))
+			if start, ok := s.StartedAt(current.Labels); !ok || !start.Equal(current.StartsAt) || updates != 2 || len(s.Active()) != 2 {
+				t.Errorf("current start = %v, active = %v, updates = %d", start, s.Active(), updates)
 			}
 		},
 		"late state": func(t *testing.T, s *alertstore.Store) {

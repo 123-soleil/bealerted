@@ -154,19 +154,25 @@ func (s *Store) Receive(alerts []model.Alert, timeout time.Duration) []error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for i, a := range valid {
+	accepted := valid[:0]
+	for _, a := range valid {
+		old := s.alerts[a.Fingerprint()]
+		// A delayed resolution of a previous occurrence must not end the current one.
+		if old != nil && !old.ResolvedAt(now) && a.ResolvedAt(now) && a.EndsAt.Before(old.StartsAt) {
+			continue
+		}
 		// It is the same occurrence of the alert if the periods overlap. Same rule as
 		// Alertmanager.
-		if old := s.alerts[a.Fingerprint()]; old != nil &&
+		if old != nil &&
 			(a.EndsAt.After(old.StartsAt) && a.EndsAt.Before(old.EndsAt) || a.StartsAt.After(old.StartsAt) && a.StartsAt.Before(old.EndsAt)) {
 			a = old.Merge(a)
 		}
 		s.alerts[a.Fingerprint()] = a
 		delete(s.waiting, a.Fingerprint())
-		valid[i] = a
+		accepted = append(accepted, a)
 	}
-	if s.changed != nil && len(valid) > 0 {
-		s.changed(valid)
+	if s.changed != nil && len(accepted) > 0 {
+		s.changed(accepted)
 	}
 	return errs
 }
