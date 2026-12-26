@@ -54,7 +54,8 @@ func TestActionHours(t *testing.T) {
 	if status, text := b.answer(first.ID, true, ""); status != 409 {
 		t.Errorf("outside the hours: %d %s", status, text)
 	}
-	b.waitAction("a", "stopped 1/1 success") // New hours do not give new runs.
+	b.waitAction("a", "stopped 1/1 success")     // New hours do not give new runs.
+	b.waitMetric(`ba_action_held{action="a"} 0`) // Without a run left, nothing holds it.
 	b.configure(config(open))
 	b.reload()
 	second := b.waitAction("b", "approval 0/1").Approval

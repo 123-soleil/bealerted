@@ -67,6 +67,9 @@ func (a *actions) look(e *entry, before hold, now time.Time) {
 
 // holds must be called with the lock.
 func (a *actions) holds(e *entry, now time.Time) hold {
+	if p := e.progress; p.running() || p.Refused || p.Runs >= e.action.Runs {
+		return hold{} // It would not run anyway.
+	}
 	// Without a location, a time interval is in UTC.
 	if hours := e.action.Hours; len(hours) > 0 && !slices.ContainsFunc(hours, func(t timeinterval.TimeInterval) bool { return t.ContainsTime(now.UTC()) }) {
 		return hold{reason: "it is outside its hours", certain: true}
