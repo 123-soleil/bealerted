@@ -3,6 +3,34 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## 0.13.1 - 2026-12-26
+
+Corrections, most of them in bealerted. Thank you to GautDlpr, who reported and fixed all of them.
+
+An upgrade needs nothing: the configurations and the stored data do not change, and the instances of
+a cluster can be upgraded one after the other.
+
+Fixed:
+
+- An alert keeps the same labels at each evaluation when its rule replaces a label and also sets the one
+  with `exported_`, such as `host` and `exported_host`. Before, it could end and start again without
+  reason. The label of the rule now always wins.
+- The late end of a previous alert no longer ends the current one, which sent a false resolution.
+  Alertmanager does it.
+- An Alertmanager that is discovered with an address that ends with `/`, such as
+  `/api/v2/alerts/`, no longer counts as another one, with a wrong address.
+- A digest of 29 February that was missed during a long stop is sent, and a digest is no longer skipped
+  when the clocks change by half an hour.
+- The home page of ba-ui has the current day when its period starts on a day without midnight, because
+  of a clock change.
+- `ba-tool replay` respects the size of a request for a very long series.
+
+Improved:
+
+- Less memory is used to restore the alerts after a stop, to sort the changes of a rule with many
+  alerts, to match alerts in the programs, and when the queue of a `remote_write` is full. A long queue
+  of alerts is sent faster.
+
 ## 0.13.0 - 2026-12-26
 
 `ba-action`, the seventh of the
