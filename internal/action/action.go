@@ -69,6 +69,8 @@ const (
 	Waiting = "waiting"
 	// Stopped has its conditions met, but no run left.
 	Stopped = "stopped"
+	// Asking waits for the agreement of someone.
+	Asking = "approval"
 )
 
 // View is what the page shows.
@@ -98,6 +100,8 @@ type Status struct {
 	// remain not met.
 	NextAt  time.Time `json:"nextAt,omitzero"`
 	ResetAt time.Time `json:"resetAt,omitzero"`
+	// Approval is the run that waits for an answer, if the state is approval.
+	Approval *Approval `json:"approval,omitempty"`
 	// Problem tells why the action needs someone.
 	Problem string `json:"problem,omitempty"`
 	// History has the last runs, the most recent one first.
@@ -108,11 +112,13 @@ type Status struct {
 type Record struct {
 	StartedAt time.Time `json:"startedAt"`
 	EndedAt   time.Time `json:"endedAt,omitzero"`
-	// Result is running, success, failed, unknown or trial.
+	// Result is running, success, failed, unknown, trial or refused.
 	Result string `json:"result"`
 	Detail string `json:"detail,omitempty"`
 	// Output is the end of the one of a command.
 	Output string `json:"output,omitempty"`
+	// By is who approved the run, or refused it.
+	By string `json:"by,omitempty"`
 	// Reasons are what the conditions had found.
 	Reasons []string `json:"reasons"`
 }
@@ -124,13 +130,21 @@ type progress struct {
 	Runs    int       `json:"runs"`
 	LastEnd time.Time `json:"lastEnd,omitzero"`
 	DryRun  bool      `json:"dryRun"`
-	History []Record  `json:"history"`
+	// Refused tells that someone does not want it, until the conditions have not been met for a while.
+	Refused bool     `json:"refused,omitempty"`
+	History []Record `json:"history"`
 }
 
 func (p *progress) running() bool { return len(p.History) > 0 && p.History[0].Result == Running }
 
 // reset allows a run now, after a change of the action.
-func (p *progress) reset() { p.Runs, p.LastEnd = 0, time.Time{} }
+func (p *progress) reset() { p.Runs, p.LastEnd, p.Refused = 0, time.Time{}, false }
+
+// add never changes the previous history, which can then come back.
+func (p *progress) add(one Record) {
+	p.History = slices.Insert(slices.Clone(p.History), 0, one)
+	p.History = p.History[:min(len(p.History), maxHistory)]
+}
 
 // entry is an action, with what is known now.
 type entry struct {
@@ -142,6 +156,9 @@ type entry struct {
 	// metSince is when the conditions started to be met, and calmSince not to be. They are zero
 	// otherwise, or if nobody knows.
 	metSince, calmSince time.Time
+	// input is what the conditions found last, and request the run that waits for someone.
+	input   input
+	request *Approval
 	// blocked tells why the action cannot run at all.
 	blocked string
 }
@@ -316,10 +333,12 @@ func (a *actions) use(c *Config, clients *clients) {
 		e.progress.DryRun = action.DryRun
 		if old := before[action.Name]; old != nil {
 			if reflect.DeepEqual(old.action.When, action.When) {
-				e.conditions, e.state, e.metSince, e.calmSince = old.conditions, old.state, old.metSince, old.calmSince
+				e.conditions, e.state, e.metSince, e.calmSince, e.input = old.conditions, old.state, old.metSince, old.calmSince, old.input
 			}
 			if !old.action.same(&action) { // Someone corrected it.
 				e.progress.reset()
+			} else {
+				e.request = old.request
 			}
 		}
 		entries[i], kept[action.Name] = e, e.progress
@@ -332,7 +351,7 @@ func (a *actions) use(c *Config, clients *clients) {
 
 // same tells whether two versions of an action run the same thing for the same reasons.
 func (a *Action) same(other *Action) bool {
-	return reflect.DeepEqual(a.When, other.When) && slices.Equal(a.Command, other.Command) && reflect.DeepEqual(a.Request, other.Request)
+	return reflect.DeepEqual(a.When, other.When) && a.Approval == other.Approval && slices.Equal(a.Command, other.Command) && reflect.DeepEqual(a.Request, other.Request)
 }
 
 // save writes what a restart must not forget. The lock must be held.
@@ -365,7 +384,7 @@ func (a *actions) decide(e *entry, conditions []ConditionStatus, together string
 	defer a.mu.Unlock()
 	defer a.render()
 	now := time.Now()
-	e.conditions, e.state = conditions, together
+	e.conditions, e.state, e.input = conditions, together, in
 	p := e.progress
 	switch together {
 	case Met:
@@ -374,12 +393,12 @@ func (a *actions) decide(e *entry, conditions []ConditionStatus, together string
 			e.metSince = now
 		}
 	case Unmet:
-		e.metSince = time.Time{}
+		e.metSince, e.request = time.Time{}, nil
 		if e.calmSince.IsZero() {
 			e.calmSince = now
 		}
-		if e.blocked = ""; p.Runs > 0 && !p.running() && now.Sub(e.calmSince) >= e.action.ResetAfter {
-			p.Runs = 0
+		if e.blocked = ""; (p.Runs > 0 || p.Refused) && !p.running() && now.Sub(e.calmSince) >= e.action.ResetAfter {
+			p.Runs, p.Refused = 0, false
 			if err := a.save(); err != nil {
 				a.Log.Error("the state is not saved", "error", err)
 			}
@@ -389,10 +408,19 @@ func (a *actions) decide(e *entry, conditions []ConditionStatus, together string
 		e.metSince, e.calmSince = time.Time{}, time.Time{}
 		return
 	}
-	if p.running() || p.Runs >= e.action.Runs || now.Before(e.nextAt()) {
-		return
+	switch {
+	case !e.ready(now):
+	case e.action.Approval && !e.action.DryRun:
+		a.ask(e, now)
+	default:
+		a.start(e, now, "")
 	}
-	a.start(e, in, now)
+}
+
+// ready tells whether everything but someone allows a run.
+func (e *entry) ready(now time.Time) bool {
+	p := e.progress
+	return e.state == Met && !p.running() && !p.Refused && p.Runs < e.action.Runs && !now.Before(e.nextAt())
 }
 
 // nextAt is when the action can run, if its conditions are met and remain so.
@@ -404,20 +432,20 @@ func (e *entry) nextAt() time.Time {
 	return next
 }
 
-// start runs the action, once the disk knows it. The lock must be held.
-func (a *actions) start(e *entry, in input, now time.Time) {
+// start runs the action, once the disk knows it. By is who approved it, if someone did. The lock must
+// be held.
+func (a *actions) start(e *entry, now time.Time, by string) {
 	p := e.progress
-	one := Record{StartedAt: now, Result: Running}
-	for _, c := range e.conditions {
-		one.Reasons = append(one.Reasons, c.Text+": "+c.Detail)
-	}
+	one := Record{StartedAt: now, Result: Running, By: by, Reasons: reasons(e.conditions)}
 	if e.action.DryRun {
 		one.Result, one.EndedAt, one.Detail = Trial, now, "it would run now"
+		if e.action.Approval {
+			one.Detail = "it would wait for an approval"
+		}
 	}
 	before := *p
 	p.Runs++
-	p.History = slices.Insert(slices.Clone(p.History), 0, one)
-	p.History = p.History[:min(len(p.History), maxHistory)]
+	p.add(one)
 	if e.action.DryRun {
 		p.LastEnd = now
 	}
@@ -435,8 +463,8 @@ func (a *actions) start(e *entry, in input, now time.Time) {
 		a.Log.Info("the action would run", "action", e.action.Name, "run", p.Runs, "of", e.action.Runs, "reasons", strings.Join(one.Reasons, "; "))
 		return
 	}
-	a.Log.Info("the action runs", "action", e.action.Name, "run", p.Runs, "of", e.action.Runs, "reasons", strings.Join(one.Reasons, "; "))
-	action, client := e.action, e.client // A reload may replace them.
+	a.Log.Info("the action runs", "action", e.action.Name, "by", watch.OneLine(by), "run", p.Runs, "of", e.action.Runs, "reasons", strings.Join(one.Reasons, "; "))
+	action, client, in := e.action, e.client, e.input // A reload may replace them.
 	a.runs.Go(func() {
 		end := action.execute(client, in)
 		a.mu.Lock()
@@ -494,20 +522,13 @@ func (a *actions) findings() map[string]watch.Finding {
 		text, known := e.problem(time.Now())
 		one := watch.Finding{Known: known}
 		if text != "" {
-			labels := map[string]string{}
-			for name, value := range a.config.Labels {
-				labels[name] = value
+			text = strings.ToUpper(text[:1]) + text[1:] + "."
+			if e.blocked == "" {
+				text += " It does not run again until its conditions have not been met for " + model.Duration(e.action.ResetAfter).String() + "."
 			}
-			labels["alertname"], labels["action"], labels["level"] = alertName, e.action.Name, a.config.Level
-			one.Notice = &watch.Notice{Labels: labels, Annotations: map[string]string{
-				"summary":     e.action.Title + " needs someone",
-				"description": strings.ToUpper(text[:1]) + text[1:] + ". It does not run again until its conditions have not been met for " + model.Duration(e.action.ResetAfter).String() + ".",
-			}}
-			if e.blocked != "" {
-				one.Notice.Annotations["description"] = strings.ToUpper(text[:1]) + text[1:] + "."
-			}
+			one.Notice = a.config.notice(alertName, e, e.action.Title+" needs someone", text)
 		}
-		all[e.action.Name] = one
+		all["problem "+e.action.Name], all["approval "+e.action.Name] = one, e.approvalNotice(a.config)
 	}
 	return all
 }
@@ -535,11 +556,13 @@ func (e *entry) status(now time.Time) Status {
 	switch {
 	case p.running():
 		one.State = Running
-	case e.state == Met && p.Runs >= e.action.Runs:
+	case e.state == Met && (p.Refused || p.Runs >= e.action.Runs):
 		one.State = Stopped
+	case e.state == Met && e.request != nil && e.ready(now):
+		one.State, one.Approval = Asking, e.request
 	case e.state == Met:
 		one.State, one.NextAt = Waiting, e.nextAt()
-	case e.state == Unmet && p.Runs > 0:
+	case e.state == Unmet && (p.Runs > 0 || p.Refused):
 		one.ResetAt = e.calmSince.Add(e.action.ResetAfter)
 	}
 	return one
@@ -589,9 +612,10 @@ func (a *actions) Handle(mux *http.ServeMux) {
 		a.mu.Unlock()
 		send(w, r, content, etag)
 	})
+	mux.HandleFunc("POST "+apiPath+"approvals", a.approve)
 	mux.HandleFunc("GET "+apiPath+"session", func(w http.ResponseWriter, r *http.Request) {
 		who := accounts.From(r)
-		content, _ := json.Marshal(map[string]any{"user": who.Name, "canEdit": who.Editor, "accounts": who.Session}) // It cannot fail.
+		content, _ := json.Marshal(map[string]any{"user": who.Name, "canEdit": who.Editor, "canApprove": member(r), "accounts": who.Session}) // It cannot fail.
 		send(w, r, content, "")
 	})
 }
@@ -614,7 +638,7 @@ func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
 type metrics struct {
 	prometheus.Collector
 	*actions
-	met, used, limit, problem, total, received *prometheus.Desc
+	met, used, limit, problem, waiting, total, received *prometheus.Desc
 }
 
 // Metrics implements program.Service.
@@ -628,6 +652,7 @@ func (a *actions) Metrics(prefix string) prometheus.Collector {
 		desc("runs", "Runs of the action since its conditions were last not met for reset_after.", "action"),
 		desc("runs_limit", "Runs that are allowed until then.", "action"),
 		desc("needs_attention", "Whether the action did not work, and does not run again.", "action"),
+		desc("approval_waiting", "Whether a run waits for an approval.", "action"),
 		desc("runs_total", "Runs that ended since the start, by result.", "action", "result"),
 		desc("server_received", "Whether the server received the last alerts of ba-action.", "server"),
 	}
@@ -636,7 +661,7 @@ func (a *actions) Metrics(prefix string) prometheus.Collector {
 // Describe implements prometheus.Collector.
 func (m metrics) Describe(descs chan<- *prometheus.Desc) {
 	m.Collector.Describe(descs)
-	for _, desc := range []*prometheus.Desc{m.met, m.used, m.limit, m.problem, m.total, m.received} {
+	for _, desc := range []*prometheus.Desc{m.met, m.used, m.limit, m.problem, m.waiting, m.total, m.received} {
 		descs <- desc
 	}
 }
@@ -669,6 +694,9 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		gauge(m.limit, float64(e.action.Runs), name)
 		text, _ := e.problem(time.Now())
 		gauge(m.problem, is(text != ""), name)
+		if e.action.Approval {
+			gauge(m.waiting, is(e.request != nil), name)
+		}
 		results := []string{Success, Failed, Lost}
 		if e.action.DryRun {
 			results = []string{Trial}

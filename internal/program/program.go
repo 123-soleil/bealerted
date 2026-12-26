@@ -42,6 +42,12 @@ type Config interface {
 	Summary() string
 }
 
+// Guarded is a configuration with settings that only make sense if the program knows its users.
+type Guarded interface {
+	// NeedsUsers returns the problem that the configuration has without any user, or nil.
+	NeedsUsers() error
+}
+
 // Service is what a program does with its configuration.
 type Service[C Config] interface {
 	// Update uses a configuration, at the start and at each reload. If it fails, nothing changes.
@@ -150,6 +156,11 @@ func (p Program[C]) prepare(path string, log *slog.Logger) (C, *webconfig.Web, e
 	protection, err := webconfig.LoadFor(path, section.WebFile, section.WebInline, log)
 	if err == nil && c.Accounts() != nil && protection.Users() > 0 {
 		err = fmt.Errorf("%s: accounts cannot be used with basic_auth_users: move these users to accounts", path)
+	}
+	if guarded, ok := any(c).(Guarded); ok && c.Accounts() == nil && protection.Users() == 0 {
+		if problem := guarded.NeedsUsers(); problem != nil {
+			err = errors.Join(err, fmt.Errorf("%s: %w", path, problem))
+		}
 	}
 	return c, protection, errors.Join(err, c.Check())
 }

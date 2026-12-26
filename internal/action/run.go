@@ -36,6 +36,8 @@ const (
 	Lost = "unknown"
 	// Trial is the one of an action that only tells what it would run.
 	Trial = "trial"
+	// Refused is not a run: someone did not want it.
+	Refused = "refused"
 )
 
 // outcome is how a run ended.

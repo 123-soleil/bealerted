@@ -46,6 +46,8 @@ type Config struct {
 	// alert. Labels are added to it.
 	Level  string
 	Labels map[string]string
+	// Link is the address of the page for the people. It may be empty.
+	Link string
 	// StoragePath is the directory that remembers the runs.
 	StoragePath string
 	// Users can log in. It is nil without accounts.
@@ -71,6 +73,8 @@ type Action struct {
 	// ResetAfter. Wait is the time between two runs.
 	Runs             int
 	Wait, ResetAfter time.Duration
+	// Approval waits for the agreement of someone before each run.
+	Approval bool
 	// DryRun only tells what would run.
 	DryRun bool
 }
@@ -126,9 +130,10 @@ func Load(path string) (*Config, error) {
 		}
 		p := &parser{Parser: d, directory: directory, config: c}
 		var actions, datasources, alerts, users, section *yaml.Node
+		var external string
 		watched := watch.NewSettings()
 		fields := map[string]any{
-			"actions": &actions, "datasources": &datasources, "alerts": &alerts, "dry_run": &p.dryRun, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
+			"actions": &actions, "datasources": &datasources, "alerts": &alerts, "dry_run": &p.dryRun, "external_url": &external, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
 		}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
@@ -138,6 +143,11 @@ func Load(path string) (*Config, error) {
 		c.Config = watched.Read(d, directory, root, found, before)
 		c.Datasources = datasource.Section(d, directory, datasources)
 		p.alerts(alerts)
+		if external != "" {
+			if u := httpclient.ParseAddress(d, root, found, "external_url", external); u != nil {
+				c.Link = u.JoinPath(Path).String()
+			}
+		}
 		if c.StoragePath == "" {
 			c.StoragePath = defaultStorage
 			if state, service := program.StateDirectory("ba-action", directory); service {
@@ -198,7 +208,7 @@ func (p *parser) action(n *yaml.Node) Action {
 	trial := false
 	found := p.Fields(n, "action", map[string]any{
 		"name": &a.Name, "title": &a.Title, "when": &when, "for": &pending, "command": &command, "timeout": &timeout, "request": &request,
-		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "dry_run": &trial,
+		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "approval": &a.Approval, "dry_run": &trial,
 	})
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return a
@@ -312,6 +322,16 @@ func (p *parser) request(n *yaml.Node) *Request {
 		}
 	}
 	return r
+}
+
+// NeedsUsers implements program.Guarded: otherwise, anyone who can open the page could approve.
+func (c *Config) NeedsUsers() error {
+	for _, a := range c.Actions {
+		if a.Approval {
+			return fmt.Errorf("action %q: approval needs accounts, or basic_auth_users in web: otherwise anyone could approve", a.Name)
+		}
+	}
+	return nil
 }
 
 // Check implements program.Config: it finds the programs and the files that are missing.

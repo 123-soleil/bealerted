@@ -1,4 +1,4 @@
-import { api, badge, count, h, icon, keepFocus, openSettings, selecting, since, startTheme, time } from './lib.js'
+import { api, badge, button, confirm, count, h, icon, keepFocus, openSettings, selecting, since, startTheme, time, toast } from './lib.js'
 import { startLogin } from './login.js'
 
 const main = document.getElementById('main')
@@ -6,21 +6,22 @@ const root = 'api/ba-action/v1/'
 // How often the page asks for the changes, in ms.
 const interval = 5000
 
-const names = { stopped: 'No run left', running: 'Running', waiting: 'Conditions met', unknown: 'Unknown', unmet: 'Idle' }
-const colors = { stopped: 'pending', running: 'pending', waiting: 'pending', unknown: 'error-state', unmet: 'inactive' }
+const names = { approval: 'Waits for an approval', stopped: 'No run left', running: 'Running', waiting: 'Conditions met', unknown: 'Unknown', unmet: 'Idle' }
+const colors = { approval: 'pending', stopped: 'pending', running: 'pending', waiting: 'pending', unknown: 'error-state', unmet: 'inactive' }
 const order = Object.keys(names)
 const conditions = { met: ['Met', 'pending'], unmet: ['Not met', 'inactive'], unknown: ['Unknown', 'error-state'] }
-const results = { running: ['Running', 'pending'], success: ['Success', 'ok'], failed: ['Failed', 'firing'], unknown: ['Unknown result', 'error-state'], trial: ['Trial', 'muted'] }
+const results = { running: ['Running', 'pending'], success: ['Success', 'ok'], failed: ['Failed', 'firing'], unknown: ['Unknown result', 'error-state'], trial: ['Trial', 'muted'], refused: ['Refused', 'muted'] }
 
 const notices = h('div', { role: 'status' }), content = h('div', {})
 main.replaceChildren(notices, content)
 
 let data, text, failedAt, failure
+let canApprove = false
 let turn = 0 // Of the last request: an older answer must not replace a newer one.
 
 const condition = one => h('li', {}, badge(...conditions[one.state]), ' ', h('code', {}, one.text), one.detail && h('small', { class: one.state === 'unknown' ? 'failure' : '' }, one.detail))
 
-const run = one => h('li', {}, badge(...results[one.result] ?? [one.result, 'muted']), ' ', time(one.startedAt), one.detail && h('small', { class: one.result === 'failed' ? 'failure' : '' }, one.detail),
+const run = one => h('li', {}, badge(...results[one.result] ?? [one.result, 'muted']), ' ', time(one.startedAt), one.detail && h('small', { class: one.result === 'failed' ? 'failure' : '' }, one.detail), one.by && h('small', {}, (one.result === 'refused' ? 'By ' : 'Approved by ') + one.by),
   one.reasons?.map(reason => h('small', {}, reason)), one.output && h('pre', { tabindex: 0, 'aria-label': 'Output' }, one.output))
 
 function runs(a) {
@@ -33,11 +34,35 @@ function runs(a) {
   ]
 }
 
+async function answer(a, approve) {
+  try {
+    await api(root + 'approvals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: a.approval.id, approve }) })
+    toast(approve ? `${a.title} is approved.` : `${a.title} is refused.`)
+  } catch (e) {
+    toast(e.message)
+  }
+  refresh()
+}
+
+// The buttons say what they are about, as several actions can wait.
+const approval = a => [
+  h('small', {}, `Since ${time(a.approval.since)}`),
+  canApprove ? h('div', { class: 'answers' }, [
+    ['Approve', () => confirm(`Run ${a.title}?`, `It runs ${a.does} now.`, 'Run', () => answer(a, true)), 'filled'],
+    ['Refuse', () => confirm(`Refuse ${a.title}?`, 'It does not ask again until its conditions have not been met for a while.', 'Refuse', () => answer(a, false)), 'plain'],
+  ].map(([text, run, style]) => {
+    const one = button(text, run, style)
+    one.setAttribute('aria-label', `${text} ${a.title}`)
+    one.dataset.key = text + ' ' + a.name
+    return one
+  })) : h('small', {}, 'Your account can only read'),
+]
+
 const row = a => h('tr', {},
   h('td', {}, h('span', { class: 'name' }, a.title), a.title !== a.name && h('small', {}, a.name), h('small', {}, a.does)),
   h('td', { 'data-label': 'Conditions' }, h('ul', {}, a.conditions.map(condition))),
   h('td', { 'data-label': 'Runs' }, runs(a)),
-  h('td', { 'data-label': 'State' }, badge(names[a.state] ?? a.state, a.problem ? 'firing' : colors[a.state]), a.dryRun && badge('Trial', 'muted'),
+  h('td', { 'data-label': 'State' }, badge(names[a.state] ?? a.state, a.problem ? 'firing' : colors[a.state]), a.dryRun && badge('Trial', 'muted'), a.approval && approval(a),
     a.nextAt && h('small', {}, `Runs from ${time(a.nextAt)}`), a.problem && h('small', { class: 'failure' }, `Needs someone: ${a.problem}`)))
 
 function draw() {
@@ -50,7 +75,7 @@ function draw() {
   if (!data || selecting(content)) return
   const opened = new Set([...content.querySelectorAll('details[open]')].map(e => e.dataset.name))
   const giveBack = keepFocus(content)
-  const urgent = a => a.problem ? -1 : order.indexOf(a.state)
+  const urgent = a => a.approval ? -2 : a.problem ? -1 : order.indexOf(a.state)
   content.replaceChildren(
     h('p', { class: 'totals' }, count(data.actions.length, 'action')),
     h('div', { class: 'block scroll' }, h('table', { class: 'what' },
@@ -59,7 +84,7 @@ function draw() {
   for (const e of content.querySelectorAll('details')) e.open = opened.has(e.dataset.name)
   giveBack()
   document.getElementById('version').textContent = 'ba-action ' + data.version
-  const problems = data.actions.filter(a => a.problem).length
+  const problems = data.actions.filter(a => a.problem || a.approval).length
   document.title = (problems ? `(${problems}) ` : '') + 'ba-action'
 }
 
@@ -94,7 +119,10 @@ const showSession = startLogin(root, start)
 async function start() {
   refresh()
   try {
-    account.replaceChildren(...showSession(await api(root + 'session')))
+    const session = await api(root + 'session')
+    account.replaceChildren(...showSession(session))
+    canApprove = session.canApprove
+    draw()
   } catch { /* Otherwise the server still knows it. */ }
 }
 start()

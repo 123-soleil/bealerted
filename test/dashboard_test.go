@@ -568,9 +568,13 @@ func TestDashboardCommandLine(t *testing.T) {
 }
 
 // post sends a change to the silences, and returns the status and the answer.
+// post sends a body to the API of ba-dashboard, or to another address if it starts with a slash.
 func (b *board) post(path, body string, headers ...string) (int, string) {
 	b.t.Helper()
-	request, err := http.NewRequestWithContext(b.t.Context(), "POST", b.url+"/api/ba-dashboard/v1/"+path, strings.NewReader(body))
+	if !strings.HasPrefix(path, "/") {
+		path = "/api/ba-dashboard/v1/" + path
+	}
+	request, err := http.NewRequestWithContext(b.t.Context(), "POST", b.url+path, strings.NewReader(body))
 	if err != nil {
 		b.t.Fatal(err)
 	}

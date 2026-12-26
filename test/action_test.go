@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -501,6 +502,118 @@ func TestActionTrial(t *testing.T) {
 	b.waitAction("b", "waiting 1/2 success")
 }
 
+func (b *board) answer(id string, approve bool, more string) (int, string) {
+	b.t.Helper()
+	return b.post("/api/ba-action/v1/approvals", fmt.Sprintf(`{"id":%q,"approve":%t%s}`, id, approve, more), "Content-Type", "application/json")
+}
+
+func TestActionApproval(t *testing.T) {
+	s := newSite(t, stuck)
+	path, runs := script(t, "cat")
+	users := `accounts: {users: [{name: ann, password_hash: "` + hashed(t, "one") + `", role: editor}, {name: bob, password_hash: "` + hashed(t, "two") + `", role: viewer}]}` + "\n"
+	config := func(more string) string {
+		return users + "external_url: https://ops.example.com/x\n" + s.config(`  - {name: a, title: Restart it, approval: true, when: [{matchers: [alertname=QueueStuck]}], runs: 2, wait: 1s, reset_after: 2s, command: [`+path+`]`+more+"}\n")
+	}
+	directory := t.TempDir()
+	b := &board{}
+	start := func(more string) {
+		t.Helper()
+		b = startAction(t, "storage_path: "+directory+"\n"+config(more))
+		b.user, b.passwd = "ann", "one"
+	}
+	start("")
+	first := b.waitAction("a", "approval 0/2").Approval
+	waitFor(t, "the alert", func() bool {
+		return s.alert("a") == `ActionToApprove high: It would run act.sh. alertname="QueueStuck": QueueStuck (node-1)`
+	})
+	s.change(func() {
+		if one := s.received["a"]; one.GeneratorURL != "https://ops.example.com/x/ba-action/" || one.Annotations["summary"] != "Restart it waits for an approval" {
+			t.Errorf("alert: %+v", one)
+		}
+	})
+	b.waitMetric(`ba_action_approval_waiting{action="a"} 1`)
+	time.Sleep(1200 * time.Millisecond) // It remains the same one, and nothing runs.
+	if got := b.actions()["a"].Approval; got == nil || *got != *first || runs() != 0 {
+		t.Errorf("%d runs, %v", runs(), got)
+	}
+
+	// Who cannot answer.
+	b.user, b.passwd = "bob", "two"
+	if status, text := b.answer(first.ID, true, ""); status != 403 || !strings.Contains(text, "your account can only read") {
+		t.Errorf("a viewer: %d %s", status, text)
+	}
+	b.user = ""
+	if status, _ := b.answer(first.ID, true, ""); status != 401 {
+		t.Errorf("nobody: %d", status)
+	}
+	b.user, b.passwd = "ann", "one"
+	if status, _ := b.post("/api/ba-action/v1/approvals", `{"id":"`+first.ID+`","approve":true}`, "Sec-Fetch-Site", "cross-site"); status != 403 {
+		t.Errorf("another site: %d", status)
+	}
+	for body, want := range map[string]int{`{"approve":true}`: 400, `x`: 400, `{"id":"other","approve":true}`: 409, `{"id":"` + first.ID + `","onBehalfOf":"` + strings.Repeat("a", 101) + `"}`: 400} {
+		if status, text := b.post("/api/ba-action/v1/approvals", body); status != want {
+			t.Errorf("%s: %d %s", body, status, text)
+		}
+	}
+	// During an outage, nobody knows whether it is still useful.
+	s.change(func() { s.alerts = "500" })
+	b.waitAction("a", "unknown 0/2")
+	if status, text := b.answer(first.ID, true, ""); status != 409 || !strings.Contains(text, "try again later") {
+		t.Errorf("outage: %d %s", status, text)
+	}
+	s.fire(stuck)
+	b.waitAction("a", "approval 0/2")
+	if runs() != 0 {
+		t.Fatalf("%d runs", runs())
+	}
+
+	// Several people approve at the same time: it runs once.
+	var wg sync.WaitGroup
+	statuses := make([]int, 5)
+	for i := range statuses {
+		wg.Go(func() { statuses[i], _ = b.answer(first.ID, true, `,"onBehalfOf":" zoe\n"`) })
+	}
+	wg.Wait()
+	slices.Sort(statuses)
+	if !slices.Equal(statuses, []int{200, 409, 409, 409, 409}) {
+		t.Errorf("answers: %v", statuses)
+	}
+	second := b.waitAction("a", "approval 1/2 success") // Each run needs its own approval.
+	if got := second.History[0]; got.By != "zoe, through ann" || !strings.Contains(got.Output, `"alertname":"QueueStuck"`) || second.Approval.ID == first.ID || runs() != 1 {
+		t.Errorf("%d runs: %+v", runs(), second)
+	}
+	if status, _ := b.answer(second.Approval.ID, false, ""); status != 200 {
+		t.Errorf("refusal: %d", status)
+	}
+	got := b.waitAction("a", "stopped 1/2 refused")
+	if got.History[0].By != "ann" || got.Problem != "" {
+		t.Errorf("refused: %+v", got)
+	}
+	waitFor(t, "the end of the alert", func() bool { return s.alert("a") == "" })
+	b.stop()
+	start("") // Even a restart does not ask again.
+	b.waitAction("a", "stopped 1/2 refused")
+	time.Sleep(1200 * time.Millisecond)
+	b.waitAction("a", "stopped 1/2 refused")
+	s.fire()
+	b.waitAction("a", "unmet 0/2 refused")
+	s.fire(stuck)
+	last := b.waitAction("a", "approval 0/2 refused").Approval
+	s.fire()
+	b.waitAction("a", "unmet 0/2 refused")
+	s.fire(stuck)
+	b.waitAction("a", "approval 0/2 refused")
+	if status, text := b.answer(last.ID, true, ""); status != 409 || !strings.Contains(text, "no longer waits") {
+		t.Errorf("an old page: %d %s", status, text)
+	}
+	// A trial asks nobody.
+	b.configure("storage_path: " + directory + "\n" + config(", dry_run: true"))
+	b.reload()
+	if got := b.waitAction("a", "waiting 1/2 trial"); got.History[0].Detail != "it would wait for an approval" || runs() != 1 {
+		t.Errorf("trial: %+v", got)
+	}
+}
+
 func TestActionAccess(t *testing.T) {
 	s := newSite(t)
 	path, _ := script(t, "")
@@ -522,10 +635,13 @@ func TestActionCheck(t *testing.T) {
 		one(when + run): "",
 		one("when: [{matchers: ['a=\"b\"'], muted: true}, {query: up, datasource: m}], for: 1m, runs: 3, wait: 1m, reset_after: 1d, timeout: 1m" + run): "",
 		one(when + ", request: {url: 'https://a/b', method: PUT, body: '', timeout: 3s}"):                                                               "",
-		servers:              "actions must have at least one action",
-		"actions: []":        "servers must have at least one server",
-		one("command: [sh]"): "when must have at least one condition",
-		one(when):            "an action needs command or request, and not both",
+		one(when + run + ", approval: true"): `action "a": approval needs accounts, or basic_auth_users in web`,
+		one(when+run+", approval: true") + "\nweb: {basic_auth_users: {a: '" + hashed(t, "one") + "'}}": "",
+		one(when+run) + "\nexternal_url: x": "invalid external_url",
+		servers:                             "actions must have at least one action",
+		"actions: []":                       "servers must have at least one server",
+		one("command: [sh]"):                "when must have at least one condition",
+		one(when):                           "an action needs command or request, and not both",
 		one(when + run + ", request: {url: 'http://a'}"):                                    "an action needs command or request, and not both",
 		one(when + ", command: sh"):                                                         "command must be a list",
 		one(when + ", command: []"):                                                         "command must be a list with a program",

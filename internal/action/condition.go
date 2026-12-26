@@ -18,8 +18,11 @@ const (
 	Unsure = "unknown"
 )
 
-// alertName is the one of the alerts of ba-action, which never start an action.
-const alertName = "ActionFailed"
+// The names of the alerts of ba-action, which never start an action.
+const (
+	alertName    = "ActionFailed"
+	approvalName = "ActionToApprove"
+)
 
 // maxNames limits what a text names.
 const maxNames = 5
@@ -72,7 +75,7 @@ func (a *Action) evaluate(ctx context.Context, state watch.State, sources map[st
 func (c *Condition) look(one *ConditionStatus, in *input, state watch.State) {
 	var names []string
 	for _, alert := range state.Alerts {
-		if alert.Outdated || alert.Labels["alertname"] == alertName || !c.Muted && alert.State != "firing" || !alert.Matches(c.Matchers) {
+		if alert.Outdated || alert.Labels["alertname"] == alertName || alert.Labels["alertname"] == approvalName || !c.Muted && alert.State != "firing" || !alert.Matches(c.Matchers) {
 			continue
 		}
 		name := alert.Labels["alertname"]

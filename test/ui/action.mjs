@@ -43,9 +43,37 @@ actions:
   - {name: trial, title: Move the traffic, when: [{query: queue_length > 9000}], command: [${program}, "0"], dry_run: true, wait: 1h}
 web: {listen: "127.0.0.1:${port}"}
 `)
-const child = spawn(path.join(programs, 'ba-action'), ['run', '--config', config], { stdio: ['ignore', 'ignore', 'pipe'] })
 let log = '', page, failed = false
-child.stderr.on('data', data => { log += data })
+const run = file => {
+  const child = spawn(path.join(programs, 'ba-action'), ['run', '--config', file], { stdio: ['ignore', 'ignore', 'pipe'] })
+  child.stderr.on('data', data => { log += data })
+  return child
+}
+const child = run(config)
+// Another one, with accounts and an action that asks.
+const hash = '$2a$04$IwwoRcRrdjLo4uzPm5QdUepZ/2lkeugRH2mmcbLCGVLUPWK..gMau' // Of the password: secret.
+const other = await freePort()
+fs.writeFileSync(path.join(directory, 'approval.yml'), `servers: [{name: paris, url: "${at}"}]
+refresh_interval: 1s
+storage_path: approval
+accounts:
+  users:
+    - {name: alice, password_hash: "${hash}", role: editor}
+    - {name: bob, password_hash: "${hash}"}
+actions:
+  - {name: failover, title: Move the database, approval: true, when: [{matchers: [alertname=QueueStuck]}], command: [${program}, "0"], runs: 2, wait: 1s}
+web: {listen: "127.0.0.1:${other}"}
+`)
+const asking = run(path.join(directory, 'approval.yml'))
+const login = async name => {
+  await until('the form', () => page.js(`!!document.querySelector('[aria-labelledby=login-title]')`))
+  await page.js(`(() => {
+    const form = document.querySelector('[aria-labelledby=login-title] form'), [user, password] = form.querySelectorAll('input')
+    user.value = '${name}'; password.value = 'secret'; form.requestSubmit()
+  })()`)
+  await until('the actions', async () => (await rows()).length === 1)
+}
+const press = text => page.js(`[...document.querySelectorAll('button')].findLast(b => b.innerText === '${text}').click()`)
 const step = async (name, run) => {
   await run()
   console.log('ok   ' + name)
@@ -90,6 +118,30 @@ try {
     assert(await page.js(`document.querySelector('.what details').open`), 'the older runs are closed')
     assert(!(await page.js('document.body.innerText')).includes('secret'))
   })
+  await step('someone approves, or refuses', async () => {
+    await page.go(`http://127.0.0.1:${other}/`)
+    await login('bob')
+    await until('the state', async () => (again(), (await rows()).includes('Move the database: Waits for an approval')))
+    await until('the rights', async () => (await cell('Move the database', 'State')).includes('Your account can only read'))
+    assert.equal(await page.js(`document.querySelectorAll('.answers button').length`), 0)
+    await press('Log out')
+    await login('alice')
+    await until('the buttons', () => page.js(`document.querySelectorAll('.answers button').length === 2`))
+    assert.equal(await page.js(`document.querySelector('.answers button').getAttribute('aria-label')`), 'Approve Move the database')
+    await shot('approval')
+    await press('Approve')
+    assert.match(await page.js(`document.querySelector('dialog').innerText`), /Run Move the database\?[^]*It runs act.sh now\./)
+    await press('Run')
+    await until('the run', async () => (again(), (await cell('Move the database', 'Runs')).includes('Approved by alice')))
+    assert(await page.js(`document.body.innerText.includes('Move the database is approved.')`))
+    await until('the next one', () => page.js(`document.querySelectorAll('.answers button').length === 2`))
+    await press('Refuse')
+    await press('Refuse')
+    await until('the refusal', async () => (again(), (await cell('Move the database', 'Runs')).includes('By alice')))
+    assert.deepEqual(await rows(), ['Move the database: No run left'])
+    await page.go(`http://127.0.0.1:${port}/`)
+    await until('the actions', async () => (await rows()).length === 6)
+  })
   await step('a server that no longer answers', async () => {
     delete answers['/api/v2/status']
     await until('the error', async () => (again(), await page.js(`document.body.innerText.includes('paris does not answer: ')`)))
@@ -115,6 +167,7 @@ try {
 } finally {
   await page?.close()
   child.kill()
+  asking.kill()
   server.close()
   fs.rmSync(directory, { recursive: true, force: true })
 }
