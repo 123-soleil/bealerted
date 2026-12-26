@@ -82,9 +82,10 @@ func (s *Store) cleanup(now time.Time) {
 func (s *Store) Restore(alerts, alreadyWaiting []*alert.Alert, storedAt time.Time) (known, waiting []*alert.Alert) {
 	now := time.Now().Round(0)
 	ended := func(a *alert.Alert) bool { return a.ResolvedAt(now) && !a.ResolvedAt(storedAt) }
+	alreadyWaiting = slices.Clip(alreadyWaiting) // Do not append into the caller's backing array.
 	for _, a := range alerts {
 		if ended(a) {
-			alreadyWaiting = append(alreadyWaiting[:len(alreadyWaiting):len(alreadyWaiting)], a)
+			alreadyWaiting = append(alreadyWaiting, a)
 		} else {
 			known = append(known, a)
 		}
