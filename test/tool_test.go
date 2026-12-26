@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -316,6 +317,33 @@ func TestToolSilences(t *testing.T) {
 		if code, _, stderr := baTool("import-silences", "--url", r.url, filepath.Join(r.dir, "bad.json")); code != 1 || !strings.Contains(stderr, want) {
 			t.Errorf("%s: code %d: %s", content, code, stderr)
 		}
+	}
+}
+
+func TestToolImportUpdatedSilence(t *testing.T) {
+	r := startRoutes(t)
+	r.tool("add-silence", "--comment", "why", "--author", "me", "Full")
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(r.tool("silences", "--output", "json")), &list); err != nil {
+		t.Fatal(err)
+	}
+
+	original := maps.Clone(list[0])
+	delete(original, "id")
+	list[0]["comment"] = "new"
+	list = append(list, original)
+
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write("import.json", string(data))
+	file := filepath.Join(r.dir, "import.json")
+	if got := r.tool("import-silences", file); got != "1 created, 1 changed, 0 already there, 0 over\n" {
+		t.Errorf("import: %s", got)
+	}
+	if got := r.tool("silences", "--output", "id"); len(strings.Fields(got)) != 2 {
+		t.Errorf("want two active silences, got %s", got)
 	}
 }
 
