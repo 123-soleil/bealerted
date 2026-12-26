@@ -8,7 +8,8 @@ change the configuration or the behavior: read its notes before an upgrade.
 - `ba-action`, in development: it runs a command, or sends an HTTP request, when alerts and metrics meet
   all your conditions. The number of runs is limited, and an alert tells when an action did not help. An action can
   wait for the approval of someone, on its page, on the one of `ba-dashboard`, or in the incidents of
-  `ba-incident` that have similar alerts, with their new setting `actions`.
+  `ba-incident` that have similar alerts, with their new setting `actions`. It is in
+  the package `ba-utils`, with a systemd service.
 
 ## 0.12.0 - 2026-12-26
 

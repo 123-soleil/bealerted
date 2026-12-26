@@ -92,6 +92,23 @@ inventory_configuration() { # <address of bealerted> <the same one for its versi
 	printf 'services: [{name: bealerted, title: Here, version: {url: "%s/api/v2/status", json: versionInfo.goVersion}, latest: {url: "http://127.0.0.1:%s/"}}]\nservers: [{name: main, url: "%s"}]\nrefresh_interval: 1s\nweb: {listen: "127.0.0.1:18886"%s}\n' "$2" "$HOOK" "$1" "${INVENTORY_SOCKET:+, socket: $INVENTORY_SOCKET}"
 }
 inventory_shows() { grep -qF "$1" <<<"$(curl -fsS --max-time 5 "$INVENTORY/api/ba-inventory/v1/services")"; }
+# ba-action
+ACTION=http://127.0.0.1:18887
+action_configuration() { # <address of bealerted>
+	printf 'servers: [{name: main, url: "%s"}]\nrefresh_interval: 1s\nalerts: {level: none}\nactions:\n' "$1"
+	action slow Here /usr/local/bin/ba-action-slow
+	action restart Restart '/usr/bin/systemctl, restart, worker.service'
+	action forbidden Forbidden '/usr/bin/systemctl, --no-ask-password, restart, other.service'
+	action sudo Sudo '/usr/bin/sudo, -n, /usr/bin/true'
+	printf 'web: {listen: "127.0.0.1:18887"%s}\n' "${ACTION_SOCKET:+, socket: $ACTION_SOCKET}"
+}
+action() { # <name> <title> <command>
+	printf '  - {name: %s, title: %s, when: [{matchers: [alertname=Muted], muted: true}], command: [%s]}\n' "$1" "$2" "$3"
+}
+action_shows() { grep -qF "$1" <<<"$(curl -fsS --max-time 5 "$ACTION/api/ba-action/v1/actions")"; }
+action_result() { # <name> <result of its last run>
+	[ "$(curl -fsS --max-time 5 "$ACTION/api/ba-action/v1/actions" | jq -r --arg name "$1" '.actions[] | select(.name == $name) | .history[0].result')" = "$2" ]
+}
 # ba-display
 DISPLAY_URL=http://127.0.0.1:18883
 display_configuration() { # <name of the server> <address>

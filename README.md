@@ -615,6 +615,33 @@ ba-action check --config ba-action.yml # runs nothing
 ba-action run --config ba-action.yml # then open http://localhost:8886
 ```
 
+The service of the package reads `/etc/ba-action/ba-action.yml`, which its user must be able to read,
+and keeps the runs in `/var/lib/ba-action`:
+
+```sh
+sudo install -m 0640 -g ba-action ba-action.yml /etc/ba-action/
+sudo systemctl enable --now ba-action
+sudo usermod -aG bealerted ba-action # only to use the Unix socket of bealerted, then restart
+```
+
+The commands have the rights of the user `ba-action`: they can read the system, write in
+`/var/lib/ba-action`, and become nobody else, so `sudo` does not work. To let them restart a service, with
+`command: [/usr/bin/systemctl, restart, worker.service]`, write this rule in
+`/etc/polkit-1/rules.d/50-ba-action.rules`:
+
+```js
+polkit.addRule(function (action, subject) {
+  if (subject.user == "ba-action" && action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "worker.service" && action.lookup("verb") == "restart") {
+    return polkit.Result.YES;
+  }
+});
+```
+
+- To write elsewhere, run `sudo systemctl edit ba-action` and add `[Service]` and `ReadWritePaths=/srv/shop`,
+  then restart it.
+- A stop or an upgrade waits for the end of the commands that run, up to 5 minutes. After it, they are
+  killed: for longer ones, set `TimeoutStopSec` in the same way.
 - The actions are only declared in the file. The page shows them, with their conditions and their last runs.
 - If a server or a data source does not answer, or only in part, its conditions are `Unknown`, and nothing runs.
 - An alert that is silenced or inhibited does not count, as someone knows about it: `muted: true` next to
