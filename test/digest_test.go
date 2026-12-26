@@ -58,6 +58,7 @@ func TestDigestSchedule(t *testing.T) {
 		{"0 8 * * *", "Europe/Paris", "2027-03-27 12:00 UTC", "2027-03-28 08:00 CEST"},
 		{"30 1 * * *", "America/New_York", "2027-11-06 12:00 UTC", "2027-11-07 01:30 EDT, 2027-11-08 01:30 EST"},
 		{"45 1 * * *", "Australia/Lord_Howe", "2027-04-03 12:00 UTC", "2027-04-04 01:45 +11, 2027-04-05 01:45 +1030"},
+		{"10,30 2 * * *", "Australia/Lord_Howe", "2027-10-02 12:00 UTC", "2027-10-03 02:30 +11, 2027-10-03 02:40 +11"},
 		{"0 0 * * *", "America/Havana", "2028-03-11 12:00 UTC", "2028-03-12 01:00 CDT, 2028-03-13 00:00 CDT"},
 	} {
 		zone, err := time.LoadLocation(tt.zone)
