@@ -186,8 +186,14 @@ func TestSilenceStore(t *testing.T) {
 				want int
 			}{{5 * 24 * time.Hour, 2}, {2 * time.Hour, 1}, {24 * time.Hour, 0}} {
 				time.Sleep(step.wait)
-				if got := len(s.List(time.Now(), nil)); got != step.want {
-					t.Errorf("%d silences, want %d", got, step.want)
+				list := s.List(time.Now(), nil)
+				if len(list) != step.want {
+					t.Errorf("%d silences, want %d", len(list), step.want)
+				}
+				for _, one := range list {
+					if got, err := s.Get(one.ID); err != nil || got != one {
+						t.Errorf("lookup after cleanup: %v, %v", got, err)
+					}
 				}
 			}
 			cancel()
@@ -568,4 +574,36 @@ func TestSilenceIncomplete(t *testing.T) {
 		t.Errorf("silences = %v", all)
 	}
 	s.MutedBy(model.LabelSet{"a": "b"}, time.Now())
+}
+
+func BenchmarkSilenceMerge(b *testing.B) {
+	m, err := alertmanager.ParseMatcher("team=db")
+	if err != nil {
+		b.Fatal(err)
+	}
+	now := time.Now()
+	list := make([]*silence.Silence, 5000)
+	for i := range list {
+		list[i] = &silence.Silence{ID: fmt.Sprint(i), Matchers: amlabels.Matchers{m}, StartsAt: now, EndsAt: now.Add(time.Hour), UpdatedAt: now}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		var s silence.Store
+		if n := len(s.Merge(list)); n != len(list) {
+			b.Fatalf("merged %d silences", n)
+		}
+	}
+}
+
+func TestMergeSilenceBatch(t *testing.T) {
+	var s silence.Store
+	one := silenceFor(t, 0, time.Hour, "team=db")
+	one.ID, one.UpdatedAt = "one", time.Now()
+	two, newer := one, one
+	two.ID = "two"
+	newer.UpdatedAt = one.UpdatedAt.Add(time.Minute)
+	s.Merge([]*silence.Silence{&one, &two, &newer, &one})
+	if got := s.All(); len(got) != 2 || got[0] != &newer || got[1] != &two {
+		t.Errorf("merged silences = %v", got)
+	}
 }

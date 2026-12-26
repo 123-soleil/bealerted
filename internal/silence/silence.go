@@ -76,16 +76,22 @@ type Store struct {
 	silences []*Silence
 	// changes counts the changes, and versions has the last one of each silence.
 	changes  uint64
-	versions map[string]uint64
+	versions map[string]version
+}
+
+// version locates a silence without scanning the creation order on each merge.
+type version struct {
+	index  int
+	change uint64
 }
 
 // changed must be called for each silence that is new or different.
-func (s *Store) changed(id string) {
+func (s *Store) changed(i int) {
 	if s.versions == nil {
-		s.versions = map[string]uint64{}
+		s.versions = map[string]version{}
 	}
 	s.changes++
-	s.versions[id] = s.changes
+	s.versions[s.silences[i].ID] = version{i, s.changes}
 }
 
 // Run forgets the old silences until the context is done.
@@ -106,6 +112,7 @@ func (s *Store) cleanup() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
+	before := len(s.silences)
 	s.silences = slices.DeleteFunc(s.silences, func(one *Silence) bool {
 		if one.forgotten(now) {
 			delete(s.versions, one.ID)
@@ -113,6 +120,13 @@ func (s *Store) cleanup() {
 		}
 		return false
 	})
+	if len(s.silences) != before {
+		for i, one := range s.silences {
+			v := s.versions[one.ID]
+			v.index = i
+			s.versions[one.ID] = v
+		}
+	}
 }
 
 func (s *Silence) forgotten(now time.Time) bool { return !s.EndsAt.After(now.Add(-retention)) }
@@ -124,7 +138,7 @@ func (s *Store) Since(changes uint64) ([]*Silence, uint64) {
 	defer s.mu.RUnlock()
 	var list []*Silence
 	for _, one := range s.silences {
-		if s.versions[one.ID] > changes {
+		if s.versions[one.ID].change > changes {
 			list = append(list, one)
 		}
 	}
@@ -146,14 +160,16 @@ func (s *Store) Merge(silences []*Silence) []*Silence {
 		if !one.usable() || one.forgotten(now) {
 			continue
 		}
-		if i := s.index(one.ID); i < 0 {
+		i := s.index(one.ID)
+		if i < 0 {
+			i = len(s.silences)
 			s.silences = append(s.silences, one)
 		} else if one.UpdatedAt.After(s.silences[i].UpdatedAt) {
 			s.silences[i] = one
 		} else {
 			continue
 		}
-		s.changed(one.ID)
+		s.changed(i)
 		merged = append(merged, one)
 	}
 	return merged
@@ -170,8 +186,9 @@ func (s *Store) All() []*Silence {
 func (s *Store) Restore(silences []*Silence) {
 	s.mu.Lock()
 	s.silences = slices.DeleteFunc(slices.Clone(silences), func(one *Silence) bool { return !one.usable() })
-	for _, one := range s.silences {
-		s.changed(one.ID)
+	clear(s.versions)
+	for i := range s.silences {
+		s.changed(i)
 	}
 	s.mu.Unlock()
 	s.cleanup()
@@ -200,7 +217,7 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 		if canChange(s.silences[i], &silence, now) {
 			silence.UpdatedAt = after(now, s.silences[i].UpdatedAt)
 			s.silences[i] = &silence
-			s.changed(silence.ID)
+			s.changed(i)
 			return &silence, nil
 		}
 		s.expire(i, now)
@@ -214,7 +231,7 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 		silence.StartsAt = now
 	}
 	s.silences = append(s.silences, &silence)
-	s.changed(silence.ID)
+	s.changed(len(s.silences) - 1)
 	return &silence, nil
 }
 
@@ -288,11 +305,14 @@ func (s *Store) expire(i int, now time.Time) {
 	}
 	ended.EndsAt, ended.UpdatedAt = now, after(now, ended.UpdatedAt)
 	s.silences[i] = &ended
-	s.changed(ended.ID)
+	s.changed(i)
 }
 
 func (s *Store) index(id string) int {
-	return slices.IndexFunc(s.silences, func(one *Silence) bool { return one.ID == id })
+	if v, ok := s.versions[id]; ok {
+		return v.index
+	}
+	return -1
 }
 
 // Get returns a silence.
