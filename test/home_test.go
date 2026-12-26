@@ -354,3 +354,27 @@ func TestHomeCluster(t *testing.T) {
 		waitFor(t, fmt.Sprintf("receiver of the instance %d", i), func() bool { return r.home("").receivers() == "[{ops 1 0}]" })
 	}
 }
+
+func TestHomeSkippedMidnight(t *testing.T) {
+	zone, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().In(zone)
+	// Find the most recent day on which the clock skipped midnight.
+	for days := 1; days <= 366; days++ {
+		noon := time.Date(today.Year(), today.Month(), today.Day()-days+1, 12, 0, 0, 0, zone)
+		start, _ := noon.ZoneBounds()
+		if start.Hour() != 1 || start.Format(time.DateOnly) != noon.Format(time.DateOnly) || start.Add(-time.Second).Day() == noon.Day() {
+			continue
+		}
+		r := storedRunning(t, newChatServer(t).URL)
+		startStored(t, r, withHistory)
+		got := r.home(fmt.Sprintf("days=%d&zone=America/Santiago", days)).Activity.Days
+		if got[0].Name != noon.Format(time.DateOnly) || got[len(got)-1].Name != today.Format(time.DateOnly) {
+			t.Errorf("got %s through %s, want %s through %s", got[0].Name, got[len(got)-1].Name, noon.Format(time.DateOnly), today.Format(time.DateOnly))
+		}
+		return
+	}
+	t.Skip("no skipped midnight in the last year")
+}
