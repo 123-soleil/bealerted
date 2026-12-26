@@ -44,6 +44,7 @@ export default {
           h('h2', {}, one.receiver, ' ', badge(text, state)),
           facts([
             ['Channels', one.channels.join(', ') || 'none: nobody is notified'],
+            one.fallbacks && ['If a channel fails', one.fallbacks.join(', then ')],
             ['Route', h('span', { class: 'chips' }, ['first route', ...one.path].map(m => h('span', { class: 'chip' }, m)))],
             one.mutedBy.length && ['Muted by the time interval', one.mutedBy.join(', ')],
             ['Group', Object.keys(one.groupLabels).length ? labelChips(one.groupLabels) : 'all the alerts of the route'],

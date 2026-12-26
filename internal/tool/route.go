@@ -134,6 +134,9 @@ func (c *call) printRoutes(r simulate.Result) {
 			channels = "none, so nobody is notified"
 		}
 		c.line("  Channels: %s", channels)
+		if len(one.Fallbacks) > 0 {
+			c.line("  If a channel fails: %s", strings.Join(one.Fallbacks, ", then "))
+		}
 		c.line("  Route: %s", strings.Join(append([]string{"first route"}, one.Path...), " > "))
 		if len(one.MutedBy) > 0 {
 			c.line("  Muted by the time interval: %s", strings.Join(one.MutedBy, ", "))

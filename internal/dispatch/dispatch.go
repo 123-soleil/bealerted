@@ -30,7 +30,9 @@ const cleanInterval = time.Minute
 // Notification is what a channel has to send about a group.
 type Notification struct {
 	Receiver string
-	Channel  alertmanager.Channel
+	// FallbackFor is the receiver of the route if it failed, and Receiver is its fallback.
+	FallbackFor string
+	Channel     alertmanager.Channel
 	// GroupKey identifies the group, even after a reload.
 	GroupKey    string
 	GroupLabels model.LabelSet
@@ -345,9 +347,15 @@ func (d *Dispatcher) due(gen *generation, g *group, state sentState) bool {
 	route := g.id.route
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return slices.ContainsFunc(gen.config.Receiver(route.Receiver).Channels(), func(channel alertmanager.Channel) bool {
-		return d.sent.reason(sentID{g.key, route.Receiver, channel.Type, channel.Index}, state, channel.SendResolved, route.RepeatInterval) != ""
-	})
+	for i, receiver := range gen.config.Fallbacks(route.Receiver) {
+		if slices.ContainsFunc(receiver.Channels(), func(channel alertmanager.Channel) bool {
+			reason := d.sent.reason(sentID{g.key, receiver.Name, channel.Type, channel.Index}, state, channel.SendResolved, route.RepeatInterval)
+			return reason == AllResolved || i == 0 && reason != ""
+		}) {
+			return true
+		}
+	}
+	return false
 }
 
 // read returns the alerts of a group as they are now, and those that are resolved.
@@ -386,76 +394,24 @@ func (d *Dispatcher) notify(gen *generation, g *group, all []*alert.Alert, now t
 	if len(alerts) == 0 {
 		return true // What was notified is remembered, for the end of the silence.
 	}
-	firing := slices.DeleteFunc(slices.Clone(alerts), func(a *alert.Alert) bool { return !a.EndsAt.IsZero() })
 	route := g.id.route
 	ctx, cancel := context.WithTimeout(gen.ctx, max(route.GroupInterval, minTimeout))
 	defer cancel()
-	var (
-		wg          sync.WaitGroup
-		channels    = gen.config.Receiver(route.Receiver).Channels()
-		errs        = make([]error, len(channels))
-		routeLabels = sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, all) })
+	chain := gen.config.Fallbacks(route.Receiver)
+	deadline, _ := ctx.Deadline()
+	r := &round{
+		Dispatcher: d, gen: gen, group: g, alerts: alerts, decided: decided,
+		firing: slices.DeleteFunc(slices.Clone(alerts), func(a *alert.Alert) bool { return !a.EndsAt.IsZero() }),
 		// The next look at the group must find it, even after a failure.
-		common = newSentState(alerts, now, 2*(route.RepeatInterval+route.GroupInterval))
-	)
-	for i, channel := range channels {
-		wg.Go(func() {
-			id := sentID{g.key, route.Receiver, channel.Type, channel.Index}
-			d.mu.Lock()
-			state, known := d.sent.await(id, common, d.waiting)
-			if !known {
-				d.mu.Unlock()
-				errs[i] = errLater
-				return
-			}
-			reason := d.sent.reason(id, state, channel.SendResolved, route.RepeatInterval)
-			waits := reason != "" && decided != nil && d.sent.reason(id, *decided, channel.SendResolved, route.RepeatInterval) == ""
-			memory := map[string]string{}
-			if reason != FirstNotification {
-				maps.Copy(memory, d.sent[id].memory)
-			}
-			d.mu.Unlock()
-			if waits {
-				errs[i] = errLater
-				return
-			}
-			if reason == "" {
-				return
-			}
-			content := alerts
-			if !channel.SendResolved {
-				content = firing
-			}
-			// A channel that does not want the end of the alerts still forgets them.
-			if len(content) > 0 {
-				if errs[i] = gen.send(ctx, Notification{
-					Receiver: route.Receiver, Channel: channel, GroupKey: g.key, GroupLabels: g.labels,
-					RouteLabels: routeLabels(), Reason: reason, Alerts: content, Memory: memory,
-				}); errs[i] != nil {
-					level := slog.LevelError
-					if gen.ctx.Err() != nil {
-						level = slog.LevelDebug // It is stopped by a reload.
-					}
-					d.log.Log(ctx, level, "notification failed", "receiver", route.Receiver, "channel", channel.String(), "group", g.key, "error", errs[i])
-					return
-				}
-			}
-			d.mu.Lock()
-			d.changes++
-			if now := time.Now(); now.Sub(d.cleaned).Abs() >= cleanInterval {
-				d.sent.clean(now)
-				d.cleaned = now
-			}
-			d.sent.record(id, state, memory, d.changes)
-			d.mu.Unlock()
-			if d.cluster != nil {
-				d.cluster.Changed()
-			}
-		})
+		state:    newSentState(alerts, now, lifetime(route)),
+		labels:   sync.OnceValue(func() model.LabelSet { return d.routeLabels(gen, g, all) }),
+		patience: min(fallbackDelay, time.Until(deadline)/time.Duration(len(chain))),
 	}
-	wg.Wait()
-	return !slices.ContainsFunc(errs, func(err error) bool { return err != nil })
+	return r.notify(ctx, chain, true)
 }
+
+// lifetime is how long a notification is remembered.
+func lifetime(r *alertmanager.Route) time.Duration { return 2 * (r.RepeatInterval + r.GroupInterval) }
 
 // routeLabels expands the templates of the labels of the route. Those that fail are left
 // out.

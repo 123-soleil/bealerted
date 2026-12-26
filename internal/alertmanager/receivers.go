@@ -19,8 +19,11 @@ import (
 
 // Receiver is who gets the notifications of a route. It may have no channel.
 type Receiver struct {
-	Name       string
-	Labels     map[string]string
+	Name   string
+	Labels map[string]string
+	// Fallback is the receiver to use when a channel of this one fails. It may be empty.
+	// Alertmanager does not have it.
+	Fallback   string
 	Discord    []Discord
 	Email      []Email
 	Incidentio []Incidentio
@@ -464,7 +467,7 @@ func (p *parser) readReceivers(n *yaml.Node) {
 			r          Receiver
 			labels     *yaml.Node
 			nodes      = map[string]**yaml.Node{}
-			targets    = map[string]any{"name": &r.Name, "labels": &labels}
+			targets    = map[string]any{"name": &r.Name, "labels": &labels, "fallback": &r.Fallback}
 			receiverID = fmt.Sprintf("receivers[%d]", i)
 		)
 		if name := p.Peek(item, "name"); name != "" {
@@ -481,7 +484,7 @@ func (p *parser) readReceivers(n *yaml.Node) {
 			nodes[kind] = new(*yaml.Node)
 			targets[kind+"_configs"] = nodes[kind]
 		}
-		p.Fields(item, "receiver", targets)
+		found := p.Fields(item, "receiver", targets)
 		switch {
 		case r.Name == "":
 			p.Errorf(item, "name is required")
@@ -536,6 +539,9 @@ func (p *parser) readReceivers(n *yaml.Node) {
 		each("sms", func(n *yaml.Node) { r.SMS = append(r.SMS, p.sms(n)) })
 		each("zulip", func(n *yaml.Node) { r.Zulip = append(r.Zulip, p.zulip(n)) })
 		p.result.Receivers = append(p.result.Receivers, r)
+		if r.Fallback != "" {
+			p.fallbacks[r.Name] = found["fallback"]
+		}
 	}
 }
 

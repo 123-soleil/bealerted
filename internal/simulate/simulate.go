@@ -40,6 +40,9 @@ type Silence struct {
 type Route struct {
 	Receiver string   `json:"receiver"`
 	Channels []string `json:"channels"`
+	// Fallbacks are the receivers used, one after the other, when a channel of the previous one
+	// fails.
+	Fallbacks []string `json:"fallbacks,omitempty"`
 	// Path has the matchers of each route from the first one, which has none, to this one.
 	Path        []string       `json:"path"`
 	GroupLabels model.LabelSet `json:"groupLabels"`
@@ -72,6 +75,9 @@ func Run(c *alertmanager.Config, set model.LabelSet, at time.Time) Result {
 		}
 		for _, channel := range c.Receiver(r.Receiver).Channels() {
 			one.Channels = append(one.Channels, channel.String())
+		}
+		for _, fallback := range c.Fallbacks(r.Receiver)[1:] {
+			one.Fallbacks = append(one.Fallbacks, fallback.Name)
 		}
 		if len(one.Channels) > 0 && len(one.MutedBy) == 0 && !slices.Contains(result.Notified, r.Receiver) {
 			result.Notified = append(result.Notified, r.Receiver)
