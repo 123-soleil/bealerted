@@ -677,6 +677,9 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
   the one of `ba-dashboard` or `ba-incident`. bealerted receives the
   alert `ActionToApprove` until then. The conditions must still be met at this time, and an answer never covers an alert, or a series, that came after. After a refusal, the action does not
   ask again until its conditions have not been met for `reset_after`.
+- Outside its `hours`, and during a maintenance about the same labels, an action is `On hold`. If `ba-incident` does not
+  answer, or if an alert or a series does not have a label of the maintenance, it waits too, in doubt. After the
+  maintenance, `for` starts again. A run that waited for an approval is taken away, and asked again later.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.
 - The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
   that restarts the machine does not run in a loop. If the disk refuses, nothing runs.
