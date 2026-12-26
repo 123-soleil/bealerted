@@ -75,6 +75,10 @@ func mergeSilences(sources []*Source) []*MergedSilence {
 			slices.Sort(matchers)
 			// An Alertmanager only keeps the milliseconds.
 			key := fmt.Sprintf("%q %d %q %q %q %q", matchers, one.EndsAt.UnixMilli(), one.CreatedBy, one.Comment, one.Status.State, one.Annotations)
+			// A pending start is scheduled, not the time the server received the silence.
+			if one.Status.State == "pending" {
+				key += fmt.Sprintf(" %d", one.StartsAt.UnixMilli())
+			}
 			merged := found[key]
 			if merged == nil {
 				merged = &MergedSilence{
