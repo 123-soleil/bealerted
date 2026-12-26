@@ -118,6 +118,27 @@ EXPOSE 8885
 ENTRYPOINT ["/usr/bin/ba-inventory"]
 CMD ["run", "--config", "/etc/ba-inventory/ba-inventory.yml"]
 
+FROM base AS ba-action
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-action" \
+      org.opencontainers.image.description="Actions that run when alerts and metrics meet conditions" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-action.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+# There is no shell: the README tells how to add programs for the commands.
+COPY --from=build /src/bin/ba-action /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-action/
+# The runs. A new volume takes this owner.
+COPY --from=build --chown=65532:65532 /state /var/lib/ba-action
+
+WORKDIR /var/lib/ba-action
+EXPOSE 8886
+ENTRYPOINT ["/usr/bin/ba-action"]
+CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
+
 # The last one is the default.
 FROM base AS bealerted
 

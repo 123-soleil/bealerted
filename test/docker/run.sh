@@ -3,25 +3,27 @@
 # system. It needs Docker, curl and python3.
 #
 #   test/docker/run.sh <image of bealerted> <image of ba-dashboard> <image of ba-display> \
-#       <image of ba-incident> <image of ba-status> <image of ba-inventory>
+#       <image of ba-incident> <image of ba-status> <image of ba-inventory> <image of ba-action>
 set -euo pipefail
 
-IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
-DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
-DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
-INCIDENT_IMAGE=${4:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
-STATUS_IMAGE=${5:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
-INVENTORY_IMAGE=${6:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+INCIDENT_IMAGE=${4:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+STATUS_IMAGE=${5:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+INVENTORY_IMAGE=${6:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
+ACTION_IMAGE=${7:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory> <ba-action>}
 NAME=bealerted-image-test
 DASHBOARD_NAME=ba-dashboard-image-test
 DISPLAY_NAME=ba-display-image-test
 INCIDENT_NAME=ba-incident-image-test
 STATUS_NAME=ba-status-image-test
 INVENTORY_NAME=ba-inventory-image-test
+ACTION_NAME=ba-action-image-test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; docker logs "$INCIDENT_NAME"; docker logs "$STATUS_NAME"; docker logs "$INVENTORY_NAME"; }
-trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" "$INCIDENT_NAME" "$STATUS_NAME" "$INVENTORY_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" "$INCIDENT_NAME" "$STATUS_NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; docker logs "$INCIDENT_NAME"; docker logs "$STATUS_NAME"; docker logs "$INVENTORY_NAME"; docker logs "$ACTION_NAME"; }
+trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" "$INCIDENT_NAME" "$STATUS_NAME" "$INVENTORY_NAME" "$ACTION_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" "$INCIDENT_NAME" "$STATUS_NAME" "$ACTION_NAME" >/dev/null 2>&1 || true; docker rmi "$ACTION_NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
@@ -29,7 +31,7 @@ version=$(docker run --rm "$IMAGE" --version)
 [ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
-for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE" "$INCIDENT_IMAGE" "$STATUS_IMAGE" "$INVENTORY_IMAGE"; do
+for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE" "$INCIDENT_IMAGE" "$STATUS_IMAGE" "$INVENTORY_IMAGE" "$ACTION_IMAGE"; do
 	title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$name")
 	[ "$(docker run --rm "$name" --version)" = "$title ${version#* }" ] || fail "$name has another version"
 	[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$name")" = "${version#* } 65532:65532" ] || fail "wrong version or user of $name"
@@ -155,8 +157,39 @@ mv "$WORK/inventory/new" "$WORK/inventory/ba-inventory.yml"
 docker kill -s HUP "$INVENTORY_NAME" >/dev/null
 wait_for "new configuration of ba-inventory" inventory_shows '"title":"Renamed"'
 
+step "ba-action"
+mkdir "$WORK/action" "$WORK/own"
+chmod 0755 "$WORK/action"
+hook=$(printf '  - {name: hook, title: Hook, when: [{matchers: [alertname=Muted], muted: true}], request: {url: "http://127.0.0.1:%s/", body: %s}}' "$HOOK" "'{\"alerts\": [{\"labels\": {\"alertname\": \"FromAction\"}, \"status\": \"firing\"}]}'")
+action_configuration "$API" "$hook" >"$WORK/action/ba-action.yml"
+chmod 0644 "$WORK/action/ba-action.yml"
+action_options=(-d --name "$ACTION_NAME" --init --network host --read-only --cap-drop ALL --security-opt no-new-privileges
+	-v "$WORK/action:/etc/ba-action:ro" -v "$ACTION_NAME:/var/lib/ba-action")
+docker run "${action_options[@]}" "$ACTION_IMAGE" >/dev/null
+wait_for "the request is sent" notified FromAction
+wait_for "its result is on the page" action_result hook success
+docker rm -f "$ACTION_NAME" >/dev/null
+# With a command, in an image that is built as in the documentation.
+awk '/^```dockerfile$/ { inside = 1; next } /^```$/ { inside = 0 } inside' "$(dirname "$0")/../../README.md" |
+	sed "s|ghcr.io/bealerted/ba-action:latest|$ACTION_IMAGE|" >"$WORK/own/Dockerfile"
+grep -q "from=$ACTION_IMAGE" "$WORK/own/Dockerfile" || fail "the Dockerfile is not in the README"
+slow_script >"$WORK/own/restart-worker"
+docker buildx build --builder default -q -t "$ACTION_NAME" "$WORK/own" >/dev/null # This builder knows the image to test.
+action_configuration "$API" "$hook"$'\n'"$(action slow Here /usr/local/bin/restart-worker)" >"$WORK/action/ba-action.yml"
+docker run "${action_options[@]}" "$ACTION_NAME" >/dev/null
+wait_for "the slow command runs" docker exec "$ACTION_NAME" test -s /var/lib/ba-action/slow
+docker stop -t 60 "$ACTION_NAME" >/dev/null # It waits for the command.
+docker start "$ACTION_NAME" >/dev/null
+wait_for "the runs are kept" action_result slow success
+sed 's/title: Here/title: Renamed/' "$WORK/action/ba-action.yml" >"$WORK/action/new"
+chmod 0644 "$WORK/action/new"
+mv "$WORK/action/new" "$WORK/action/ba-action.yml"
+docker kill -s HUP "$ACTION_NAME" >/dev/null
+wait_for "new configuration of ba-action" action_shows '"title":"Renamed"'
+[ "$(docker exec "$ACTION_NAME" cat /var/lib/ba-action/slow | tr '\n' ' ')" = "start end " ] || fail "the command was stopped in the middle, or ran again"
+
 step "Stop"
-for name in "$INVENTORY_NAME" "$STATUS_NAME" "$INCIDENT_NAME" "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
+for name in "$ACTION_NAME" "$INVENTORY_NAME" "$STATUS_NAME" "$INCIDENT_NAME" "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
 	docker stop -t 60 "$name" >/dev/null
 	code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 	[ "$code" = 0 ] || fail "exit code $code of $name"
