@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/prometheus/alertmanager/pkg/labels"
-	"github.com/prometheus/common/model"
 )
 
 // Levels are those of the label level of bealerted, from the most serious one. The other words
@@ -65,11 +64,12 @@ type Alert struct {
 
 // Matches tells whether all the matchers match the labels of the alert.
 func (a *Alert) Matches(matchers labels.Matchers) bool {
-	set := make(model.LabelSet, len(a.Labels))
-	for name, value := range a.Labels {
-		set[model.LabelName(name)] = model.LabelValue(value)
+	for _, m := range matchers {
+		if !m.Matches(a.Labels[m.Name]) {
+			return false
+		}
 	}
-	return matchers.Matches(set)
+	return true
 }
 
 // AlertServer is what one server tells of an alert.
