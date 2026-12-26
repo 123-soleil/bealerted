@@ -204,6 +204,9 @@ func TestNotifyBatches(t *testing.T) {
 	m.Send()
 	start(m)()
 
+	if status := m.Status(); len(status) != 1 || status[0].Dropped != 1 || status[0].Pending != 0 {
+		t.Errorf("status after draining the queue = %+v", status)
+	}
 	var sizes []int
 	hosts := map[string]bool{}
 	for i, request := range am.all() {

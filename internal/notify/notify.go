@@ -355,8 +355,11 @@ func (s *sender) next(now time.Time) map[string]*item {
 		if len(batch) == 0 {
 			tenant = i.tenant
 		}
-		if i.tenant == tenant && len(batch) < maxBatch {
+		if i.tenant == tenant {
 			batch[key] = i
+			if len(batch) == maxBatch {
+				break
+			}
 		}
 	}
 	return batch
