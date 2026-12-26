@@ -83,6 +83,7 @@ func TestDiscoveryStatic(t *testing.T) {
 		"static_configs: [{targets: ['b:2', 'a:1', 'b:2']}, {targets: [c]}]":                                                                              {"http://a:1", "http://b:2", "http://c"},
 		"static_configs: [{targets: ['a:1']}], scheme: https, path_prefix: x/y/":                                                                          {"https://a:1/x/y"},
 		"static_configs: [{targets: ['https://a:1', 'http://b/p/api/v2/alerts', 'c/q', 'd/']}]":                                                           {"http://b/p", "http://c/q", "http://d", "https://a:1"},
+		"static_configs: [{targets: ['http://b/p/api/v2/alerts/', 'http://b/p/api/v2/alerts', 'a/api/v2/alerts/']}]":                                      {"http://a", "http://b/p"},
 		"static_configs: [{targets: ['[::1]:9']}]":                                                                                                        {"http://[::1]:9"},
 		"static_configs: [{targets: ['a:1', 'b:1'], labels: {l: v}}], relabel_configs: [{source_labels: [__address__, l], regex: 'a:1;v', action: keep}]": {"http://a:1"},
 		"static_configs: [{targets: ['a:1']}], relabel_configs: [{target_label: __scheme__, replacement: https}, {target_label: __address__, replacement: 'z:2'}, {target_label: __alerts_path__, replacement: /p/api/v2/alerts}]": {"https://z:2/p"},
