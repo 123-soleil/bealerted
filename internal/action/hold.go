@@ -160,6 +160,9 @@ func readMaintenances(ctx context.Context, client *httpclient.Client) ([]mainten
 	}
 	var all []maintenance
 	for _, m := range *answer.Maintenances {
+		if m.StartsAt.IsZero() || m.EndsAt.IsZero() || !m.EndsAt.After(m.StartsAt) {
+			return nil, fmt.Errorf("the maintenance #%d has an invalid time interval", m.ID)
+		}
 		one := maintenance{id: m.ID, title: strings.TrimSpace(watch.OneLine(m.Title)), startsAt: m.StartsAt, endsAt: m.EndsAt}
 		for _, text := range m.Matchers {
 			matcher, err := text.Compile()
