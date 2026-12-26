@@ -254,7 +254,7 @@ func (s *service) Handle(mux *http.ServeMux) {
 		}
 		return id, err
 	}))
-	mux.HandleFunc("GET "+apiPath+"incidents/{id}/actions", s.read(s.readActions))
+	mux.HandleFunc("GET "+apiPath+"incidents/{id}/actions", s.readActions)
 	mux.HandleFunc("POST "+apiPath+"incidents/{id}/actions", s.answerAction)
 	mux.HandleFunc("GET "+apiPath+"public", s.read(s.public))
 	mux.HandleFunc("GET "+apiPath+"backups", s.read(s.readBackups))

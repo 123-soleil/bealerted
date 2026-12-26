@@ -650,7 +650,7 @@ func TestDashboardApprovals(t *testing.T) {
 	for got, want := range map[string]string{
 		answer("x", one.ID, true):      `400 "unknown ba-action"`,
 		answer("web-1", "", true):      `400 "invalid request: id is required"`,
-		answer("web-1", "other", true): `502 "this run no longer waits: someone answered, or its conditions are no longer met"`,
+		answer("web-1", "other", true): `502 "this run no longer waits: someone answered, or its conditions are no longer met, or they found something else"`,
 		answer("gone", one.ID, true):   `502 "it does not answer like ba-action: check its address"`,
 	} {
 		if got != want {

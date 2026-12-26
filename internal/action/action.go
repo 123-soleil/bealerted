@@ -159,6 +159,8 @@ type entry struct {
 	// input is what the conditions found last, and request the run that waits for someone.
 	input   input
 	request *Approval
+	// answers are the last ones of the data sources, or nil before the first ones.
+	answers []asked
 	// blocked tells why the action cannot run at all.
 	blocked string
 }
@@ -303,6 +305,8 @@ func (a *actions) open(c *Config) error {
 		} else if p.running() {
 			last := &p.History[0]
 			last.Result, last.Detail, last.EndedAt, p.LastEnd = Lost, "ba-action stopped during this run", now, now
+		} else if p.LastEnd.After(now) { // The clock was wrong: do not wait until then.
+			p.LastEnd = now
 		}
 	}
 	a.mu.Lock()
@@ -319,6 +323,11 @@ func (a *actions) use(c *Config, clients *clients) {
 	}
 	entries := make([]*entry, len(c.Actions))
 	kept := map[string]*progress{}
+	for name, p := range a.progress {
+		if p.running() { // Its action may be removed, then come back before the end.
+			kept[name] = p
+		}
+	}
 	for i, action := range c.Actions {
 		e := &entry{action: action, client: clients.requests[action.Name], state: Unsure, progress: a.progress[action.Name]}
 		for k := range action.When {
@@ -333,11 +342,11 @@ func (a *actions) use(c *Config, clients *clients) {
 		e.progress.DryRun = action.DryRun
 		if old := before[action.Name]; old != nil {
 			if reflect.DeepEqual(old.action.When, action.When) {
-				e.conditions, e.state, e.metSince, e.calmSince, e.input = old.conditions, old.state, old.metSince, old.calmSince, old.input
+				e.conditions, e.state, e.metSince, e.calmSince, e.input, e.answers = old.conditions, old.state, old.metSince, old.calmSince, old.input, old.answers
 			}
 			if !old.action.same(&action) { // Someone corrected it.
 				e.progress.reset()
-			} else {
+			} else if !action.DryRun && e.progress.Runs < action.Runs { // Otherwise nobody can answer it.
 				e.request = old.request
 			}
 		}
@@ -362,14 +371,15 @@ func (a *actions) follow(ctx context.Context, e *entry, sources map[string]*data
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
-		a.mu.Lock()
-		state := a.alerts
-		a.mu.Unlock()
-		conditions, together, in := e.action.evaluate(ctx, state, sources, interval)
+		answers := e.action.query(ctx, sources, interval)
 		if ctx.Err() != nil {
 			return
 		}
-		a.decide(e, conditions, together, in)
+		a.mu.Lock()
+		e.answers = answers
+		a.decide(e)
+		a.render()
+		a.mu.Unlock()
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
@@ -378,15 +388,13 @@ func (a *actions) follow(ctx context.Context, e *entry, sources map[string]*data
 	}
 }
 
-// decide runs the action if everything allows it.
-func (a *actions) decide(e *entry, conditions []ConditionStatus, together string, in input) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	defer a.render()
+// decide runs the action if everything allows it, with the alerts of now: some may have ended during
+// the queries. The lock must be held.
+func (a *actions) decide(e *entry) {
 	now := time.Now()
-	e.conditions, e.state, e.input = conditions, together, in
+	e.conditions, e.state, e.input = e.action.evaluate(e.answers, a.alerts)
 	p := e.progress
-	switch together {
+	switch e.state {
 	case Met:
 		e.calmSince = time.Time{}
 		if e.metSince.IsZero() {
@@ -397,7 +405,7 @@ func (a *actions) decide(e *entry, conditions []ConditionStatus, together string
 		if e.calmSince.IsZero() {
 			e.calmSince = now
 		}
-		if e.blocked = ""; (p.Runs > 0 || p.Refused) && !p.running() && now.Sub(e.calmSince) >= e.action.ResetAfter {
+		if e.blocked = ""; (p.Runs > 0 || p.Refused) && !p.running() && !now.Before(e.resetAt()) {
 			p.Runs, p.Refused = 0, false
 			if err := a.save(); err != nil {
 				a.Log.Error("the state is not saved", "error", err)
@@ -430,6 +438,16 @@ func (e *entry) nextAt() time.Time {
 		next = last.Add(e.action.Wait)
 	}
 	return next
+}
+
+// resetAt is when the action has all its runs again, if its conditions remain not met. The time of a run
+// does not count: its failure would be forgotten at its end.
+func (e *entry) resetAt() time.Time {
+	from := e.calmSince
+	if last := e.progress.LastEnd; last.After(from) {
+		from = last
+	}
+	return from.Add(e.action.ResetAfter)
 }
 
 // start runs the action, once the disk knows it. By is who approved it, if someone did. The lock must
@@ -563,7 +581,7 @@ func (e *entry) status(now time.Time) Status {
 	case e.state == Met:
 		one.State, one.NextAt = Waiting, e.nextAt()
 	case e.state == Unmet && (p.Runs > 0 || p.Refused):
-		one.ResetAt = e.calmSince.Add(e.action.ResetAfter)
+		one.ResetAt = e.resetAt()
 	}
 	return one
 }

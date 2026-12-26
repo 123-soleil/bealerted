@@ -57,11 +57,11 @@ another program of the package.
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | [Available from 0.11.0](#ba-status) |
 | `ba-inventory` | Versions of your services, with alerts for the updates and the vulnerabilities | [Available from 0.12.0](#ba-inventory) |
-| `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | [In development](#ba-action) |
+| `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | [Available from 0.13.0](#ba-action) |
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
-also has `ba-tool`. `ba-dashboard`, `ba-display` and `ba-incident` have their own, such as
+also has `ba-tool`. The other programs have their own, such as
 `ghcr.io/bealerted/ba-dashboard`.
 
 ### ba-dashboard
@@ -568,7 +568,7 @@ The image `ghcr.io/bealerted/ba-inventory` reads the same file. There is an
 ### ba-action
 
 Runs what you define when several conditions are met together, such as an alert that fires and a metric
-above a limit. It is in development: it is not in a published version yet.
+above a limit. [Its documentation](https://bealerted.github.io/docs/ba-action.html) has all the settings.
 
 ```yaml
 # ba-action.yml
@@ -667,19 +667,19 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
   after `wait`, bealerted receives the alert `ActionFailed`, with the label `action`. This alert never starts an action.
 - With `approval`, the action waits for a user with the role `editor`, who approves or refuses on the page, or on
   the one of `ba-dashboard` or `ba-incident`. bealerted receives the
-  alert `ActionToApprove` until then. The conditions must still be met at this time. After a refusal, the action does not
+  alert `ActionToApprove` until then. The conditions must still be met at this time, and an answer never covers an alert, or a series, that came after. After a refusal, the action does not
   ask again until its conditions have not been met for `reset_after`.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.
 - The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
   that restarts the machine does not run in a loop. If the disk refuses, nothing runs.
-- A program, or a server, receives the reasons in JSON, on its standard input or as the body: `action`,
+- A program receives the reasons in JSON, on its standard input, and a server as the body, unless you write another `body` or use `GET`: `action`,
   `time`, `alerts` with their labels, and `queries` with their series. Others may choose the values of the labels: check them
   before you use them in a command.
 - A program has the rights of ba-action, and starts in the directory of the file. It only has the variables `PATH`,
   `HOME`, `USER`, `LANG`, `TZ` and `BA_ACTION`, the name of the action. The page shows the end of its output: do not
   write secrets there.
 - A request is sent only once. If the answer is lost, the result is `Unknown`, and it counts as a run.
-- After a reload, an action whose conditions, command, request or approval changed can run again at once.
+- After a reload, an action whose conditions, command, request, approval or `dry_run` changed can run again at once.
 - If ba-action stops, it first waits for the end of the runs.
 - `/metrics` has `ba_action_needs_attention` and `ba_action_runs_total`. `/api/ba-action/v1/actions` has all the page as
   JSON.

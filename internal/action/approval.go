@@ -4,11 +4,12 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/bealerted/bealerted/internal/accounts"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -22,13 +23,15 @@ const (
 
 // Approval is a run that waits for the agreement of someone.
 type Approval struct {
-	// ID is another one each time that the conditions start to be met: an old page cannot approve
-	// what it did not show.
+	// ID is another one each time that the conditions start to be met, or find something more: an old
+	// page cannot approve what it did not show.
 	ID    string    `json:"id"`
 	Since time.Time `json:"since"`
 	// Reasons are what the conditions find now, and Alerts the labels of the alerts among them.
 	Reasons []string            `json:"reasons"`
 	Alerts  []map[string]string `json:"alerts"`
+	// covers has the alerts and the series that the conditions found.
+	covers map[string]bool
 }
 
 // Answer is what someone decides.
@@ -67,8 +70,8 @@ func (a *actions) approve(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = json.Unmarshal(data, &answer)
 	}
-	if err == nil && (answer.ID == "" || len(answer.OnBehalfOf) > maxName) {
-		err = errors.New("id is required, and onBehalfOf is a name")
+	if err == nil && (answer.ID == "" || utf8.RuneCountInString(answer.OnBehalfOf) > maxName) {
+		err = fmt.Errorf("id is required, and onBehalfOf is a name of %d characters at most", maxName)
 	}
 	if err != nil {
 		reply(http.StatusBadRequest, "invalid request: "+watch.OneLine(err.Error()))
@@ -99,6 +102,12 @@ func (a *actions) answer(answer Answer, by string) *refusal {
 		if !answer.Approve {
 			return a.refuse(e, by, now)
 		}
+		if e.answers != nil { // The alerts may have changed since the last look at the conditions.
+			a.decide(e)
+		}
+		if e.request == nil || e.request.ID != answer.ID {
+			break
+		}
 		if !e.ready(now) {
 			return &refusal{http.StatusConflict, "nobody knows whether its conditions are still met: try again later"}
 		}
@@ -108,7 +117,7 @@ func (a *actions) answer(answer Answer, by string) *refusal {
 		e.request = nil
 		return nil
 	}
-	return &refusal{http.StatusConflict, "this run no longer waits: someone answered, or its conditions are no longer met"}
+	return &refusal{http.StatusConflict, "this run no longer waits: someone answered, or its conditions are no longer met, or they found something else"}
 }
 
 // refuse does not ask again until the conditions have not been met for a while. The lock must be held.
@@ -120,17 +129,50 @@ func (a *actions) refuse(e *entry, by string, now time.Time) *refusal {
 		*e.progress = before
 		return &refusal{http.StatusServiceUnavailable, "the state cannot be saved: " + err.Error()}
 	}
-	e.request = nil
+	e.request, e.blocked = nil, ""
 	a.Log.Info("the run is refused", "action", e.action.Name, "by", watch.OneLine(by))
 	return nil
 }
 
 // ask waits for someone, instead of a run. The lock must be held.
 func (a *actions) ask(e *entry, now time.Time) {
-	if e.request == nil {
-		e.request = &Approval{ID: rand.Text(), Since: now}
+	covers := e.input.found()
+	if e.request == nil || !includes(e.request.covers, covers) {
+		since := now
+		if e.request != nil {
+			since = e.request.Since
+		}
+		e.request = &Approval{ID: rand.Text(), Since: since}
 		a.Log.Info("the action waits for an approval", "action", e.action.Name, "reasons", strings.Join(reasons(e.conditions), "; "))
 	}
+	e.request.covers = covers // Something that goes away, then comes back, is new.
+}
+
+// found returns the alerts and the series, without their values, which always change.
+func (in *input) found() map[string]bool {
+	all := map[string]bool{}
+	add := func(kind string, labels map[string]string) {
+		key, _ := json.Marshal([]any{kind, labels}) // It cannot fail, and sorts the labels.
+		all[string(key)] = true
+	}
+	for _, alert := range in.Alerts {
+		add("", alert.Labels)
+	}
+	for _, query := range in.Queries {
+		for _, series := range query.Series {
+			add(query.Query, series.Labels)
+		}
+	}
+	return all
+}
+
+func includes(all, some map[string]bool) bool {
+	for key := range some {
+		if !all[key] {
+			return false
+		}
+	}
+	return true
 }
 
 // approvalNotice is the alert about a run that waits, or nil. It is not known during an outage.
