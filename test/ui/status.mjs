@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
-import { freePort, open, sleep, tools } from './browser.mjs'
+import { freePort, open, sleep, stop, tools } from './browser.mjs'
 
 const programs = path.resolve(process.argv[2] ?? 'bin')
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-status-'))
@@ -124,7 +124,7 @@ try {
       await hasNot('since')
     },
     async 'a bealerted that stops: nobody knows'() {
-      children.server.kill()
+      await stop(children.server)
       await becomes('The state of some products is unknown')
       assert.deepEqual(await states(), ['Unknown', 'Unknown', 'Unknown'])
       await shot('unknown')
@@ -132,7 +132,7 @@ try {
       await becomes('All products are operational')
     },
     async 'ba-status stops, then comes back in another language'() {
-      children.status.kill()
+      await stop(children.status)
       await becomes('This page is not up to date since')
       await has('All products are operational')
       assert(await page.js('getComputedStyle(document.getElementById("summary")).opacity < 0.5'), 'an old state looks like the current one')
@@ -166,8 +166,7 @@ web: {listen: "127.0.0.1:${incidents}"}
       const plan = { title: 'internal', servers: ['paris'], matchers: [{ name: 'a', value: 'b', isEqual: true }] }
       await send('maintenances', { ...plan, publicTitle: 'New version of the shop', publicText: 'Orders stop for 10 minutes.', startsAt: on(0), endsAt: on(1) })
       await send('maintenances', { ...plan, publicTitle: 'Move to another site', startsAt: on(48), endsAt: on(50) })
-      children.status.kill()
-      await sleep(300)
+      await stop(children.status)
       file('ba-status.yml', configuration('  title: Example status') + `incidents: {url: "http://127.0.0.1:${incidents}"}\n`)
       await start('status', 'ba-status', port, '--config', config)
       await page.go(`http://127.0.0.1:${port}/ba-status/`)
@@ -194,8 +193,7 @@ web: {listen: "127.0.0.1:${incidents}"}
     },
     async 'a customer asks to be told'() {
       await new Promise(resolve => smtp.listen(0, '127.0.0.1', resolve))
-      children.status.kill()
-      await sleep(300)
+      await stop(children.status)
       file('ba-status.yml', configuration('  title: Example status') + `subscriptions:
   url: http://localhost:${port}/ba-status/
   browser: true
@@ -240,8 +238,7 @@ web: {listen: "127.0.0.1:${incidents}"}
       await post(alert({ alertname: 'ShopSlow' }))
     },
     async 'the team corrects the page'() {
-      children.status.kill()
-      await sleep(300)
+      await stop(children.status)
       file('ba-status.yml', configuration('  title: Example status') + `accounts:
   users:
     - {name: alice, password_hash: "${hash}", role: editor}
@@ -305,6 +302,6 @@ web: {listen: "127.0.0.1:${incidents}"}
 } finally {
   smtp.close()
   await page?.close()
-  await Promise.all(Object.values(children).map(child => child.exitCode ?? child.signalCode ?? new Promise(resolve => { child.on('exit', resolve); child.kill() })))
+  await Promise.all(Object.values(children).map(stop))
   fs.rmSync(directory, { recursive: true, force: true })
 }

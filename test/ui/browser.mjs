@@ -7,6 +7,15 @@ import path from 'node:path'
 
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 
+// A replacement needs the same port and storage lock.
+export function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  return new Promise(resolve => {
+    child.once('exit', resolve)
+    child.kill()
+  })
+}
+
 export const freePort = () => new Promise(resolve => {
   const server = net.createServer().listen(0, '127.0.0.1', () => { const { port } = server.address(); server.close(() => resolve(port)) })
 })
