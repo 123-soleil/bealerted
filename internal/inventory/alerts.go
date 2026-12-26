@@ -88,7 +88,7 @@ func (s *Status) updateAlert(service *Service, common map[string]string) (one *a
 	if !s.Latest.PublishedAt.IsZero() {
 		text += " Published on " + s.Latest.PublishedAt.UTC().Format(time.DateOnly) + "."
 	}
-	if names := oldest.Instances; len(names) > 0 {
+	if names := slices.Concat(oldest.Instances, oldest.Gone); len(names) > 0 {
 		text += " Instances with " + oldest.Version + ": " + some(names) + "."
 	}
 	return &alert{Labels: labels("ServiceUpdateAvailable", level, service, common), Link: s.Latest.Link, Annotations: map[string]string{

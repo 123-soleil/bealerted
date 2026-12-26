@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -66,8 +67,8 @@ type Vulnerability struct {
 // of OSV, such as GHSA for the ones that GitHub has checked.
 const ofProject = "project"
 
-// trust gives the order of the sources, for the versions. The database of Go often does not know where a
-// vulnerability ends, and the projects write them by hand.
+// trust gives the order of the sources, for the versions. The projects write them by hand, and the
+// database of Go often does not know where a vulnerability ends.
 func trust(source string) int {
 	switch source {
 	case "GHSA":
@@ -284,7 +285,7 @@ func (o *osvAnswer) advisories(v *Vulnerabilities) []advisory {
 		}
 		a.summary = summary(cmp.Or(one.Summary, one.Details))
 		for _, where := range one.Affected {
-			if where.Package.Name != v.Package || where.Package.Ecosystem != v.Ecosystem {
+			if where.Package.Ecosystem != v.Ecosystem || !samePackage(v.Ecosystem, where.Package.Name, v.Package) {
 				continue
 			}
 			for _, r := range where.Ranges {
@@ -298,9 +299,24 @@ func (o *osvAnswer) advisories(v *Vulnerabilities) []advisory {
 				}
 			}
 		}
-		all = append(all, a)
+		if len(a.ranges)+len(a.versions) > 0 {
+			all = append(all, a)
+		}
 	}
 	return all
+}
+
+var separators = regexp.MustCompile(`[-_.]+`)
+
+// samePackage compares names as their ecosystem does: OSV answers django to Django.
+func samePackage(ecosystem, a, b string) bool {
+	switch ecosystem {
+	case "PyPI":
+		return strings.EqualFold(separators.ReplaceAllString(a, "-"), separators.ReplaceAllString(b, "-"))
+	case "NuGet", "Packagist":
+		return strings.EqualFold(a, b)
+	}
+	return a == b
 }
 
 // severity returns an empty text if it is not one.
@@ -350,8 +366,14 @@ func changes(events []map[string]string, end any) affected {
 	return all
 }
 
+// ends tells whether no version is affected after some point.
+func (a *advisory) ends() bool {
+	return !slices.ContainsFunc(a.ranges, func(one affected) bool { return len(one) == 0 || one[len(one)-1].kind == "introduced" })
+}
+
 // merge gathers what several sources say about the same vulnerability. The versions are those of the
-// first one of them only: another one could tell that a version is affected when it is not.
+// first one of them, and those of the project if it tells where they end: the versions of a module of
+// Go are sometimes not those of its program. The others could tell that all the versions are affected.
 func merge(all []advisory) []advisory {
 	slices.SortStableFunc(all, func(a, b advisory) int { return cmp.Compare(trust(a.source), trust(b.source)) })
 	var merged []advisory
@@ -368,7 +390,7 @@ func merge(all []advisory) []advisory {
 			merged = append(merged, a)
 		} else {
 			m := &merged[place]
-			if a.source == m.source || len(m.ranges)+len(m.versions) == 0 {
+			if a.source == m.source || a.source == ofProject && a.ends() || len(m.ranges)+len(m.versions) == 0 {
 				m.ranges, m.versions = slices.Concat(m.ranges, a.ranges), slices.Concat(m.versions, a.versions)
 			}
 			m.severity, m.summary = cmp.Or(m.severity, a.severity), cmp.Or(m.summary, a.summary)

@@ -7,15 +7,18 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/bealerted/bealerted/internal/httpclient"
 	"github.com/bealerted/bealerted/internal/inventory"
 )
 
@@ -161,6 +164,19 @@ func TestInventoryCompare(t *testing.T) {
 		{"RELEASE.2025-09-07T16-13-09Z", "RELEASE.2025-10-15T17-29-55Z", "update minor"},
 		{"RELEASE.2025-10-15T17-29-55Z", "RELEASE.2025-10-15T17-29-55Z", "current"},
 		{"20261225123456789012345", "20261225123456789012346", "update major"},
+		{"8.5.0", "curl-8_24_0", "update minor"},
+		{"17.2", "REL_17_5", "update minor"},
+		{"1.1.1k", "1.1.1w", "update patch"},
+		{"1.1.1", "1.1.1a", "update patch"},
+		{"3.13.0a1", "3.13.0", "update patch"},
+		{"1:9.2p1-2", "9.9", "update minor"},
+		{"8u392-b08", "8u402", "update minor"},
+		{"128.5.0esr", "128.5.0", "current"},
+		{"257 (257.9-1)", "257", "unknown"},
+		{"7e3c1d2", "1.0", "unknown"}, // A commit.
+		{"abc1234", "1.0", "unknown"},
+		{"404 page not found", "1.0", "unknown"},
+		{"Error 503", "1.0", "unknown"},
 		{"latest", "1.0", "unknown"},
 		{"Error: 42", "1.0", "unknown"},
 	} {
@@ -171,7 +187,7 @@ func TestInventoryCompare(t *testing.T) {
 	}
 	b := startProgram(t, inventory.Run, config)
 	b.waitInventory(want)
-	if reason := b.inventory()["s17"].Reason; reason != `"latest" cannot be compared` {
+	if reason := b.inventory()["s30"].Reason; reason != `"latest" cannot be compared` {
 		t.Errorf("reason: %s", reason)
 	}
 }
@@ -180,6 +196,7 @@ func TestInventoryPages(t *testing.T) {
 	server := newProjects(t, map[string]string{
 		"/health": `{"build": {"version": "1.4.0"}, "number": 1.10, "list": [{"v": "1.0"}, {"v": "1.12"}, {"v": "2.0-rc1"}, {"v": null}]}`,
 		"/page":   `<a href="app-1.3.0.tgz"> <a href="app-1.20.1.tgz"> <a href="other-9.0.tgz"> <a href="app-1.21.0-beta1.tgz">`,
+		"/nodes":  `{"n1": {"v": "1.9.0"}, "n2": {"v": "1.2.0"}, "n3": {"v": "1.9.0"}}`,
 		"/moved":  "to /health", "/elsewhere": "to http://127.0.0.2:1/", "/down": "500", "/html": "<html>\n<h1>Log in</h1>",
 	})
 	at := func(path, more string) string { return `{url: "` + server.URL + path + `"` + more + "}" }
@@ -188,6 +205,7 @@ func TestInventoryPages(t *testing.T) {
   - {name: number, version: `+at("/health", ", json: number")+`, latest: `+at("/health", ", json: list.0.v")+`}
   - {name: before, version: `+at("/health", ", json: build.version")+`, latest: `+at("/health", `, json: "list.*.v", prereleases: true`)+`}
   - {name: page, version: `+at("/page", `, pattern: 'app-[0-9.]+[0-9]'`)+`, latest: `+at("/page", `, pattern: 'app-(.*?)\.tgz'`)+`}
+  - {name: nodes, version: `+at("/nodes", `, json: "*.v"`)+`, latest: `+at("/nodes", ", json: n1.v")+`}
   - {name: moved, title: Moved, link: "https://moved.example.com", labels: {team: web}, version: `+at("/moved", ", json: build.version")+`}
   - {name: elsewhere, version: `+at("/elsewhere", ", headers: ['X-Key: secret-key']")+`}
   - {name: down, version: `+at("/down?key=secret-query", "")+`}
@@ -197,7 +215,7 @@ func TestInventoryPages(t *testing.T) {
   - {name: nomatch, version: `+at("/html", ", pattern: 'v([0-9]+)'")+`}
 `)
 	b.waitInventory(map[string]string{
-		"json": "update minor: 1.4.0 < 1.12", "number": "current: 1.10 < 1.0", "before": "update major: 1.4.0 < 2.0-rc1", "page": "update minor: app-1.3.0 < 1.20.1",
+		"json": "update minor: 1.4.0 < 1.12", "number": "current: 1.10 < 1.0", "before": "update major: 1.4.0 < 2.0-rc1", "page": "update minor: app-1.3.0 app-1.20.1 app-1.21.0 < 1.20.1", "nodes": "update minor: 1.2.0 1.9.0 < 1.9.0",
 		"moved": "untracked: 1.4.0 < none", "elsewhere": "untracked:  < none", "down": "untracked:  < none", "html": "untracked:  < none",
 		"nothing": "untracked:  < none", "notjson": "untracked:  < none", "nomatch": "untracked:  < none",
 	})
@@ -287,7 +305,8 @@ func TestInventoryGitHub(t *testing.T) {
 	if got := b.inventory()["limited"].LatestCheck.Error; !strings.HasPrefix(got, "GitHub accepts no more requests until ") {
 		t.Errorf("limited: %s", got)
 	}
-	b.configure(github + "services:\n" + service("denied", "github: acme/denied"))
+	// Other settings are another account: it is asked at once.
+	b.configure(strings.Replace(github, "url:", "timeout: 9s, url:", 1) + "services:\n" + service("denied", "github: acme/denied"))
 	b.reload()
 	b.waitInventory(map[string]string{"denied": "unknown: 1.0.0 < none"})
 	if got := b.inventory()["denied"].LatestCheck.Error; got != "HTTP status 403 Forbidden" {
@@ -340,8 +359,8 @@ services: [{name: app, version: {query: app_build_info}, latest: {url: "` + serv
 	if s := b.inventory()["app"]; len(s.Running) != 2 || s.Latest == nil {
 		t.Errorf("after a reload: %+v", s)
 	}
-	server.set("/prom/api/v1/query", vector(sample(`"version":"1.10.0"`)))
-	waitFor(t, "the end of the update", func() bool { return inventoryLine(b.inventory()["app"]) == "current: 1.10.0 < 1.10.0" })
+	server.set("/prom/api/v1/query", vector(sample(`"version":"1.10.0","instance":"b:1"`)))
+	waitFor(t, "the end of the update", func() bool { return inventoryLine(b.inventory()["app"]) == "current: 1.10.0(b:1) < 1.10.0" })
 	b.waitMetric(`ba_inventory_update_available{service="app"} 0`)
 	if n := server.asked("/latest"); n != asked {
 		t.Errorf("the project was asked %d times more", n-asked)
@@ -397,6 +416,8 @@ func TestInventoryConfiguration(t *testing.T) {
 		service(version + ", x: 1"):                                                          `unknown field "x" in service`,
 		service(version + ", link: 'javascript:1'"):                                          "invalid link",
 		service("version: {}"):                                                               "version needs url or query",
+		service("version: {url: ''}"):                                                        "url must not be empty",
+		"osv: {url: ''}\n" + service(version):                                                "url must not be empty",
 		service("version: {url: a}"):                                                         "invalid url",
 		service("version: {url: 'http://u:p@a'}"):                                            "must not hold credentials",
 		service("version: {url: 'http://a', label: v}"):                                      "label needs query",
@@ -906,7 +927,8 @@ func TestInventoryPublishedAdvisories(t *testing.T) {
 	project := newProjects(t, map[string]string{
 		"/lib": "1.2", "/repos/acme/quiet/security-advisories": "[]",
 		path: "[" + strings.Join([]string{
-			published("GHSA-1", "CVE-1", "critical", all("<= 1.9")), // GitHub has checked it since: 1.1 is the last one.
+			published("GHSA-1", "CVE-1", "critical", all("<= 1.9")), // OSV has other versions, such as those of a module of Go: both count.
+			published("GHSA-7", "", "low", all("All")),              // But not when nobody knows where it ends.
 			published("GHSA-2", "", "high", all("< 1.3"), [3]string{"go example.com/tool", "", ""}),
 			published("GHSA-3", "", "high", [3]string{"go example.com/tool", "", ""}),
 			strings.Replace(published("GHSA-4", "", "high", all("< 9")), `"withdrawn_at":null`, `"withdrawn_at":"2026-12-01T00:00:00Z"`, 1),
@@ -914,7 +936,7 @@ func TestInventoryPublishedAdvisories(t *testing.T) {
 		path + "#a+b=": "[" + published("GHSA-5", "CVE-5", "medium", all("< 1.4")) + "]",
 	})
 	osv := newOSV(t, map[string][]string{"Go example.com/lib": {
-		osvEntry("GHSA-1", "CVE-1", "HIGH", "Go example.com/lib", "introduced 0, last_affected 1.1", "") + "," +
+		osvEntry("GHSA-1", "CVE-1", "HIGH", "Go example.com/lib", "introduced 0, last_affected 1.1", "") + "," + osvEntry("GHSA-7", "", "LOW", "Go example.com/lib", "introduced 0, fixed 1.1", "") + "," +
 			osvEntry("GO-5", "CVE-5", "", "Go example.com/lib", "introduced 0", "") + "," + osvEntry("GO-6", "", "", "Go example.com/lib", "introduced 0, fixed 1.5", ""),
 	}})
 	config := `github: {url: "` + project.URL + `"}` + "\n" + `osv: {url: "` + osv.URL + `"}` + "\nservices:\n"
@@ -924,8 +946,8 @@ func TestInventoryPublishedAdvisories(t *testing.T) {
 		config += fmt.Sprintf("  - {name: %s, version: {url: %q}, vulnerabilities: {%s}}\n", name, project.URL+"/lib", source)
 	}
 	b := startProgram(t, inventory.Run, config)
-	b.waitVulnerabilities("both", "GHSA-2 high 1.2 < 1.3, CVE-5 medium 1.2 < 1.4, GO-6  1.2 < 1.5")
-	b.waitVulnerabilities("alone", "CVE-1 critical 1.2 <, GHSA-3 high 1.2 <, GHSA-2 high 1.2 < 1.3, CVE-5 medium 1.2 < 1.4")
+	b.waitVulnerabilities("both", "GHSA-2 high 1.2 < 1.3, CVE-1 high 1.2 <, CVE-5 medium 1.2 < 1.4, GO-6  1.2 < 1.5")
+	b.waitVulnerabilities("alone", "CVE-1 critical 1.2 <, GHSA-3 high 1.2 <, GHSA-2 high 1.2 < 1.3, CVE-5 medium 1.2 < 1.4, GHSA-7 low 1.2 <")
 	b.waitVulnerabilities("quiet", "")
 	b.waitVulnerabilities("gone", "unknown") // A part of the sources is not enough.
 	if got := b.inventory()["gone"].VulnerabilitiesCheck.Error; got != "the advisories of the project: this repository does not exist, or the token cannot read it" {
@@ -933,5 +955,112 @@ func TestInventoryPublishedAdvisories(t *testing.T) {
 	}
 	if n := project.asked(path); n != 2 { // Its two pages, once for both services.
 		t.Errorf("%d requests", n)
+	}
+}
+
+func TestInventoryPackageNames(t *testing.T) {
+	project := newProjects(t, map[string]string{"/v": "1.0"})
+	entry := osvEntry("GHSA-1", "", "HIGH", "PyPI flask-cors", "introduced 0, fixed 2.0", "")
+	osv := newOSV(t, map[string][]string{"PyPI Flask_Cors": {entry}, "npm Lib": {osvEntry("GHSA-2", "", "HIGH", "npm lib", "introduced 0", "")}})
+	config := `osv: {url: "` + osv.URL + `"}` + "\nservices:\n"
+	for name, source := range map[string]string{"python": "Flask_Cors, ecosystem: PyPI", "other": "Lib, ecosystem: npm"} {
+		config += fmt.Sprintf("  - {name: %s, version: {url: %q}, vulnerabilities: {package: %s}}\n", name, project.URL+"/v", source)
+	}
+	b := startProgram(t, inventory.Run, config)
+	b.waitVulnerabilities("python", "GHSA-1 high 1.0 < 2.0")
+	waitFor(t, "the error", func() bool { return b.inventory()["other"].VulnerabilitiesCheck.Error != "" })
+	b.waitVulnerabilities("other", "unknown") // The answer is about another package.
+}
+
+func TestInventoryTooManyTags(t *testing.T) {
+	answers := map[string]string{"/v": "1.0", "/repos/a/b/releases": "[]", "/repos/a/b/tags": "[]"}
+	full := strings.Repeat(`{"name":"v0.1.0"},`, 99) + `{"name":"v0.1.0"}`
+	for page := 1; page <= 10; page++ {
+		answers[fmt.Sprintf("/repos/a/b/tags#%d", page)] = "[" + full + "]"
+	}
+	project := newProjects(t, answers)
+	b := startProgram(t, inventory.Run, `github: {url: "`+project.URL+`"}
+services: [{name: a, version: {url: "`+project.URL+`/v"}, latest: {github: a/b}}]
+`)
+	b.waitInventory(map[string]string{"a": "unknown: 1.0 < none"})
+	if got := b.inventory()["a"].LatestCheck.Error; got != "the repository has too many tags to read them all" {
+		t.Errorf("error: %s", got)
+	}
+}
+
+func TestInventoryInstanceDown(t *testing.T) {
+	series := func(versions ...string) string {
+		var list []string
+		for _, one := range versions {
+			instance, version, _ := strings.Cut(one, " ")
+			list = append(list, fmt.Sprintf(`{"metric":{"instance":%q,"version":%q},"value":[1767225600,"1"]}`, instance, version))
+		}
+		return `{"status":"success","data":{"resultType":"vector","result":[` + strings.Join(list, ",") + `]}}`
+	}
+	project := newProjects(t, map[string]string{"/latest": "2.0", "/api/v1/query": series("a 1.0", "b 2.0", "c 1.0")})
+	server := newAlertServer(t)
+	config := `servers: [{name: main, url: "` + server.URL + `"}]
+datasources: [{name: main, type: prometheus, url: "` + project.URL + `"}]
+services: [{name: app, version: {query: app_info}, latest: {url: "` + project.URL + `/latest"}}]
+`
+	b := startProgram(t, inventory.Run, config)
+	waitFor(t, "the alert", func() bool { return server.firing() == "app low" })
+	project.set("/api/v1/query", series("b 2.0", "c 2.0")) // c is updated, and a is down.
+	waitFor(t, "the missing instance", func() bool {
+		all := b.inventory()["app"].Running
+		return len(all) == 2 && slices.Equal(all[0].Gone, []string{"a"}) && len(all[0].Instances) == 0 && slices.Equal(all[1].Instances, []string{"b", "c"})
+	})
+	b.reload()
+	time.Sleep(1500 * time.Millisecond)
+	if got := server.firing(); got != "app low" {
+		t.Errorf("firing: %q", got)
+	}
+	project.set("/api/v1/query", series("a 2.0", "b 2.0", "c 2.0"))
+	waitFor(t, "the end", func() bool { return server.firing() == "" })
+}
+
+func TestInventoryReloadSources(t *testing.T) {
+	const path = "/repos/a/b/releases"
+	limit := "closed until " + strconv.FormatInt(time.Now().Add(30*time.Minute).Unix(), 10)
+	closed := newProjects(t, map[string]string{"/v": "1.0", path: limit})
+	next := newProjects(t, map[string]string{path: `[{"tag_name":"v2.0"}]`})
+	last := newProjects(t, map[string]string{path: `[{"tag_name":"v3.0"}]`})
+	config := func(github string) string {
+		return `github: {url: "` + github + `"}` + "\n" + `services: [{name: a, version: {url: "` + closed.URL + `/v"}, latest: {github: a/b}}]` + "\n"
+	}
+	b := startProgram(t, inventory.Run, config(closed.URL))
+	waitFor(t, "the refusal", func() bool { return b.inventory()["a"].LatestCheck.Error != "" })
+	b.reload()
+	time.Sleep(500 * time.Millisecond)
+	if n := closed.asked(path); n != 1 {
+		t.Errorf("a closed server had %d requests", n)
+	}
+	// Another address is asked at once, whatever the previous one said.
+	for _, one := range []struct {
+		server *projects
+		want   string
+	}{{next, "update major: 1.0 < v2.0"}, {last, "update major: 1.0 < v3.0"}} {
+		b.configure(config(one.server.URL))
+		b.reload()
+		waitFor(t, one.want, func() bool { return inventoryLine(b.inventory()["a"]) == one.want })
+	}
+}
+
+func TestHTTPClientReferer(t *testing.T) {
+	var referer atomic.Value
+	other := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { referer.Store(r.Header.Get("Referer")) }))
+	defer other.Close()
+	first := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusFound))
+	defer first.Close()
+	address, _ := url.Parse(first.URL + "/version?token=secret")
+	client, err := httpclient.New(httpclient.Config{URL: address, Timeout: 5 * time.Second, Follow: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Do(t.Context(), httpclient.Request{Method: http.MethodGet, MaxResponse: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if got := referer.Load(); got != "" {
+		t.Errorf("the other server knows the address: %v", got)
 	}
 }

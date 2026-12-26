@@ -3,12 +3,31 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
-## Unreleased
+## 0.12.0 - 2026-12-26
 
-- `ba-inventory`, in development: a page with the version of each service that you run, read at an address
-  or in the metrics, and the latest version of its project, on GitHub or at another address.
-  It has a systemd service in the package `ba-utils`, and a Docker image. Each update is an alert of a low level in bealerted, or of the one that you choose.
-  The known vulnerabilities of the versions that run, from OSV and from the advisories of the projects on GitHub, are shown first, and are an alert of a high level.
+`ba-inventory`, the sixth of the
+[programs around bealerted](https://bealerted.github.io/docs/programs.html): the versions of your
+services, with their updates and their known vulnerabilities.
+
+An upgrade needs nothing: the configurations and the stored data do not change, and the instances of
+a cluster can be upgraded one after the other. bealerted never needs `ba-inventory`, whose service
+does not start by itself.
+
+New:
+
+- [`ba-inventory`](https://bealerted.github.io/docs/ba-inventory.html) shows the version of each service
+  that you declare, read at an address or in the metrics, and the latest one of its project, on GitHub
+  or at another address.
+- It shows the known vulnerabilities of the versions that run, from OSV and from the advisories of the
+  projects on GitHub. Only the names of the projects are sent, never your versions.
+- An update is an alert of a low level in bealerted, and a known vulnerability one of a high level. You
+  can choose other ones, for all the services or for one, or no alert.
+- A version that cannot be read or compared is shown as unknown, never as up to date or safe.
+- It is in the package and the archive `ba-utils`, with a systemd service, and has a Docker image,
+  `ghcr.io/bealerted/ba-inventory`.
+
+Changed:
+
 - An alert of `ba-incident` about its backups goes to all the instances of a cluster.
 
 ## 0.11.0 - 2026-12-26
