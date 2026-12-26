@@ -201,8 +201,9 @@ func (s Schedule) matchesDay(date time.Time) bool {
 
 // Last returns the last time after one and not after another. It is zero if there is none.
 func (s Schedule) Last(after, until time.Time) time.Time {
-	// A long stop does not need all the times that it missed.
-	for _, back := range []time.Duration{time.Hour, 25 * time.Hour, 32 * 24 * time.Hour, 367 * 24 * time.Hour} {
+	// Start with a short window for frequent schedules. A leap day can be
+	// more than a year back, so use the same final horizon as Next.
+	for _, back := range []time.Duration{time.Hour, 25 * time.Hour, 32 * 24 * time.Hour, 367 * 24 * time.Hour, maxDays * 24 * time.Hour} {
 		from := until.Add(-back)
 		if from.Before(after) {
 			from = after
