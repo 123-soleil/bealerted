@@ -113,6 +113,9 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 			return Page{}, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return Page{}, err
+	}
 	now := time.Now()
 	unlock := sync.OnceFunc(s.flushing.Unlock)
 	s.flushing.Lock()
@@ -126,7 +129,11 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 	if from.firing {
 		if q.Firing {
 			var more bool
-			if page.Alerts, more = s.listFiring(&q, from, now); more {
+			page.Alerts, more = s.listFiring(ctx, &q, from, now)
+			if err := ctx.Err(); err != nil {
+				return Page{}, err
+			}
+			if more {
 				last := page.Alerts[len(page.Alerts)-1]
 				page.Next = cursor{firing: true, start: last.StartsAt.UnixNano(), id: last.Labels.Fingerprint()}.String()
 				return page, nil
@@ -159,7 +166,7 @@ func (s *Store) List(ctx context.Context, q Query) (Page, error) {
 }
 
 // listFiring returns the alerts that fire after a position, and whether there are others.
-func (s *Store) listFiring(q *Query, from cursor, now time.Time) ([]Alert, bool) {
+func (s *Store) listFiring(ctx context.Context, q *Query, from cursor, now time.Time) ([]Alert, bool) {
 	type item struct {
 		Alert
 		id model.Fingerprint
@@ -170,6 +177,10 @@ func (s *Store) listFiring(q *Query, from cursor, now time.Time) ([]Alert, bool)
 	list := []item{}
 	s.mu.Lock()
 	for id, a := range s.firing {
+		if ctx.Err() != nil {
+			s.mu.Unlock()
+			return nil, false
+		}
 		one := item{newAlert(a, time.Time{}), id}
 		start := a.StartsAt.UnixNano()
 		if !a.ResolvedAt(now) && (start < from.start || start == from.start && id > from.id) && q.matches(&one.Alert) {

@@ -189,6 +189,19 @@ func TestHistoryPages(t *testing.T) {
 	}
 }
 
+func TestHistoryCanceledFiring(t *testing.T) {
+	h := openHistory(t, "")
+	h.add("A", -time.Minute, time.Hour)
+	h.add("B", -time.Minute, time.Hour)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, q := range []history.Query{{Firing: true, Limit: 10}, {Firing: true, Resolved: true, Limit: 1}} {
+		if _, err := h.List(ctx, q); !errors.Is(err, context.Canceled) {
+			t.Errorf("query %+v: %v", q, err)
+		}
+	}
+}
+
 func TestHistoryFilters(t *testing.T) {
 	h := openHistory(t, t.TempDir())
 	h.fill(20)
