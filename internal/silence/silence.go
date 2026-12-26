@@ -197,8 +197,12 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 		if i < 0 {
 			return nil, ErrNotFound
 		}
-		if canChange(s.silences[i], &silence, now) {
-			silence.UpdatedAt = after(now, s.silences[i].UpdatedAt)
+		if old := s.silences[i]; canChange(old, &silence, now) {
+			if old.State(now) == Active {
+				// Clients may send back a start rounded down to whole seconds.
+				silence.StartsAt = old.StartsAt
+			}
+			silence.UpdatedAt = after(now, old.UpdatedAt)
 			s.silences[i] = &silence
 			s.changed(silence.ID)
 			return &silence, nil
