@@ -27,7 +27,7 @@ const emptyVector = `{"status":"success","data":{"resultType":"vector","result":
 
 var evalTime = time.Date(2026, 1, 2, 3, 4, 5, 500_000_000, time.UTC)
 
-func newClient(t *testing.T, kind datasource.Type, address string, edit func(*datasource.Config)) *datasource.Client {
+func newClient(t testing.TB, kind datasource.Type, address string, edit func(*datasource.Config)) *datasource.Client {
 	t.Helper()
 	u, err := url.Parse(address)
 	if err != nil {
@@ -369,6 +369,27 @@ func TestDatasourceTLS(t *testing.T) {
 	} {
 		if _, err := datasource.New(datasource.Config{Name: "a", Config: httpclient.Config{TLS: settings}}, slog.New(slog.DiscardHandler)); err == nil || !strings.Contains(err.Error(), `data source "a"`) {
 			t.Errorf("%s: error = %v", name, err)
+		}
+	}
+}
+
+func TestDatasourceCanceledRange(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	client := newClient(t, datasource.VictoriaMetrics, "http://localhost", nil)
+	if _, err := client.QueryRange(ctx, datasource.Query{Expr: "up", Time: evalTime, Interval: time.Minute}, 1000); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled range: %v", err)
+	}
+}
+
+func BenchmarkCanceledRange(b *testing.B) {
+	ctx, cancel := context.WithCancel(b.Context())
+	cancel()
+	client := newClient(b, datasource.VictoriaMetrics, "http://localhost", nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := client.QueryRange(ctx, datasource.Query{Expr: "up", Time: evalTime, Interval: time.Minute}, 10000); !errors.Is(err, context.Canceled) {
+			b.Fatal(err)
 		}
 	}
 }
