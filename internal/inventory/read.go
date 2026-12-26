@@ -30,6 +30,8 @@ const (
 	// pageSize is the largest one of GitHub, and maxPages is for the tags, which have no useful order.
 	pageSize = 100
 	maxPages = 10
+	// instanceLife is how long an instance still counts once the metrics no longer have it.
+	instanceLife = time.Hour
 )
 
 // Version is a version that runs, and where.
@@ -37,6 +39,8 @@ type Version struct {
 	Version string `json:"version"`
 	// Instances are the values of the label instance of the metrics. There is none for an address.
 	Instances []string `json:"instances,omitempty"`
+	// Gone are the instances that the metrics no longer have, for a while: they may only be down.
+	Gone []string `json:"gone,omitempty"`
 }
 
 // Release is a version of a project.
@@ -166,13 +170,55 @@ func (r *Running) query(ctx context.Context, client *datasource.Client, interval
 		}
 		instances[versions[0]] = all
 	}
+	return sorted(instances), nil
+}
+
+// sorted returns the versions with their instances, the oldest first.
+func sorted(instances map[string][]string) []Version {
 	versions := make([]Version, 0, len(instances))
 	for version, all := range instances {
 		slices.Sort(all)
-		versions = append(versions, Version{version, all})
+		versions = append(versions, Version{Version: version, Instances: all})
 	}
 	slices.SortFunc(versions, func(a, b Version) int { return cmp.Or(order(a.Version, b.Version), cmp.Compare(a.Version, b.Version)) })
-	return versions, nil
+	return versions
+}
+
+// seen tells when the metrics had an instance for the last time, with its versions.
+type seen struct {
+	versions []string
+	at       time.Time
+}
+
+// remember adds the instances that have been missing for less than instanceLife: one that is down
+// was not updated.
+func (e *entry) remember(versions []Version, now time.Time) []Version {
+	present := map[string]seen{}
+	for _, v := range versions {
+		for _, instance := range v.Instances {
+			present[instance] = seen{append(present[instance].versions, v.Version), now}
+		}
+	}
+	missing := map[string][]string{}
+	for instance, one := range e.instances {
+		if _, exists := present[instance]; exists || now.Sub(one.at) >= instanceLife {
+			continue
+		}
+		present[instance] = one
+		for _, version := range one.versions {
+			missing[version] = append(missing[version], instance)
+		}
+	}
+	e.instances = present
+	for _, v := range sorted(missing) {
+		i := slices.IndexFunc(versions, func(other Version) bool { return other.Version == v.Version })
+		if i < 0 {
+			i, versions = len(versions), append(versions, Version{Version: v.Version})
+		}
+		versions[i].Gone = v.Instances
+	}
+	slices.SortStableFunc(versions, func(a, b Version) int { return order(a.Version, b.Version) })
+	return versions
 }
 
 // order puts what is not a version first.
@@ -236,9 +282,7 @@ func (g *gitHub) get(ctx context.Context, repository, kind string, page int) (li
 }
 
 func (g *gitHub) ask(ctx context.Context, repository, kind string, query url.Values) (*httpclient.Response, error) {
-	g.mu.Lock()
-	closedUntil := g.closedUntil
-	g.mu.Unlock()
+	closedUntil := g.closed()
 	if closedUntil.After(time.Now()) {
 		return nil, limited(closedUntil)
 	}
@@ -280,6 +324,13 @@ func (g *gitHub) ask(ctx context.Context, repository, kind string, query url.Val
 	return response, nil
 }
 
+// closed returns when it answers again, or a time in the past.
+func (g *gitHub) closed() time.Time {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.closedUntil
+}
+
 func limited(until time.Time) error {
 	return fmt.Errorf("GitHub accepts no more requests until %s: a token gives more", until.UTC().Format("15:04 UTC"))
 }
@@ -303,10 +354,11 @@ func (g *gitHub) list(ctx context.Context, name string) ([]gitHubRelease, error)
 			list = append(list, gitHubRelease{Tag: tag.Name})
 		}
 		if len(tags) < pageSize {
-			break
+			return list, nil
 		}
 	}
-	return list, nil
+	// They have no useful order: the latest version may be one of the others.
+	return nil, errors.New("the repository has too many tags to read them all")
 }
 
 // releases returns the versions of a repository.

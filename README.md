@@ -56,7 +56,7 @@ another program of the package.
 | `ba-display` | Alerts for a wall screen, without scrolling nor clicks, with web widgets and images | [Available from 0.9.0](#ba-display) |
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | [Available from 0.11.0](#ba-status) |
-| `ba-inventory` | Versions of your internal services, and alerts for the updates | [In development](#ba-inventory) |
+| `ba-inventory` | Versions of your services, with alerts for the updates and the vulnerabilities | [Available from 0.12.0](#ba-inventory) |
 | `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
@@ -455,7 +455,6 @@ The image `ghcr.io/bealerted/ba-status` reads the same file, and keeps its stora
 ### ba-inventory
 
 The services that you run, with the version of each one and the latest version of its project.
-It is in development: it is not in a published version yet.
 
 ```yaml
 # ba-inventory.yml
@@ -474,8 +473,8 @@ services:
     version: { query: prometheus_build_info } # the one of each instance, in the label version
     latest: { github: prometheus/prometheus, pattern: '^v(3\.5\..*)' } # only a branch
     vulnerabilities:
-      ecosystem: Go # Bitnami by default
-      package: github.com/prometheus/prometheus
+      ecosystem: Bitnami # by default
+      package: prometheus
       github: prometheus/prometheus
       min_severity: medium # optional: critical, high, medium or low
       ignore: [CVE-2026-1234] # optional: those that do not matter for you
@@ -505,8 +504,9 @@ ba-inventory check --config ba-inventory.yml
 ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
 ```
 
-- The page has the most important updates first: major, minor, then patch. With several instances, the
-  oldest version decides.
+- The page has the vulnerable services first, then the major updates, the minor ones and the patches. With several instances, or
+  an address that gives several versions, the oldest one decides. An instance that is no longer in the metrics counts for one more hour: it
+  may only be down.
 - The services are only declared in the file. A page cannot add one.
 - `url` accepts the settings of a server of ba-dashboard, such as `basic_auth`, `headers` or `tls`. `json` is a path,
   such as `data.version`, `0.tag_name` or `*.version` for all the elements of a list. `pattern` is a
@@ -518,7 +518,7 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
 - If something does not answer, the last known versions remain, with the error and since when.
 - `vulnerabilities` finds those of the versions that run. `package` is the name in [OSV](https://osv.dev), a
   public database. Its ecosystem `Bitnami` has many programs for servers, such as `postgresql`, `redis` or
-  `nginx`; the others are `Go`, `npm`, `PyPI`, `crates.io`, `RubyGems`, `Packagist`, `NuGet`, `Maven`, `Hex` and
+  `nginx`, with their own versions: prefer it for a program. The others are `Go`, `npm`, `PyPI`, `crates.io`, `RubyGems`, `Packagist`, `NuGet`, `Maven`, `Hex` and
   `Pub`. `github` reads the advisories that the project publishes on GitHub: OSV can have them weeks
   later, so use both if you can.
 - OSV and GitHub only receive the names: the versions are compared here. `osv: { url: … }` uses a copy of OSV.
@@ -528,11 +528,12 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
   versions that follow: `ignore` is for it, with its CVE or its GHSA.
 - With `servers`, each update is an alert, `ServiceUpdateAvailable`, with the labels `service` and `level`, those of the
   service, and the versions in its texts. The routes of bealerted, which it needs, decide who is told. A
-  newer version changes the texts, not the alert, so nobody is notified again before the time to repeat.
+  newer version changes the texts, not the alert, so nobody is notified again before the time to repeat, unless its
+  size has another level.
 - The known vulnerabilities of a service are another alert, `ServiceVulnerable`, of a high level by
   default. There is one for the service, not one for each vulnerability: the texts name the most serious ones.
 - The alert ends once the service is up to date, or has no known vulnerability. If ba-inventory stops, it remains for one hour. If a
-  service does not answer, it remains too.
+  service does not answer, it remains too, until a restart of ba-inventory, which stores nothing.
 - `/metrics` has `ba_inventory_update_available` and `ba_inventory_vulnerabilities`, for your own rules, and `ba_inventory_check_up`, which
   is 0 when a version cannot be read. `/api/ba-inventory/v1/services` has all the page as JSON.
 - `accounts` works as in ba-dashboard.

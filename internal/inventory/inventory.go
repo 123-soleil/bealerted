@@ -121,6 +121,7 @@ type Check struct {
 type entry struct {
 	service               Service
 	running               []Version
+	instances             map[string]seen
 	latest                *Release
 	advisories            []advisory
 	runningRead, lastRead Check
@@ -133,6 +134,8 @@ type inventory struct {
 	mu      sync.Mutex
 	entries []*entry
 	config  *Config
+	// gitHub is the one of the configuration.
+	gitHub *gitHub
 	// receivers are the servers, and alerts what they are told.
 	receivers []Receiver
 	alerts    alerts
@@ -215,18 +218,32 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 	for _, e := range i.entries {
 		before[e.service.Name] = e
 	}
+	sameGitHub, sameOSV := i.config != nil && reflect.DeepEqual(i.config.GitHub, c.GitHub), i.config != nil && reflect.DeepEqual(i.config.OSV, c.OSV)
+	if sameGitHub { // A reload does not make it accept more requests.
+		clients.gitHub.closedUntil = i.gitHub.closed()
+	}
+	i.gitHub = clients.gitHub
 	entries := make([]*entry, len(c.Services))
 	for k, s := range c.Services {
 		e := &entry{service: s}
 		if old := before[s.Name]; old != nil {
 			if reflect.DeepEqual(old.service.Running, s.Running) {
-				e.running, e.runningRead = old.running, old.runningRead
+				e.running, e.instances, e.runningRead = old.running, old.instances, old.runningRead
+				if !i.sameDatasource(c, s.Running.Datasource) { // It is asked again now, not after the interval.
+					e.runningRead.done = false
+				}
 			}
 			if reflect.DeepEqual(old.service.Latest, s.Latest) {
 				e.latest, e.lastRead = old.latest, old.lastRead
+				if s.Latest != nil && s.Latest.GitHub != "" && !sameGitHub {
+					e.lastRead.done = false
+				}
 			}
 			if s.Vulnerabilities.same(old.service.Vulnerabilities) {
 				e.advisories, e.advisoriesRead = old.advisories, old.advisoriesRead
+				if !sameGitHub && s.Vulnerabilities.GitHub != "" || !sameOSV && s.Vulnerabilities.Package != "" {
+					e.advisoriesRead.done = false
+				}
 			}
 		}
 		entries[k] = e
@@ -249,7 +266,7 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 	for _, e := range entries {
 		i.follow(ctx, room, e, &e.runningRead, "the version that runs", c.Refresh, c.Refresh, func(ctx context.Context) (func(), error) {
 			versions, err := clients.readRunning(ctx, &e.service, c.Refresh)
-			return func() { e.running = versions }, err
+			return func() { e.running = e.remember(versions, time.Now()) }, err
 		})
 		if e.service.Latest != nil {
 			i.follow(ctx, room, e, &e.lastRead, "the latest version", c.RefreshLatest, min(c.RefreshLatest, retry), func(ctx context.Context) (func(), error) {
@@ -268,6 +285,19 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 		i.loops.Go(func() { i.tell(ctx, clients.servers) })
 	}
 	return nil
+}
+
+// sameDatasource tells whether a data source did not change. The lock must be held.
+func (i *inventory) sameDatasource(c *Config, name string) bool {
+	find := func(c *Config) *datasource.Config {
+		for k := range c.Datasources {
+			if c.Datasources[k].Name == name {
+				return &c.Datasources[k]
+			}
+		}
+		return nil
+	}
+	return reflect.DeepEqual(find(i.config), find(c))
 }
 
 // follow reads a version again and again until the end of the context.
@@ -330,7 +360,11 @@ func (c *clients) readRunning(ctx context.Context, s *Service, interval time.Dur
 	if err != nil {
 		return nil, err
 	}
-	return []Version{{Version: found[0]}}, nil
+	instances := map[string][]string{}
+	for _, version := range found {
+		instances[version] = nil
+	}
+	return sorted(instances), nil
 }
 
 func (c *clients) readLatest(ctx context.Context, s *Service) (*Release, error) {

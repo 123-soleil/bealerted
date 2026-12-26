@@ -181,7 +181,7 @@ func (p *parser) connect(n *yaml.Node, what string, c *httpclient.Config, addres
 	maps.Copy(fields, settings.Fields())
 	maps.Copy(fields, others)
 	found := p.Fields(n, what, fields)
-	if address != "" {
+	if address != "" || found["url"] != nil {
 		c.URL = httpclient.ParseAddress(p.Parser, n, map[string]*yaml.Node{"url": withDefault(found["url"], address)}, "url", address)
 	}
 	settings.Check(p.Parser, found, false)

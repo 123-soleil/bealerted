@@ -35,6 +35,7 @@ function running(s) {
   return [
     s.running.length === 0 && !s.runningCheck.error && h('small', {}, 'Not read yet'),
     s.running.map(one => h('div', {}, h('span', { class: 'version' }, one.version),
+      one.gone?.length > 0 && h('small', { title: one.gone.join(', ') }, `${count(one.gone.length, 'instance')} no longer in the metrics`),
       one.instances?.length > 0 && (one.instances.length === 1 && s.running.length === 1 ? undefined
         : h('details', { 'data-instances': s.name + ' ' + one.version }, h('summary', { 'data-key': 'instances ' + s.name + ' ' + one.version }, count(one.instances.length, 'instance')), one.instances.map(name => h('div', {}, name)))))),
     failed(s.runningCheck, s.running.length > 0),

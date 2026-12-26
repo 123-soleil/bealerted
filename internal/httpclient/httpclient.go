@@ -93,6 +93,8 @@ func New(config Config) (*Client, error) {
 // redirect refuses the redirections by default: they would drop the body, and could send secret
 // headers to another server.
 func (c *Config) redirect(next *http.Request, before []*http.Request) error {
+	// The address may have a secret, and net/http would tell it to the next server.
+	next.Header.Del("Referer")
 	from := before[len(before)-1].URL
 	if !c.Follow || len(before) > maxRedirects || from.Scheme == "https" && next.URL.Scheme != "https" ||
 		next.URL.Host != from.Host && (len(c.Headers) > 0 || c.Username != "" || c.BearerToken != "" || c.BearerTokenFile != "" || c.TLS.CertFile != "") {

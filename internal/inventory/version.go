@@ -3,6 +3,7 @@ package inventory
 import (
 	"cmp"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -18,17 +19,26 @@ type number struct {
 
 var (
 	date = regexp.MustCompile(`^[a-zA-Z._/ -]*([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[T_-]([0-9]{2})[-:]([0-9]{2})(?:[-:]([0-9]{2}))?)?`)
-	// The prefix is a letter v, or a name. Another text that has a number is not a version.
-	digits = regexp.MustCompile(`^[a-zA-Z._/ -]*([0-9]+(?:\.[0-9]+)*)(.*)$`)
-	// patch is for the projects that write 9.9p2.
-	patch = regexp.MustCompile(`^p([0-9]+)`)
+	// The prefix is a letter v, or a name. Another text that has a number is not a version. Some
+	// projects write 8_24_0 in their tags.
+	digits = regexp.MustCompile(`^([a-zA-Z._/ -]*)([0-9]+(?:(?:\.[0-9]+)+|(?:_[0-9]+)+)?)(.*)$`)
+	// patch is for the projects that write 9.9p2 or 8u392, and letter for 1.1.1w.
+	patch  = regexp.MustCompile(`^[pu]([0-9]+)`)
+	letter = regexp.MustCompile(`^([a-z])(?:[^a-zA-Z0-9]|$)`)
+	// epoch is what a Debian package has before its version.
+	epoch  = regexp.MustCompile(`^[0-9]+:([0-9])`)
+	glued  = regexp.MustCompile(`^[a-zA-Z]`)
+	commit = regexp.MustCompile(`^[0-9a-f]*[a-f][0-9a-f]*$`)
 	// The other suffixes are those of a build or of a package, not of an earlier version.
 	early = regexp.MustCompile(`(?i)^[.~_-]?(alpha|beta|rc|pre|preview|dev|snapshot|nightly|canary|milestone|ea|a|b|m)(?:[.~_-]?([0-9]+(?:\.[0-9]+)*))?(?:[^a-z0-9]|$)`)
 )
 
 // parse returns false if the text has no version.
 func parse(text string) (number, bool) {
-	text = strings.TrimSpace(text)
+	text = epoch.ReplaceAllString(strings.TrimSpace(text), "$1")
+	if len(text) >= 7 && commit.MatchString(text) {
+		return number{}, false
+	}
 	if found := date.FindStringSubmatch(text); found != nil {
 		n := number{}
 		for _, part := range found[1:] {
@@ -40,19 +50,29 @@ func parse(text string) (number, bool) {
 	if found == nil {
 		return number{}, false
 	}
+	prefix, rest := found[1], found[3]
 	n := number{}
-	for part := range strings.SplitSeq(found[1], ".") {
+	for part := range strings.FieldsFuncSeq(found[2], func(r rune) bool { return r == '.' || r == '_' }) {
 		n.parts = append(n.parts, plain(part))
 	}
-	if suffix := patch.FindStringSubmatch(found[2]); suffix != nil {
+	// A single number may be anything, such as the one of an error.
+	alone := len(n.parts) == 1
+	if alone && (strings.Contains(prefix, " ") || strings.HasPrefix(rest, " ")) {
+		return number{}, false
+	}
+	if suffix := patch.FindStringSubmatch(rest); suffix != nil {
 		n.parts = append(n.parts, plain(suffix[1]))
-	} else if suffix := early.FindStringSubmatch(found[2]); suffix != nil {
+	} else if suffix := letter.FindStringSubmatch(rest); suffix != nil && !alone {
+		n.parts = append(n.parts, strconv.Itoa(int(suffix[1][0]-'a')+1))
+	} else if suffix := early.FindStringSubmatch(rest); suffix != nil {
 		n.before = []string{stage(suffix[1])}
 		if suffix[2] != "" {
 			for part := range strings.SplitSeq(suffix[2], ".") {
 				n.before = append(n.before, plain(part))
 			}
 		}
+	} else if alone && glued.MatchString(rest) {
+		return number{}, false
 	}
 	return n, true
 }
