@@ -74,6 +74,7 @@ func (a *Alert) Matches(matchers labels.Matchers) bool {
 
 // AlertServer is what one server tells of an alert.
 type AlertServer struct {
+	StartsAt    time.Time `json:"-"` // The start on this server, before merging alerts.
 	Name        string    `json:"name"`
 	State       string    `json:"state"`
 	Receivers   []string  `json:"receivers"`
@@ -285,7 +286,7 @@ func merge(sources []*Source) []*Alert {
 				}
 				e.Link = cmp.Or(e.Link, a.link)
 				e.Servers = append(e.Servers, AlertServer{
-					Name: s.server.Name, State: a.state, Receivers: append([]string{}, a.receivers...), Silences: append([]Silence{}, a.silences...),
+					StartsAt: a.startsAt, Name: s.server.Name, State: a.state, Receivers: append([]string{}, a.receivers...), Silences: append([]Silence{}, a.silences...),
 					InhibitedBy: append([]string{}, a.inhibitors...), MutedBy: append([]string{}, a.intervals...),
 				})
 			}

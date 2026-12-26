@@ -65,11 +65,12 @@ func (p *Product) evaluate(state watch.State, now time.Time) result {
 	}{{Unavailable, p.Unavailable}, {Degraded, p.Degraded}} {
 		found := result{state: level.state}
 		for _, a := range state.Alerts {
-			if !p.lasts(a, seen) || !slices.ContainsFunc(level.conditions, a.Matches) {
+			since, ok := p.since(a, seen)
+			if !ok || !slices.ContainsFunc(level.conditions, a.Matches) {
 				continue
 			}
-			if found.cause == "" || a.StartsAt.Before(found.since) {
-				found.since, found.cause = a.StartsAt, "alert "+watch.OneLine(a.Labels["alertname"])
+			if found.cause == "" || since.Before(found.since) {
+				found.since, found.cause = since, "alert "+watch.OneLine(a.Labels["alertname"])
 			}
 		}
 		if found.cause != "" {
@@ -79,13 +80,18 @@ func (p *Product) evaluate(state watch.State, now time.Time) result {
 	return doubt
 }
 
-// lasts tells whether one of the servers of the product saw the alert for long enough. What
-// happens after a server stops to answer is not known: that time does not count.
-func (p *Product) lasts(a *watch.Alert, seen map[string]time.Time) bool {
-	return slices.ContainsFunc(a.Servers, func(s watch.AlertServer) bool {
+// since returns the earliest start on a server that saw the alert for long enough.
+// Time after a server stopped answering does not count towards the delay.
+func (p *Product) since(a *watch.Alert, seen map[string]time.Time) (time.Time, bool) {
+	var first time.Time
+	found := false
+	for _, s := range a.Servers {
 		at, exists := seen[s.Name]
-		return exists && at.Sub(a.StartsAt) >= p.Delay
-	})
+		if exists && at.Sub(s.StartsAt) >= p.Delay && (!found || s.StartsAt.Before(first)) {
+			first, found = s.StartsAt, true
+		}
+	}
+	return first, found
 }
 
 // calm tells whether nothing points to a problem, not even a recent alert or a short outage of a
