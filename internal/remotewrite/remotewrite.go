@@ -185,11 +185,18 @@ type sender struct {
 
 func (s *sender) add(series [][]byte) {
 	s.mu.Lock()
-	s.queue = append(s.queue, series...)
-	dropped := len(s.queue) - maxQueue
+	dropped := len(s.queue) + len(series) - maxQueue
 	if dropped > 0 {
-		s.queue = slices.Clone(s.queue[dropped:])
+		// Release the oldest series without copying the entire queue on every write.
+		if len(series) >= maxQueue {
+			s.queue = s.queue[:0]
+			series = series[len(series)-maxQueue:]
+		} else {
+			clear(s.queue[:dropped])
+			s.queue = s.queue[dropped:]
+		}
 	}
+	s.queue = append(s.queue, series...)
 	s.mu.Unlock()
 	if dropped > 0 {
 		s.log.Error("too many samples wait, the oldest are lost", "count", dropped)
