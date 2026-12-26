@@ -211,6 +211,33 @@ func TestToolAlerts(t *testing.T) {
 	waitFor(t, "end", func() bool { return states() == "Down Old Quiet Slow" })
 }
 
+func TestToolImportAnnotations(t *testing.T) {
+	r := startRoutes(t)
+	r.tool("add-silence", "--comment", "why", "--author", "me", "Full")
+	var list []map[string]any
+	if err := json.Unmarshal([]byte(r.tool("silences", "--output", "json")), &list); err != nil {
+		t.Fatal(err)
+	}
+
+	list[0]["annotations"] = map[string]string{"ticket": "OPS-42"}
+
+	data, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write("import.json", string(data))
+	file := filepath.Join(r.dir, "import.json")
+	if got := r.tool("import-silences", file); got != "0 created, 1 changed, 0 already there, 0 over\n" {
+		t.Errorf("import: %s", got)
+	}
+	if got := r.tool("silences", "--output", "json"); !strings.Contains(got, "OPS-42") {
+		t.Errorf("missing annotation: %s", got)
+	}
+	if got := r.tool("import-silences", file); got != "0 created, 0 changed, 1 already there, 0 over\n" {
+		t.Errorf("repeat: %s", got)
+	}
+}
+
 func TestToolSilences(t *testing.T) {
 	r, other := startRoutes(t), startRoutes(t)
 	add := func(args ...string) string {
