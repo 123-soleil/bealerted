@@ -175,6 +175,18 @@ func (s *Service) homeRules(answer *uiHome, status evaluation.Status, addLevel f
 	}
 }
 
+// firstHomeDay returns the start of the first local day, including today in days.
+func firstHomeDay(today time.Time, days int) time.Time {
+	zone := today.Location()
+	noon := time.Date(today.Year(), today.Month(), today.Day()-days+1, 12, 0, 0, 0, zone)
+	first := time.Date(noon.Year(), noon.Month(), noon.Day(), 0, 0, 0, 0, zone)
+	// When the clock skips midnight, time.Date may return the previous evening.
+	if first.Day() != noon.Day() {
+		_, first = first.ZoneBounds()
+	}
+	return first
+}
+
 // homeNotifiers counts the notifications of the last days, today included.
 func (s *Service) homeNotifiers(days int, zone *time.Location) *uiNotifiers {
 	if s.dispatcher == nil || s.options.LogNotifications || s.options.NotifierRetention == 0 {
@@ -186,7 +198,7 @@ func (s *Service) homeNotifiers(days int, zone *time.Location) *uiNotifiers {
 	const day = 24 * time.Hour
 	answer := &uiNotifiers{Days: min(days, int((s.options.NotifierRetention+day-1)/day)), Receivers: []uiNotifications{}}
 	today := time.Now().In(zone)
-	first := time.Date(today.Year(), today.Month(), today.Day()-answer.Days+1, 0, 0, 0, 0, zone)
+	first := firstHomeDay(today, answer.Days)
 	byName := map[string]*uiNotifications{}
 	for _, status := range set.Status() {
 		one := byName[status.Receiver]
@@ -212,7 +224,7 @@ func (s *Service) homeNotifiers(days int, zone *time.Location) *uiNotifiers {
 // homeActivity counts the alerts of the last days, today included, in a time zone.
 func (s *Service) homeActivity(r *http.Request, days int, zone *time.Location) (*uiActivity, error) {
 	today := time.Now().In(zone)
-	first := time.Date(today.Year(), today.Month(), today.Day()-days+1, 0, 0, 0, 0, zone)
+	first := firstHomeDay(today, days)
 	found, err := s.history.Activity(r.Context(), first)
 	if err != nil {
 		return nil, err
