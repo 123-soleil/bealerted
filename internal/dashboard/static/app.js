@@ -1,4 +1,5 @@
 import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
+import { approvalNotices } from './approval.js'
 import { approvals } from './approvals.js'
 import { startLogin } from './login.js'
 import { askSilence, newSilenceButton, silencesView } from './silences.js'
@@ -102,9 +103,7 @@ function drawNotices() {
       list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
     }
   }
-  for (const s of data?.actions.servers ?? []) {
-    if (s.error) list.push(h('p', { class: 'notice error' }, h('b', {}, `The ba-action ${s.name} does not answer. `), 'Its actions may wait for an approval that is not shown here. ', h('span', { class: 'cause' }, s.error)))
-  }
+  list.push(...approvalNotices(data?.actions.servers ?? []))
   const next = h('div', {}, list)
   if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
 }

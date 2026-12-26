@@ -25,11 +25,3 @@
 .mute:hover { background: var(--hover); color: var(--primary); }
 .form .failure { margin: 0; white-space: pre-line; }
 .form .notice { margin: 0; }
-
-.approvals { display: grid; gap: 0.75rem; margin-bottom: 0.75rem; }
-.approval { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0; padding: 0.75rem 1rem; border-left: 5px solid var(--brand); }
-.approval h2 { margin: 0; font-size: 1rem; }
-.approval p { margin: 0.25rem 0; }
-.approval small { display: block; color: var(--text-2); font-size: inherit; overflow-wrap: anywhere; }
-.approval .chips { margin-top: 0.35rem; }
-.approval .actions { margin: 0; }

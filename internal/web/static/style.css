@@ -303,3 +303,12 @@ legend { margin-bottom: 0.9rem; padding: 0; font-weight: 700; }
   .bars li { grid-template-columns: minmax(4rem, 7rem) minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+/* The runs of ba-action that wait: see approval.js. */
+.approvals { display: grid; gap: 0.75rem; margin-bottom: 0.75rem; }
+.approval { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem; margin: 0; padding: 0.75rem 1rem; border-left: 5px solid var(--brand); }
+.approval h2 { margin: 0; font-size: 1rem; }
+.approval p { margin: 0.25rem 0; }
+.approval small { display: block; color: var(--text-2); font-size: inherit; overflow-wrap: anywhere; }
+.approval .chips { margin-top: 0.35rem; }
+.approval .actions { margin: 0; }
+.approval ul { margin: 0; padding-left: 1.2rem; overflow-wrap: anywhere; }

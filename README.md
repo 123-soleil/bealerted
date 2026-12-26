@@ -235,6 +235,10 @@ backups: # optional
     access_key: "..." # without a key, those of the machine are used, as the tools of AWS do
     secret_key_file: s3.txt
   alert_labels: {team: infra} # added to those of the alert of a failure
+actions: # optional: the ba-action whose runs can be approved here; it needs accounts
+  - name: main
+    url: http://localhost:8886
+    basic_auth: { username: incidents, password_file: action.txt } # an account of ba-action, with the role editor
 web:
   listen: localhost:8883
 ```
@@ -263,6 +267,10 @@ ba-incident run --config ba-incident.yml # then open http://localhost:8883
   its page: those that had an alert of the same name with at least one other common label. The page tells
   why they are similar, and shows their last message. The alerts of the past are compared up to the
   5000 most recent ones that have these names.
+- With `actions`, an open incident shows the runs of `ba-action` that wait for an approval, if one of
+  their alerts is like one of its own: the same name, and at least one other common label. An editor
+  approves or refuses there, and the log of the incident keeps the answer. If `ba-action` does not
+  answer, the page says it, and the rest works as before.
 - A maintenance is planned with a start, an end, and the labels of the alerts to mute. Its silence is
   created at once in each server that you choose, a bealerted or an Alertmanager, so it works even if
   `ba-incident` is stopped that day. A change of the maintenance changes the silence, and its end or
@@ -615,7 +623,7 @@ ba-action run --config ba-action.yml # then open http://localhost:8886
   met for `reset_after`, even if they come and go. If the last run failed, or if the conditions are still met
   after `wait`, bealerted receives the alert `ActionFailed`, with the label `action`. This alert never starts an action.
 - With `approval`, the action waits for a user with the role `editor`, who approves or refuses on the page, or on
-  the one of `ba-dashboard`. bealerted receives the
+  the one of `ba-dashboard` or `ba-incident`. bealerted receives the
   alert `ActionToApprove` until then. The conditions must still be met at this time. After a refusal, the action does not
   ask again until its conditions have not been met for `reset_after`.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.

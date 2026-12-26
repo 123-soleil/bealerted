@@ -1,3 +1,4 @@
+import { approvalCards, approvalNotices } from './approval.js'
 import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
 import { startLogin } from './login.js'
 import { silenceForm } from './silenceform.js'
@@ -45,7 +46,7 @@ const send = (method, path, change) => api(root + path, { method, headers: { 'Co
 // show takes the incident that a change returned.
 function show(incident) {
   turn++
-  if (view === incidentView && incident.id === id) data = incident
+  if (view === incidentView && incident.id === id) data = { ...incident, actions: data?.actions }
   text = undefined
   draw()
   refresh()
@@ -429,7 +430,10 @@ const backupsView = {
 
 const incidentView = {
   title: 'Incident',
-  load: () => api(root + 'incidents/' + id),
+  load: async () => {
+    const [incident, actions] = await Promise.all(['', '/actions'].map(path => api(root + 'incidents/' + id + path)))
+    return { ...incident, actions }
+  },
   toolbar: () => [],
   draw() {
     const i = data, alerts = i.alerts ?? []
@@ -441,6 +445,7 @@ const incidentView = {
         h('div', { class: 'meta' }, statusBadge(i.status), levelBadge(i.level), h('span', {}, `Opened by ${i.createdBy}, ${time(i.createdAt)}`),
           h('span', {}, i.resolvedAt ? `Resolved ${time(i.resolvedAt)}, after ${duration((new Date(i.resolvedAt) - new Date(i.createdAt)) / 1000)}` : `Open for ${since(i.createdAt)}`))),
       i.status !== 'resolved' && i.alertCount > 0 && i.firingCount === 0 ? h('p', { class: 'notice' }, 'All its alerts are over. If the problem is solved, change the status to Resolved.') : '')
+    parts.actions.replaceChildren(actionsOf(i) || '')
     parts.side.replaceChildren(
       h('div', { class: 'card-head' }, h('h2', {}, alerts.length ? `${count(alerts.length, 'alert')}, ${i.firingCount} firing${uncertain ? ' when their server last answered' : ''}` : 'No alert'),
         canEdit() && i.status !== 'resolved' && h('a', { class: 'button', href: '#/alerts?to=' + i.id }, icon('plus'), 'Add alerts') || ''),
@@ -454,7 +459,24 @@ const incidentView = {
   },
 }
 
-const events = { created: 'opened the incident', changed: 'changed the incident', 'alert-added': 'added alerts', 'alert-removed': 'removed an alert' }
+// actionsOf shows the runs of ba-action that wait, and are about alerts like those of the incident.
+const actionsOf = i => i.actions && approvalCards({
+  ...i.actions, canApprove: canEdit(),
+  more: one => [h('p', {}, 'Like the alerts of this incident:'), h('ul', {}, one.common.map(reason))],
+  answer: async (one, approve) => {
+    try {
+      const changed = await send('POST', `incidents/${i.id}/actions`, { server: one.server, id: one.id, approve })
+      toast(`${one.title} is ${approve ? 'approved' : 'refused'}.`)
+      if (view === incidentView && data?.id === i.id) data.actions = { ...data.actions, waiting: data.actions.waiting.filter(a => a.id !== one.id) }
+      show(changed)
+    } catch (e) {
+      toast(sentence(e.message))
+      refresh()
+    }
+  },
+})
+
+const events = { created: 'opened the incident', changed: 'changed the incident', 'alert-added': 'added alerts', 'alert-removed': 'removed an alert', 'action-approved': 'approved an action', 'action-refused': 'refused an action', 'action-unknown': 'answered an action, but maybe it did not receive it' }
 function entry(i, e) {
   const when = h('time', { datetime: e.at }, time(e.at))
   if (e.kind !== 'message') return h('li', { class: 'entry event' }, h('p', {}, h('b', {}, e.author), ` ${events[e.kind] ?? e.kind}, `, when, e.text && '\n' + e.text))
@@ -499,9 +521,9 @@ function askSend(i, e, receivers) {
 function frame(i) {
   const key = `${i.id} ${canEdit()} ${session.user ?? ''}`
   if (!frames.has(key)) {
-    const parts = { head: h('div'), side: h('section', { class: 'block side' }), similar: h('section', { class: 'block side', hidden: true }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
+    const parts = { head: h('div'), actions: h('div'), side: h('section', { class: 'block side' }), similar: h('section', { class: 'block side', hidden: true }), log: h('ol', { class: 'log', reversed: true, 'aria-label': 'Log, the most recent first' }) }
     const form = canEdit() && composer(i.id)
-    frames.set(key, { parts, form, shell: h('div', {}, parts.head, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), h('div', {}, parts.side, parts.similar))) })
+    frames.set(key, { parts, form, shell: h('div', {}, parts.head, parts.actions, h('div', { class: 'incident' }, h('div', {}, form && form.element, parts.log), h('div', {}, parts.side, parts.similar))) })
   }
   const one = frames.get(key)
   if (one.form) one.form.update(i)
@@ -632,6 +654,7 @@ function drawNotices() {
       list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
     }
   }
+  list.push(...approvalNotices(view === incidentView && data?.actions?.servers || []))
   if (state?.failingBackups) list.push(h('p', { class: 'notice error' }, h('b', {}, 'The backups fail. '), h('span', { class: 'cause' }, state.failingBackups)))
   const next = h('div', {}, list)
   if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
