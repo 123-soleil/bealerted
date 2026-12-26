@@ -104,7 +104,7 @@ func (a *actions) answer(answer Answer, by string) *refusal {
 		}
 		if e.answers != nil { // The alerts may have changed since the last look at the conditions.
 			a.decide(e)
-		} else if e.hold = a.holds(e, now); e.hold.certain {
+		} else if e.hold = a.holds(e, now); e.hold.withdraw {
 			e.request = nil
 		}
 		if e.hold.reason != "" {

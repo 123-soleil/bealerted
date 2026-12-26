@@ -26,10 +26,12 @@ const (
 type hold struct {
 	// reason is empty if nothing holds it.
 	reason string
-	// certain is false if nobody knows whether it is the moment.
-	certain bool
+	// withdraw tells that a request for an approval no longer makes sense.
+	withdraw bool
 	// maintenance tells that someone works on what the conditions found.
 	maintenance bool
+	// until is when it ends, if it is known.
+	until time.Time
 }
 
 // Maintenances tells whether those of ba-incident are known.
@@ -57,7 +59,7 @@ func (a *actions) look(e *entry, before hold, now time.Time) {
 	if e.hold.reason != before.reason && e.hold.reason != "" {
 		a.Log.Info("the conditions are met, but the action does not run now", "action", e.action.Name, "reason", e.hold.reason)
 	}
-	if e.hold.certain {
+	if e.hold.withdraw {
 		e.request = nil // Nobody can approve it now.
 	}
 	if e.hold.maintenance {
@@ -72,20 +74,19 @@ func (a *actions) holds(e *entry, now time.Time) hold {
 	}
 	// Without a location, a time interval is in UTC.
 	if hours := e.action.Hours; len(hours) > 0 && !slices.ContainsFunc(hours, func(t timeinterval.TimeInterval) bool { return t.ContainsTime(now.UTC()) }) {
-		return hold{reason: "it is outside its hours", certain: true}
+		return hold{reason: "it is outside its hours", withdraw: true}
 	}
-	if a.config.Incidents == nil || e.action.DuringMaintenance {
-		return hold{}
-	}
-	if a.planned.err != "" {
-		return hold{reason: "nobody knows whether a maintenance is in progress: " + a.planned.err}
-	}
-	for _, m := range a.planned.all {
-		if !now.Before(m.startsAt) && now.Before(m.endsAt) && e.input.concerns(m.matchers) {
-			return hold{reason: fmt.Sprintf("the maintenance #%d is in progress: %s", m.id, m.title), certain: true, maintenance: true}
+	if a.config.Incidents != nil && !e.action.DuringMaintenance {
+		if a.planned.err != "" {
+			return hold{reason: "nobody knows whether a maintenance is in progress: " + a.planned.err}
+		}
+		for _, m := range a.planned.all {
+			if !now.Before(m.startsAt) && now.Before(m.endsAt) && e.input.concerns(m.matchers) {
+				return hold{reason: fmt.Sprintf("the maintenance #%d is in progress: %s", m.id, m.title), withdraw: true, maintenance: true}
+			}
 		}
 	}
-	return hold{}
+	return a.limited(e, now)
 }
 
 // concerns tells whether one of the alerts or series can be a part of a maintenance. A label that is

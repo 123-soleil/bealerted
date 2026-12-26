@@ -36,11 +36,14 @@ fs.writeFileSync(config, `servers: [{name: paris, url: "${at}"}]
 datasources: [{name: main, type: prometheus, url: "${at}"}]
 incidents: {url: "${at}"}
 refresh_interval: 1s
+limits: [{name: machines, runs: 1, per: 1h}]
 actions:
   - {name: night, title: Only at night, when: [{matchers: [alertname=QueueStuck]}], hours: [{years: ["2000"]}], command: [${program}, "0"]}
   - {name: worked, title: Someone is there, when: [{matchers: [alertname=Worked]}], command: [${program}, "0"]}
   - {name: restart-worker, title: Restart the worker, when: [{matchers: [alertname=QueueStuck]}, {query: queue_length > 9000}], command: [${program}, "0"], wait: 1h}
   - {name: scale, title: ${JSON.stringify(attack)}, when: [{query: queue_length > 9000}], runs: 2, wait: 1s, command: [${program}, "3"]}
+  - {name: reboot, title: Reboot a machine, when: [{query: queue_length > 9000}], limits: [machines], command: [${program}, "0"], wait: 1h}
+  - {name: reboot2, title: Reboot another machine, when: [{query: queue_length > 9000}], limits: [machines], command: [${program}, "0"], wait: 1h}
   - {name: clean, title: Clean the disk, when: [{query: disk_free < 10}], request: {url: "http://hooks.example.com/secret"}}
   - {name: unsure, title: Unsure, when: [{matchers: [alertname=QueueStuck]}, {query: broken}], command: [${program}, "0"]}
   - {name: later, title: Later, when: [{matchers: ['alertname=~"<img.*"']}], for: 1h, command: [${program}, "0"]}
@@ -100,12 +103,13 @@ try {
   await step('the actions that need someone are first', async () => {
     await until('the runs', async () => (again(), (await cell(attack, 'Runs').catch(() => '')).startsWith('2 of 2') && (await cell(attack, 'State')).includes('Needs someone')))
     assert.deepEqual(await rows(), [
-      attack + ': No run left', 'Move the traffic: No run left, Trial', 'Restart the worker: No run left', 'Later: Conditions met', 'Only at night: On hold', 'Someone is there: On hold', 'Unsure: Unknown', 'Clean the disk: Idle',
+      attack + ': No run left', 'Move the traffic: No run left, Trial', 'Reboot a machine: No run left', 'Restart the worker: No run left', 'Later: Conditions met', 'Only at night: On hold', 'Reboot another machine: On hold', 'Someone is there: On hold', 'Unsure: Unknown', 'Clean the disk: Idle',
     ])
     assert.equal(await page.js('document.title'), '(1) ba-action')
     assert((await cell(attack, 'State')).includes('it ran 2 times, and the last run failed: exit status 3'))
     assert((await cell('Only at night', 'State')).includes('It is outside its hours'))
     assert((await cell('Someone is there', 'State')).includes('The maintenance #7 is in progress: ' + attack))
+    assert.match(await cell('Reboot another machine', 'State'), /The limit machines allows 1 run in 1h\s+Runs from /)
     await shot('page')
   })
   await step('the conditions, and what they found', async () => {
@@ -146,7 +150,7 @@ try {
     await until('the refusal', async () => (again(), (await cell('Move the database', 'Runs')).includes('By alice')))
     assert.deepEqual(await rows(), ['Move the database: No run left'])
     await page.go(`http://127.0.0.1:${port}/`)
-    await until('the actions', async () => (await rows()).length === 8)
+    await until('the actions', async () => (await rows()).length === 10)
   })
   await step('a server that no longer answers', async () => {
     delete answers['/api/v2/status']
@@ -158,14 +162,14 @@ try {
     await page.js(`localStorage.setItem('ba-ui.theme', 'dark')`)
     await page.size(360, 740)
     await page.go(`http://127.0.0.1:${port}/ba-action/`)
-    await until('the actions', async () => (await rows()).length === 8)
+    await until('the actions', async () => (await rows()).length === 10)
     assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), 'the page is too wide')
     await shot('narrow')
   })
   await step('ba-action stops', async () => {
     child.kill()
     await until('the notice', async () => (again(), await page.js(`document.body.innerText.includes('ba-action does not answer.')`)))
-    assert.equal((await rows()).length, 8)
+    assert.equal((await rows()).length, 10)
   })
 } catch (e) {
   failed = true
