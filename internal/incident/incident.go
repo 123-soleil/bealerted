@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/approval"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/web"
@@ -60,6 +61,7 @@ var Run = program.Program[*Config]{Name: "ba-incident", Usage: usage, Load: Load
 type service struct {
 	program.Host
 	watcher *watch.Watcher
+	actions *approval.Follower
 	loop    sync.WaitGroup
 	// states wakes the loop: there is a new state to follow.
 	states chan struct{}
@@ -89,6 +91,7 @@ type service struct {
 
 func newService(host program.Host) program.Service[*Config] {
 	s := &service{Host: host, states: make(chan struct{}, 1), silences: make(chan struct{}, 1), checks: make(chan struct{}, 1), backups: make(chan struct{}, 1), config: &Config{}}
+	s.actions = approval.New(host.Log, func() {})
 	s.watcher = watch.New(host.Log, func(state watch.State) {
 		s.mu.Lock()
 		s.state = state
@@ -163,11 +166,17 @@ func (s *service) Update(ctx context.Context, c *Config) error {
 }
 
 func (s *service) configure(ctx context.Context, c *Config) error {
+	if err := approval.Check(c.Actions); err != nil {
+		return err
+	}
 	err := s.watcher.Update(ctx, c.Config, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.config = c
 	})
+	if err == nil {
+		err = s.actions.Update(ctx, c.Actions, c.Refresh)
+	}
 	if err == nil {
 		s.wakeBackups()
 		select {
@@ -181,6 +190,7 @@ func (s *service) configure(ctx context.Context, c *Config) error {
 // Wait implements program.Service.
 func (s *service) Wait() {
 	s.watcher.Wait()
+	s.actions.Wait()
 	s.loop.Wait()
 	if err := s.store.db.Close(); err != nil {
 		s.Log.Error("the database is not closed", "error", err)
@@ -244,6 +254,8 @@ func (s *service) Handle(mux *http.ServeMux) {
 		}
 		return id, err
 	}))
+	mux.HandleFunc("GET "+apiPath+"incidents/{id}/actions", s.read(s.readActions))
+	mux.HandleFunc("POST "+apiPath+"incidents/{id}/actions", s.answerAction)
 	mux.HandleFunc("GET "+apiPath+"public", s.read(s.public))
 	mux.HandleFunc("GET "+apiPath+"backups", s.read(s.readBackups))
 	mux.HandleFunc("POST "+apiPath+"backups", s.change("backup asked", s.askBackup))

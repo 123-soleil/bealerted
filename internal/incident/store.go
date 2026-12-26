@@ -34,6 +34,11 @@ const (
 	changed      = "changed"
 	alertAdded   = "alert-added"
 	alertRemoved = "alert-removed"
+	// These have the title of an action of ba-action.
+	actionApproved = "action-approved"
+	actionRefused  = "action-refused"
+	// actionUnknown tells that an answer was perhaps not received.
+	actionUnknown = "action-unknown"
 )
 
 const (

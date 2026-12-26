@@ -17,6 +17,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/approval"
 	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
@@ -42,6 +43,8 @@ type Config struct {
 	Statuses map[string]string
 	// Backups is nil without backups.
 	Backups *Backups
+	// Actions are the ba-action whose runs can be approved in the incidents. There may be none.
+	Actions []approval.Server
 	// Users can log in. It is nil without accounts.
 	Users *accounts.Config
 	Web   webconfig.Section
@@ -84,7 +87,15 @@ func (c *Config) Check() error {
 			err = errors.Join(err, fmt.Errorf("backups: %w", errors.Join(problem, bad)))
 		}
 	}
-	return errors.Join(c.Config.Check(), err)
+	return errors.Join(c.Config.Check(), approval.Check(c.Actions), err)
+}
+
+// NeedsUsers implements program.Guarded: otherwise, anyone who can open the page could approve.
+func (c *Config) NeedsUsers() error {
+	if len(c.Actions) > 0 {
+		return errors.New("actions needs accounts, or basic_auth_users in web: otherwise anyone could approve")
+	}
+	return nil
 }
 
 // Summary implements program.Config.
@@ -100,9 +111,9 @@ func (c *Config) Summary() string {
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var database, backups, destinations, statuses, users, section *yaml.Node
+		var database, backups, actions, destinations, statuses, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"database": &database, "backups": &backups, "public_receivers": &destinations, "public_statuses": &statuses, "accounts": &users, "web": &section}
+		fields := map[string]any{"database": &database, "backups": &backups, "actions": &actions, "public_receivers": &destinations, "public_statuses": &statuses, "accounts": &users, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
@@ -111,6 +122,7 @@ func Load(path string) (*Config, error) {
 		c.Database = parseDatabase(p, directory, database)
 		c.Backups = parseBackups(p, directory, backups)
 		c.Config = watched.Read(p, directory, root, found, before)
+		c.Actions = approval.Parse(p, directory, actions)
 		c.Destinations = parseDestinations(p, destinations, c.Servers)
 		c.Statuses = parseStatuses(p, statuses)
 	})

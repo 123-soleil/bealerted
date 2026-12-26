@@ -31,6 +31,8 @@ func (b *board) logged(cookie *http.Cookie, method, path, body string) (*http.Re
 	}
 	if cookie != nil {
 		request.AddCookie(cookie)
+	} else if b.user != "" {
+		request.SetBasicAuth(b.user, b.passwd)
 	}
 	response, err := b.client.Do(request)
 	if err != nil {

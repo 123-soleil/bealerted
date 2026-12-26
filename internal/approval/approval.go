@@ -256,6 +256,8 @@ func (s *source) ask(ctx context.Context) ([]Waiting, error) {
 var (
 	errAccount = errors.New("it refuses the name or the password: check basic_auth")
 	errOther   = errors.New("it does not answer like ba-action: check its address")
+	// ErrLost tells that the answer may have been received or not.
+	ErrLost = errors.New("nobody knows whether ba-action received the answer, look at its page")
 	// ErrUnknown tells that the ba-action is not in the configuration.
 	ErrUnknown = errors.New("unknown ba-action")
 )
@@ -281,7 +283,7 @@ func (f *Follower) Answer(ctx context.Context, server, id string, approve bool, 
 	f.read(ctx, s)
 	switch {
 	case err != nil && connected.Load():
-		return fmt.Errorf("nobody knows whether ba-action received the answer, look at its page: %s", watch.OneLine(err.Error()))
+		return fmt.Errorf("%w: %s", ErrLost, watch.OneLine(err.Error()))
 	case err != nil:
 		return errors.New(watch.OneLine(err.Error()))
 	case response.StatusCode == http.StatusOK:
@@ -295,6 +297,9 @@ func (f *Follower) Answer(ctx context.Context, server, id string, approve bool, 
 	}
 	var text string
 	if json.Unmarshal(response.Body, &text) != nil {
+		if response.StatusCode >= http.StatusInternalServerError { // A proxy, not ba-action.
+			return fmt.Errorf("%w: %w", ErrLost, response.Error())
+		}
 		return response.Error()
 	}
 	return errors.New(watch.OneLine(cmp.Or(strings.TrimSpace(text), response.Status)))

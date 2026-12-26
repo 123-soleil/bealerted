@@ -402,6 +402,62 @@ try {
       await hasNot('New incident')
       children.accounts.kill()
     },
+    async 'actions: approve and refuse, in the log'() {
+      const [port, acting] = [await freePort(), await freePort()]
+      const ran = path.join(directory, 'ran')
+      fs.chmodSync(file('act.sh', `#!/bin/sh\necho run >> ${ran}\n`), 0o755)
+      const one = (name, title, alertname) => `  - {name: ${name}, title: ${JSON.stringify(title)}, approval: true, wait: 1h, when: [{matchers: [alertname=${alertname}]}], command: [${path.join(directory, 'act.sh')}]}\n`
+      await start('action', 'ba-action', acting, '--config', file('ba-action.yml', `servers: [{name: paris, url: "http://127.0.0.1:${server}"}]
+refresh_interval: 1s
+alerts: {level: none}
+accounts: {users: [{name: tickets, password_hash: "${hash}", role: editor}]}
+actions:
+${one('scale', 'Add a server', 'HighLatency')}${one('strange', attack, 'Strange')}${one('backup', 'Run the backup', 'BackupLate')}web: {listen: "127.0.0.1:${acting}"}
+`))
+      await start('approvals', 'ba-incident', port, '--config', file('approvals.yml', config(port, `accounts: {users: [{name: alice, password_hash: "${hash}", role: editor}, {name: bob, password_hash: "${hash}"}]}
+actions: [{name: main, url: "http://127.0.0.1:${acting}", basic_auth: {username: tickets, password: secret}}]\n`)))
+      const ask = (path, body) => fetch(`http://127.0.0.1:${port}/api/ba-incident/v1/${path}`, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body), headers: { Authorization: 'Basic ' + btoa('alice:secret') } }).then(r => r.json())
+      const alerts = (await ask('alerts')).alerts.filter(a => ['HighLatency', 'Strange'].includes(a.labels.alertname)).map(a => a.id)
+      assert.equal((await ask('incidents', { title: 'A slow shop', alerts })).id, 1)
+      const logIn = async name => {
+        await has('Password')
+        await fill('Name', name, 'dialog')
+        await fill('Password', 'secret', 'dialog')
+        await click('Log in', 'dialog')
+        await has('Log out')
+      }
+      const cards = n => page.until(`document.querySelectorAll('.approval').length === ${n}`)
+      const press = name => page.js(`document.querySelector(${JSON.stringify(`[aria-label="${name}"]`)}).click()`)
+      await page.go(`http://127.0.0.1:${port}/#/incidents/1`)
+      await logIn('bob')
+      await cards(2) // Not the one of BackupLate, which is not in this incident.
+      await has(attack)
+      await has('HighLatency, the same alert')
+      assert.equal(await page.js(`document.querySelectorAll('.approval button').length`), 0)
+      await click('Log out', '#controls')
+      await logIn('alice')
+      await page.until(`document.querySelectorAll('.approval .actions button').length === 4`)
+      await fill('Message', 'Typed before')
+      await shot('actions')
+      await narrow('actions')
+      await press('Approve Add a server')
+      await click('Run', 'dialog')
+      await has('Add a server is approved.')
+      await cards(1)
+      await has('alice approved an action')
+      assert.equal(await page.js(`document.querySelector('.composer textarea').value`), 'Typed before')
+      await press('Refuse ' + attack.replaceAll('"', '\\"'))
+      await click('Refuse', 'dialog')
+      await cards(0)
+      await has('alice refused an action')
+      for (let i = 0; i < 100 && !fs.existsSync(ran); i++) await sleep(50)
+      assert.equal(fs.readFileSync(ran, 'utf8'), 'run\n')
+      await shot('actions-log')
+      children.action.kill()
+      await has('The ba-action main does not answer.')
+      await has('A slow shop')
+      children.approvals.kill()
+    },
     async 'outages: of bealerted, then of ba-incident'() {
       page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p))) // The browser reports each answer 401.
       await page.go(`http://127.0.0.1:${own}/#/alerts`)

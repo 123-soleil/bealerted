@@ -460,7 +460,10 @@ func TestIncidentCheck(t *testing.T) {
 		"database: {type: mysql, address: a, name: b, username: c, tls: {ca_file: missing}}":                      "no such file",
 		"database: {type: mysql, address: a, name: b, username: c, tls: {cert_file: x}}":                          "cert_file and key_file must be set together",
 		"database: {url: my-secret}":                                                                              `unknown field "url" in database`,
-		"database: my-secret":                                                                                     "database must be a mapping",
+		"actions: [{name: b, url: 'http://b'}]":                                                                   "actions needs accounts, or basic_auth_users in web",
+		"actions: [{name: b, url: 'http://my-secret:x@b'}]":                                                       "must not hold credentials",
+		"actions: [{name: b}]": "url is required",
+		"database: my-secret":  "database must be a mapping",
 	} {
 		if err := os.WriteFile(path, []byte("servers: [{name: a, url: 'http://a'}]\n"+content+"\n"), 0o600); err != nil {
 			t.Fatal(err)
