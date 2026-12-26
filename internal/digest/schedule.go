@@ -127,7 +127,7 @@ const maxDays = 41 * 366
 
 // Next returns the first time after another one. It is zero if there is none.
 //
-// When the clocks change, a time that does not exist is moved by one hour, and one that exists
+// When the clocks change, a time that does not exist is moved by the size of the gap, and one that exists
 // twice is only used once. If the schedule has all the hours, it follows the real time.
 func (s Schedule) Next(after time.Time) time.Time {
 	after = after.In(s.location)
@@ -144,12 +144,29 @@ func (s Schedule) Next(after time.Time) time.Time {
 			}
 			continue
 		}
+		var shifted time.Time
 		for _, hour := range s.hours {
 			for _, minute := range s.minutes {
-				if t := onDay(date, hour, minute); t.After(after) {
-					return t
+				t := onDay(date, hour, minute)
+				if !t.After(after) {
+					continue
 				}
+				// A time moved across a gap may fall after the next real slot.
+				// On Lord Howe Island, 02:10 moves to 02:40, past 02:30.
+				if t.Hour() != hour || t.Minute() != minute {
+					if shifted.IsZero() || t.Before(shifted) {
+						shifted = t
+					}
+					continue
+				}
+				if !shifted.IsZero() && shifted.Before(t) {
+					return shifted
+				}
+				return t
 			}
+		}
+		if !shifted.IsZero() {
+			return shifted
 		}
 	}
 	return time.Time{}
