@@ -340,18 +340,23 @@ func importSilences(ctx context.Context, c *call) (int, bool) {
 			continue
 		}
 		// Another server, or this one if the silence ended, does not know its identifier.
-		count := &created
-		if slices.ContainsFunc(present, func(p *apiSilence) bool { return p.ID == s.ID }) {
-			count = &changed
-		} else {
+		i := slices.IndexFunc(present, func(p *apiSilence) bool { return s.ID != "" && p.ID == s.ID })
+		if i < 0 {
 			s.ID = ""
 		}
-		if _, err := post(ctx, server, *s); err != nil {
+		id, err := post(ctx, server, *s)
+		if err != nil {
 			code, _ = c.fail(fmt.Errorf("%s: %w", client.Clean(strings.Join(s.matcherTexts(), " ")), err))
 			continue
 		}
-		*count++
-		present = append(present, s)
+		s.ID = id
+		if i < 0 {
+			created++
+			present = append(present, s)
+		} else {
+			changed++
+			present[i] = s
+		}
 	}
 	c.line("%d created, %d changed, %d already there, %d over", created, changed, there, over)
 	return code, true
