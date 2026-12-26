@@ -28,6 +28,7 @@ export function svg(tag, props = {}, ...children) {
 const icons = {
   down: 'M6 9l6 6 6-6', refresh: 'M20 11a8 8 0 1 0-2 6M20 4v7h-7', gear: 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3',
   close: 'M5 5l14 14M19 5L5 19', plus: 'M12 5v14M5 12h14', menu: 'M3 6h18M3 12h18M3 18h18', mute: 'M11 5L6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6',
+  book: 'M4 5c3-1 6-1 8 1 2-2 5-2 8-1v14c-3-1-6-1-8 1-2-2-5-2-8-1zM12 6v14',
 }
 export const icon = name => svg('svg', { viewBox: '0 0 24 24', class: 'icon', 'aria-hidden': 'true' }, svg('path', { d: icons[name] }))
 
@@ -175,6 +176,11 @@ export const labelChips = (labels, onclick) => h('div', { class: 'chips' }, Obje
 export const matcherChips = matchers => h('span', { class: 'chips' }, matchers.map(m => h('span', { class: 'chip' }, matcherText(m))))
 // An address of an alert may be anything: only follow web pages.
 export const link = address => /^https?:\/\//i.test(address) ? h('a', { href: address, rel: 'noreferrer' }, address) : address
+// runbook is a clear link to what helps to solve an alert. A rule may still have a template in it.
+export function runbook(annotations = {}) {
+  const address = [annotations.runbook_url, annotations.runbook].map(text => String(text ?? '').trim()).find(text => /^https?:\/\/[^\s<>"{}]+$/i.test(text))
+  return address && h('a', { class: 'button filled', href: address, target: '_blank', rel: 'noopener noreferrer' }, icon('book'), 'Runbook')
+}
 export const annotated = text => h('span', {}, String(text).split(/(https?:\/\/[^\s<>"]+)/i).map((part, i) => i % 2 ? link(part) : part))
 
 // fold is a line that opens. The opened ones are kept by the page.

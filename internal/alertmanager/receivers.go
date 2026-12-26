@@ -575,7 +575,7 @@ func (p *parser) oneOf(n *yaml.Node, found map[string]*yaml.Node, name string) {
 }
 
 func (p *parser) discord(n *yaml.Node) Discord {
-	c := Discord{SendResolved: true, Title: use("discord.default.title"), Message: use("discord.default.message")}
+	c := Discord{SendResolved: true, Title: use("discord.default.title"), Message: p.body("discord.default.message")}
 	found := p.channel(n, "discord", &c, &c.HTTP, nil, "content", "title", "message")
 	p.oneOf(n, found, "webhook_url")
 	return c
@@ -584,7 +584,7 @@ func (p *parser) discord(n *yaml.Node) Discord {
 func use(name string) string { return `{{ template "` + name + `" . }}` }
 
 func (p *parser) msteams(n *yaml.Node, kind string) MSTeams {
-	c := MSTeams{SendResolved: true, Title: use(kind + ".default.title"), Text: use(kind + ".default.text")}
+	c := MSTeams{SendResolved: true, Title: use(kind + ".default.title"), Text: p.body(kind + ".default.text")}
 	more := map[string]any{}
 	if kind == "msteams" {
 		c.Summary = use("msteams.default.summary")
@@ -600,7 +600,7 @@ func (p *parser) msteams(n *yaml.Node, kind string) MSTeams {
 }
 
 func (p *parser) email(n *yaml.Node) Email {
-	c := Email{HTML: use("email.default.html")}
+	c := Email{HTML: p.body("email.default.html")}
 	var (
 		tls, threading *yaml.Node
 		threads        struct {
@@ -672,7 +672,7 @@ func inherit(value *commoncfg.Secret, file *string, global commoncfg.Secret, glo
 func (p *parser) rocketchat(n *yaml.Node) RocketChat {
 	c := RocketChat{
 		Color: `{{ if eq .Status "firing" }}red{{ else }}green{{ end }}`,
-		Emoji: use("rocketchat.default.emoji"), IconURL: use("rocketchat.default.iconurl"), Text: use("rocketchat.default.text"),
+		Emoji: use("rocketchat.default.emoji"), IconURL: use("rocketchat.default.iconurl"), Text: p.body("rocketchat.default.text"),
 		Title: use("rocketchat.default.title"), TitleLink: use("rocketchat.default.titlelink"),
 	}
 	var fields, actions *yaml.Node
@@ -716,7 +716,7 @@ func (p *parser) slack(n *yaml.Node) Slack {
 	c := Slack{
 		Color: use("slack.default.color"), Username: use("slack.default.username"), Title: use("slack.default.title"),
 		TitleLink: use("slack.default.titlelink"), IconEmoji: use("slack.default.iconemoji"), IconURL: use("slack.default.iconurl"),
-		Pretext: use("slack.default.pretext"), Text: use("slack.default.text"), Fallback: use("slack.default.fallback"),
+		Pretext: use("slack.default.pretext"), Text: p.body("slack.default.text"), Fallback: use("slack.default.fallback"),
 		CallbackID: use("slack.default.callbackid"), Footer: use("slack.default.footer"),
 	}
 	var fields, actions *yaml.Node
@@ -796,7 +796,7 @@ func (p *parser) slackAction(n *yaml.Node) SlackAction {
 }
 
 func (p *parser) telegram(n *yaml.Node) Telegram {
-	c := Telegram{SendResolved: true, Message: use("telegram.default.message"), ParseMode: "HTML"}
+	c := Telegram{SendResolved: true, Message: p.body("telegram.default.message"), ParseMode: "HTML"}
 	found := p.channel(n, "telegram", &c, &c.HTTP, nil, "message")
 	p.NotNegative(found["timeout"], "timeout", c.Timeout < 0)
 	g := &p.global

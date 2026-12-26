@@ -1,4 +1,4 @@
-import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
+import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, runbook, search, select, selecting, since, startTheme, time } from './lib.js'
 import { approvalNotices } from './approval.js'
 import { approvals } from './approvals.js'
 import { startLogin } from './login.js'
@@ -223,7 +223,7 @@ function line(a, common, inTitle, title, servers) {
       servers && h('small', { class: 'servers' }, servers)],
     badges: [a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
     content: () => h('div', { class: 'details' },
-      canSilence() && h('div', { class: 'actions' }, button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute')),
+      h('div', { class: 'actions' }, runbook(a.annotations), canSilence() && button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute')),
       facts([
       ['Active since', time(a.startsAt)],
       ['Labels', labelChips(a.labels, addFilter)],

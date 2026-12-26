@@ -172,7 +172,7 @@ receivers:
 	}
 	e := r.Email[0]
 	if e.From != "from@example.org" || e.Smarthost != "mail:587" || e.AuthUsername != "user" || e.AuthPassword != "pass" || *e.RequireTLS || e.Hello != "localhost" ||
-		e.SendResolved || !reflect.DeepEqual(e.Headers, map[string]string{"Subject": "s"}) || e.ThreadByDate != "daily" || !strings.Contains(e.HTML, "email.default.html") {
+		e.SendResolved || !reflect.DeepEqual(e.Headers, map[string]string{"Subject": "s"}) || e.ThreadByDate != "daily" || !strings.Contains(e.HTML, "__runbook_email") {
 		t.Errorf("email = %+v", e)
 	}
 	e = r.Email[1]

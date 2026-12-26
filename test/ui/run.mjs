@@ -109,6 +109,7 @@ try {
       const links = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
       assert(links.includes('https://example.com/runbook'))
       assert(!links.some(l => l.startsWith('javascript')))
+      assert.equal(await page.js(`[...document.querySelectorAll('.item.open .actions a.filled')].map(a => a.innerText + ' ' + a.href).join()`), 'Runbook https://example.com/runbook')
       await shot('alerts')
     },
     async 'alerts: long lists'() {
