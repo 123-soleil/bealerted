@@ -1,0 +1,50 @@
+[Unit]
+Description=Versions of the services that run, with their updates and known vulnerabilities
+Documentation=https://bealerted.github.io/docs/ba-inventory.html
+After=network-online.target bealerted.service
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=ba-inventory
+Group=ba-inventory
+ExecStart=/usr/bin/ba-inventory run --config /etc/ba-inventory/ba-inventory.yml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+
+# For the Unix socket, if the configuration has one.
+RuntimeDirectory=ba-inventory
+UMask=0077
+
+# No privilege, and a read-only system: it stores nothing.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

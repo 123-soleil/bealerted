@@ -537,6 +537,15 @@ ba-inventory run --config ba-inventory.yml # then open http://localhost:8885
   is 0 when a version cannot be read. `/api/ba-inventory/v1/services` has all the page as JSON.
 - `accounts` works as in ba-dashboard.
 
+The service of the package reads `/etc/ba-inventory/ba-inventory.yml`, which its user must be able to
+read, like the files of the tokens. It stores nothing.
+
+```sh
+sudo install -m 0640 -g ba-inventory ba-inventory.yml /etc/ba-inventory/
+sudo systemctl enable --now ba-inventory
+sudo usermod -aG bealerted ba-inventory # only to use the Unix socket of bealerted, then restart
+```
+
 ## Fully open source
 
 bealerted is open source, not open core: there is no paid edition, and no

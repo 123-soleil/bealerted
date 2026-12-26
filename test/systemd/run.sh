@@ -9,9 +9,9 @@ PACKAGE=$(realpath "${1:?usage: run.sh <bealerted> <ba-utils>}")
 UTILS=$(realpath "${2:?usage: run.sh <bealerted> <ba-utils>}")
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident -u ba-status --no-pager -n 100; }
+logs() { journalctl -u bealerted -u ba-dashboard -u ba-display -u ba-incident -u ba-status -u ba-inventory --no-pager -n 100; }
 trap 'kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
-if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ] || [ -e /etc/ba-status ]; then
+if [ -e /usr/bin/bealerted ] || [ -e /etc/bealerted ] || [ -e /etc/ba-dashboard ] || [ -e /etc/ba-display ] || [ -e /etc/ba-incident ] || [ -e /etc/ba-status ] || [ -e /etc/ba-inventory ]; then
 	echo "bealerted is already installed: use a machine that can be thrown away" >&2
 	exit 1
 fi
@@ -19,7 +19,7 @@ fi
 step "Install"
 apt-get install -y "$UTILS"
 [ ! -e /usr/bin/bealerted ] || fail "ba-utils needs bealerted"
-for service in ba-dashboard ba-display ba-incident ba-status; do
+for service in ba-dashboard ba-display ba-incident ba-status ba-inventory; do
 	id "$service"
 	if systemctl is-active --quiet "$service"; then fail "$service starts without a configuration"; fi
 done
@@ -131,6 +131,24 @@ systemctl reload ba-status
 wait_for "new configuration of ba-status" status_shows '"title":"Renamed"'
 [ "$(systemctl show -p MainPID --value ba-status)" = "$status" ] || fail "ba-status restarted"
 
+step "ba-inventory"
+INVENTORY_SOCKET=/run/ba-inventory/ba-inventory.sock
+inventory_configuration "unix://$SOCKET" "$API" >"$WORK/ba-inventory.yml"
+install -m 0640 -g ba-inventory "$WORK/ba-inventory.yml" /etc/ba-inventory/ba-inventory.yml
+usermod -aG bealerted ba-inventory # For the socket of bealerted.
+systemctl enable --now ba-inventory
+wait_for "the update is on the page" inventory_shows '"size":"major"'
+wait_for "the alert of the update" notified ServiceUpdateAvailable
+inventory=$(systemctl show -p MainPID --value ba-inventory)
+[ "$(ps -o user= -p "$inventory")" = ba-inventory ] || fail "wrong user"
+grep -q '^CapEff:	0000000000000000$' "/proc/$inventory/status" || fail "it has capabilities"
+curl -fsS --unix-socket "$INVENTORY_SOCKET" http://localhost/-/healthy
+systemd-analyze security ba-inventory --no-pager | tail -1
+sed -i 's/title: Here/title: Renamed/' /etc/ba-inventory/ba-inventory.yml
+systemctl reload ba-inventory
+wait_for "new configuration of ba-inventory" inventory_shows '"title":"Renamed"'
+[ "$(systemctl show -p MainPID --value ba-inventory)" = "$inventory" ] || fail "ba-inventory restarted"
+
 step "Upgrade"
 apt-get install -y --reinstall "$PACKAGE" "$UTILS"
 wait_for "healthy" healthy
@@ -145,8 +163,10 @@ wait_for "ba-incident keeps its incidents" incident_shows incidents '"title":"Fi
 [ "$(systemctl show -p MainPID --value ba-incident)" != "$incident" ] || fail "the old version of ba-incident still runs"
 wait_for "ba-status keeps its corrections" status_shows '"state":"unavailable"'
 [ "$(systemctl show -p MainPID --value ba-status)" != "$status" ] || fail "the old version of ba-status still runs"
+wait_for "ba-inventory still answers" inventory_shows '"size":"major"'
+[ "$(systemctl show -p MainPID --value ba-inventory)" != "$inventory" ] || fail "the old version of ba-inventory still runs"
 sleep 3
-notifications 1
+notifications 2 # The first alert, and the one of ba-inventory.
 
 step "Restore a backup of ba-incident, as in the documentation"
 systemctl stop ba-incident
@@ -158,7 +178,7 @@ wait_for "the incident is back" incident_shows incidents '"title":"First"'
 
 step "Remove"
 apt-get remove -y ba-utils
-for service in ba-dashboard ba-display ba-incident ba-status; do
+for service in ba-dashboard ba-display ba-incident ba-status ba-inventory; do
 	if systemctl is-active --quiet "$service"; then fail "$service still runs"; fi
 	if systemctl is-enabled --quiet "$service" 2>/dev/null; then fail "$service is still enabled"; fi
 	[ -e "/etc/$service/$service.yml" ] || fail "the configuration of $service is lost"
