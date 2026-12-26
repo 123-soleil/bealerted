@@ -149,20 +149,12 @@ func Load(path string) (*Config, error) {
 		var labels *yaml.Node
 		p.levels = p.alerts(alerts, defaultLevels, map[string]any{"labels": &labels})
 		c.Labels = p.alertLabels(labels)
-		names := map[string]bool{}
-		for _, item := range p.Items(datasources, "datasources") {
-			one := p.datasource(item)
-			if one.Name != "" && names[one.Name] {
-				p.Errorf(item, "data source %q is defined twice", one.Name)
-			}
-			names[one.Name] = true
-			c.Datasources = append(c.Datasources, one)
-		}
+		c.Datasources = datasource.Section(d, directory, datasources)
 		items := p.Items(services, "services")
 		if len(items) == 0 && p.Count() == before {
 			p.Errorf(root, "services must have at least one service")
 		}
-		names = map[string]bool{}
+		names := map[string]bool{}
 		for _, item := range items {
 			one := p.service(item)
 			if one.Name != "" && names[one.Name] {
@@ -174,58 +166,12 @@ func Load(path string) (*Config, error) {
 	})
 }
 
-// connect reads an address, how to connect to it, and other fields.
-func (p *parser) connect(n *yaml.Node, what string, c *httpclient.Config, address string, others map[string]any) map[string]*yaml.Node {
-	settings := httpclient.NewSettings(c, defaultTimeout)
-	fields := map[string]any{"url": &address}
-	maps.Copy(fields, settings.Fields())
-	maps.Copy(fields, others)
-	found := p.Fields(n, what, fields)
-	if address != "" || found["url"] != nil {
-		c.URL = httpclient.ParseAddress(p.Parser, n, map[string]*yaml.Node{"url": withDefault(found["url"], address)}, "url", address)
-	}
-	settings.Check(p.Parser, found, false)
-	c.From(p.directory)
-	return found
-}
-
-// withDefault returns a node for a default value, which is not in the file.
-func withDefault(n *yaml.Node, value string) *yaml.Node {
-	if n == nil {
-		return &yaml.Node{Kind: yaml.ScalarNode, Value: value}
-	}
-	return n
-}
-
 // api reads how to reach a public API, or a copy of it.
 func (p *parser) api(n *yaml.Node, name string, c *httpclient.Config, address string) {
 	if document.IsNull(document.Resolve(n)) {
 		n = &yaml.Node{Kind: yaml.MappingNode}
 	}
-	p.connect(n, name, c, address, nil)
-}
-
-func (p *parser) datasource(n *yaml.Node) datasource.Config {
-	if name := p.Peek(n, "name"); name != "" {
-		p.Context = fmt.Sprintf("data source %q", name)
-	}
-	defer func() { p.Context = "" }()
-	var d datasource.Config
-	var kind string
-	found := p.connect(n, "data source", &d.Config, "", map[string]any{"name": &d.Name, "type": &kind})
-	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
-		return d
-	}
-	p.Required(n, found, "name", d.Name)
-	if found["url"] == nil {
-		p.Errorf(n, "url is required")
-	}
-	if p.Required(n, found, "type", kind) {
-		if d.Type = datasource.Type(kind); d.Type != datasource.VictoriaMetrics && d.Type != datasource.Prometheus {
-			p.Errorf(found["type"], "unknown type %q, want %s or %s", kind, datasource.VictoriaMetrics, datasource.Prometheus)
-		}
-	}
-	return d
+	httpclient.Read(p.Parser, p.directory, n, name, c, defaultTimeout, address, nil)
 }
 
 func (p *parser) service(n *yaml.Node) Service {
@@ -339,7 +285,7 @@ func (p *parser) page(n *yaml.Node, what string, page *Page, others map[string]a
 	var path, pattern string
 	fields := map[string]any{"json": &path, "pattern": &pattern}
 	maps.Copy(fields, others)
-	found := p.connect(n, what, &page.Connection, "", fields)
+	found := httpclient.Read(p.Parser, p.directory, n, what, &page.Connection, defaultTimeout, "", fields)
 	page.Connection.Follow = true
 	if path != "" {
 		page.JSON = strings.Split(strings.TrimPrefix(path, "."), ".")
@@ -387,25 +333,12 @@ func (p *parser) running(n *yaml.Node) Running {
 		if !p.Required(n, found, "query", r.Query) {
 			break
 		}
-		p.choose(n, found["datasource"], &r.Datasource)
+		datasource.Choose(p.Parser, p.config.Datasources, n, found["datasource"], &r.Datasource)
 		if r.Label == "" {
 			p.Errorf(found["label"], "label must not be empty")
 		}
 	}
 	return r
-}
-
-// choose checks the name of a data source, or takes the only one.
-func (p *parser) choose(n, at *yaml.Node, name *string) {
-	all := p.config.Datasources
-	switch {
-	case *name == "" && len(all) == 1:
-		*name = all[0].Name
-	case *name == "":
-		p.Errorf(n, "datasource is required, as the configuration has %d data sources", len(all))
-	case !slices.ContainsFunc(all, func(d datasource.Config) bool { return d.Name == *name }):
-		p.Errorf(at, "unknown data source %q", *name)
-	}
 }
 
 var validRepository = regexp.MustCompile(`^[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+$`)

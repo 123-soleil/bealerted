@@ -3,6 +3,11 @@
 Versions follow [semantic versioning](https://semver.org). During 0.x, a minor version may
 change the configuration or the behavior: read its notes before an upgrade.
 
+## Unreleased
+
+- `ba-action`, in development: it runs a command, or sends an HTTP request, when alerts and metrics meet
+  all your conditions. The number of runs is limited, and an alert tells when an action did not help.
+
 ## 0.12.0 - 2026-12-26
 
 `ba-inventory`, the sixth of the

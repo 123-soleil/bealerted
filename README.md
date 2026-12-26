@@ -57,7 +57,7 @@ another program of the package.
 | `ba-incident` | Log of the response to incidents, which suggests the similar ones of the past | [Available from 0.10.0](#ba-incident) |
 | `ba-status` | Public status page of your products, driven by the alerts | [Available from 0.11.0](#ba-status) |
 | `ba-inventory` | Versions of your services, with alerts for the updates and the vulnerabilities | [Available from 0.12.0](#ba-inventory) |
-| `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | Planned |
+| `ba-action` | Runs the actions that you define when alerts and metrics meet your conditions | [In development](#ba-action) |
 
 [Read more about each program](https://bealerted.github.io/docs/programs.html). They come as a
 Debian or RPM package and as an archive, both named `ba-utils`. The Docker image of bealerted
@@ -549,6 +549,73 @@ sudo usermod -aG bealerted ba-inventory # only to use the Unix socket of bealert
 
 The image `ghcr.io/bealerted/ba-inventory` reads the same file. There is an
 [example for Docker Compose](deploy/docker/ba-inventory.yml).
+
+### ba-action
+
+Runs what you define when several conditions are met together, such as an alert that fires and a metric
+above a limit. It is in development: it is not in a published version yet.
+
+```yaml
+# ba-action.yml
+servers: # the bealerted, or the Alertmanagers, whose alerts are read, as for ba-dashboard
+  - { name: main, url: "http://localhost:8880" }
+datasources: # only for query, with the settings of those of bealerted
+  - { name: main, type: victoriametrics, url: "http://localhost:8428" } # or prometheus
+dry_run: true # start with it: nothing runs, the page and the log tell what would
+actions:
+  - name: restart-worker
+    title: Restart the worker of the mails # optional
+    when: # all of them
+      - matchers: ['alertname="QueueStuck"', 'queue="mails"'] # one alert that fires is enough
+      - query: queue_length{queue="mails"} > 9000 # met if it finds something, as in a rule
+    for: 2m # optional: how long they must be met before
+    command: [/usr/local/bin/restart-worker, mails] # no shell: a program, then its arguments
+    timeout: 1m # 30s by default
+    runs: 2 # 1 by default: at most, until the conditions have not been met for reset_after
+    wait: 10m # 5m by default: between two runs, and before the action is said to be useless
+    reset_after: 2h # 1h by default
+  - name: scale
+    when:
+      - matchers: ['alertname="TooManyRequests"']
+    request: # instead of command
+      url: https://ci.example.com/hooks/scale
+      method: POST # by default
+      bearer_token_file: token.txt # or the other settings of a server of ba-dashboard
+      body: '{"replicas": 5}' # optional
+refresh_interval: 15s # how often the conditions are evaluated, by default
+alerts: # optional: about the actions that need someone
+  level: high # by default, or none for no alert
+  labels: { team: infra }
+web:
+  listen: localhost:8886
+```
+
+```sh
+ba-action check --config ba-action.yml # runs nothing
+ba-action run --config ba-action.yml # then open http://localhost:8886
+```
+
+- The actions are only declared in the file. The page shows them, with their conditions and their last runs.
+- If a server or a data source does not answer, or only in part, its conditions are `Unknown`, and nothing runs.
+- An alert that is silenced or inhibited does not count, as someone knows about it: `muted: true` next to
+  `matchers` takes it too.
+- An action never runs without end. After `runs` runs, it waits until its conditions have not been
+  met for `reset_after`, even if they come and go. If the last run failed, or if the conditions are still met
+  after `wait`, bealerted receives the alert `ActionFailed`, with the label `action`. This alert never starts an action.
+- `wait` must be long enough for the metrics and the alerts to show the effect of the action.
+- The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
+  that restarts the machine does not run in a loop. If the disk refuses, nothing runs.
+- A program, or a server, receives the reasons in JSON, on its standard input or as the body: `action`,
+  `time`, `alerts` with their labels, and `queries` with their series. Others may choose the values of the labels: check them
+  before you use them in a command.
+- A program has the rights of ba-action, and starts in the directory of the file. It only has the variables `PATH`,
+  `HOME`, `USER`, `LANG`, `TZ` and `BA_ACTION`, the name of the action. The page shows the end of its output: do not
+  write secrets there.
+- A request is sent only once. If the answer is lost, the result is `Unknown`, and it counts as a run.
+- After a reload, an action whose conditions, command or request changed can run again at once.
+- If ba-action stops, it first waits for the end of the runs.
+- `/metrics` has `ba_action_needs_attention` and `ba_action_runs_total`. `/api/ba-action/v1/actions` has all the page as
+  JSON. `accounts` works as in ba-dashboard.
 
 ## Fully open source
 

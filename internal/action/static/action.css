@@ -1,0 +1,19 @@
+/* Only what style.css does not have. */
+.what td:first-child { min-width: 9rem; }
+.what td { overflow-wrap: anywhere; }
+.what .name { font-weight: 700; }
+.what small { display: block; color: var(--text-2); font-size: inherit; }
+.what .failure { color: var(--firing); }
+.what .badge + .badge { margin-left: 0.35rem; }
+.what ul { margin: 0; padding: 0; list-style: none; }
+.what li + li { margin-top: 0.5rem; }
+.what code { font-family: var(--mono); }
+.what pre { max-height: 12rem; margin: 0.35rem 0 0; padding: 0.5rem; overflow: auto; background: var(--item); white-space: pre-wrap; }
+details summary { cursor: pointer; color: var(--text-2); }
+@media (max-width: 40rem) {
+  .what thead { position: absolute; left: -999px; }
+  .what tr, .what td { display: block; }
+  .what tr { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+  .what td { padding: 0.2rem 0.75rem; border: 0; }
+  .what td[data-label]::before { content: attr(data-label) ": "; color: var(--text-2); }
+}
