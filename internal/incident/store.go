@@ -124,6 +124,8 @@ type Change struct {
 	PublicText string `json:"publicText"`
 	// Author is ignored if the person is logged in.
 	Author string `json:"author"`
+	// OnBehalfOf is the person, when another program sends the change with its own account.
+	OnBehalfOf string `json:"onBehalfOf"`
 }
 
 // refusal is an error that the person can understand.
@@ -143,6 +145,7 @@ func (c *Change) clean() error {
 	c.Title = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Title, "")))
 	c.PublicTitle = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.PublicTitle, "")))
 	c.Author = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.Author, "")))
+	c.OnBehalfOf = strings.TrimSpace(watch.OneLine(strings.ToValidUTF8(c.OnBehalfOf, "")))
 	for _, text := range []*string{&c.Text, &c.PublicText} {
 		*text = strings.TrimSpace(strings.Map(func(r rune) rune {
 			if r < ' ' && r != '\n' && r != '\t' {
@@ -154,7 +157,7 @@ func (c *Change) clean() error {
 	for _, one := range []struct {
 		name, text string
 		most       int
-	}{{"title", c.Title, maxTitle}, {"public title", c.PublicTitle, maxTitle}, {"message", c.Text, maxText}, {"public text", c.PublicText, maxText}, {"author", c.Author, maxAuthor}} {
+	}{{"title", c.Title, maxTitle}, {"public title", c.PublicTitle, maxTitle}, {"message", c.Text, maxText}, {"public text", c.PublicText, maxText}, {"author", c.Author, maxAuthor}, {"onBehalfOf", c.OnBehalfOf, maxAuthor}} {
 		if utf8.RuneCountInString(one.text) > one.most {
 			return invalid("the %s must have %d characters at most", one.name, one.most)
 		}
@@ -573,6 +576,35 @@ func (s *store) opened(ctx context.Context) (map[string]int64, error) {
 		found[key] = id
 		return err
 	}, "SELECT a.alert_key, a.incident_id FROM alerts a JOIN incidents i ON i.id = a.incident_id WHERE i.status <> ?", resolved)
+}
+
+// OpenIncident is an incident that is not resolved, for the other programs.
+type OpenIncident struct {
+	ID     int64  `json:"id"`
+	Title  string `json:"title"`
+	Level  string `json:"level"`
+	Status string `json:"status"`
+	// Alerts are the keys of its alerts, even those that are over.
+	Alerts []string `json:"alerts"`
+}
+
+// openIncidents returns all the incidents that are not resolved, the newest first.
+func (s *store) openIncidents(ctx context.Context) ([]OpenIncident, error) {
+	list := []OpenIncident{}
+	return list, s.each(ctx, s.db, func(scan func(...any) error) error {
+		one := OpenIncident{Alerts: []string{}}
+		var key sql.NullString
+		if err := scan(&one.ID, &one.Title, &one.Level, &one.Status, &key); err != nil {
+			return err
+		}
+		if len(list) == 0 || list[len(list)-1].ID != one.ID {
+			list = append(list, one)
+		}
+		if last := &list[len(list)-1]; key.Valid {
+			last.Alerts = append(last.Alerts, key.String)
+		}
+		return nil
+	}, "SELECT i.id, i.title, i.level, i.status, a.alert_key FROM incidents i LEFT JOIN alerts a ON a.incident_id = i.id WHERE i.status <> ? ORDER BY i.id DESC, a.id", resolved)
 }
 
 func (s *store) countOpen(ctx context.Context) (n int, err error) {

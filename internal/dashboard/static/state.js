@@ -8,3 +8,6 @@ export const app = {}
 
 export const canEdit = () => app.canEdit !== false && !app.data.readOnly
 export const canSilence = () => canEdit() && app.data.servers.some(s => s.canSilence)
+
+// From the most serious one.
+export const levelNames = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', none: 'No level' }

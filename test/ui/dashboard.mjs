@@ -377,6 +377,67 @@ try {
       // The browser reports each answer 401.
       page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p)))
     },
+    async 'incidents: create, go to it, an outage'() {
+      const [port, tickets] = [await freePort(), await freePort()]
+      await start('incident', 'ba-incident', tickets, '--config', file('ba-incident.yml', `servers: [{name: paris, url: "http://127.0.0.1:${paris}"}]
+refresh_interval: 1s
+database: {path: "${path.join(directory, 'incidents.db')}"}
+accounts: {users: [{name: board, password_hash: "${hash}", role: editor}]}
+web: {listen: "127.0.0.1:${tickets}"}
+`))
+      await start('incidents', 'ba-dashboard', port, '--config', file('incidents.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) +
+        `incidents: {url: "http://127.0.0.1:${tickets}", external_url: "http://127.0.0.1:${tickets}", basic_auth: {username: board, password: secret}}\n`))
+      const press = name => page.js(`document.querySelector(${JSON.stringify(`[aria-label="${name}"]`)}).click()`)
+      const boxes = () => page.js(`[...document.querySelectorAll('.choose input')].map(e => [e.checked, e.disabled].join())`)
+      await page.go(`http://127.0.0.1:${port}/`)
+      await has('DiskFull')
+      await press('Create an incident of DiskFull')
+      assert.equal(await page.js(`document.querySelector('dialog input').value`), 'DiskFull')
+      assert.equal(await page.js(`document.querySelector('dialog select').value`), 'critical')
+      assert.equal((await boxes()).length, 8)
+      await page.js(`document.querySelectorAll('.choose input').forEach((e, i) => { e.checked = false })`)
+      await fill('Your name', 'alex', 'dialog')
+      await click('Create', 'dialog')
+      await has('Choose at least one alert.')
+      await page.js(`document.querySelectorAll('.choose input').forEach((e, i) => { e.checked = i < 2; e.dispatchEvent(new Event('input', { bubbles: true })) })`)
+      await hasNot('Choose at least one alert.')
+      await fill('Title', 'Disks ' + attack, 'dialog')
+      await fill('First message, for the team (optional)', 'I empty them', 'dialog')
+      await shot('incident-form')
+      await page.size(375, 700)
+      assert(await page.js('document.documentElement.scrollWidth <= innerWidth && (e => e.scrollWidth <= e.clientWidth)(document.querySelector("dialog"))'))
+      await shot('incident-form-narrow')
+      await page.size(1400, 900)
+      await click('Create', 'dialog')
+      await has('The incident #1 is created.')
+      await page.until(`document.querySelectorAll('.board-card .badge').length && [...document.querySelectorAll('.badge')].filter(e => e.innerText === '#1').length === 2`)
+      await press('Create an incident of DiskFull') // For the others.
+      assert.deepEqual(await boxes(), ['false,true', 'false,true', ...Array(6).fill('true,false')])
+      await has('Already in the incident #1')
+      await click('Cancel', 'dialog')
+      // One alert, from its details. The card then only has the link.
+      await click('1,204 orders wait')
+      await click('Create an incident', '.details')
+      assert.equal(await page.js(`document.querySelector('dialog input').value`), '1,204 orders wait')
+      await click('Create', 'dialog')
+      await has('Incident #2: 1,204 orders wait')
+      assert.equal(await page.js(`document.querySelector('[aria-label="Create an incident of QueueStuck"]')`), null)
+      await shot('incidents')
+      const href = await page.js(`[...document.querySelectorAll('.incident-link a')].find(a => a.innerText.includes('#2')).href`)
+      assert.equal(href, `http://127.0.0.1:${tickets}/ba-incident/#/incidents/2`)
+      const made = await (await fetch(`http://127.0.0.1:${tickets}/api/ba-incident/v1/incidents/1`, { headers: { Authorization: 'Basic ' + btoa('board:secret') } })).json()
+      assert.deepEqual([made.title, made.createdBy, made.alerts.length, made.entries[1].text], ['Disks ' + attack, 'alex, through board', 2, 'I empty them'])
+      await stop(children.incident)
+      await has('ba-incident does not answer.')
+      await has('Incident #2') // It remains.
+      await press('Create an incident of HostDown')
+      await click('Create', 'dialog')
+      await page.until(`document.querySelector('dialog .failure').innerText.includes('refused')`)
+      await shot('incidents-down')
+      await click('Cancel', 'dialog')
+      await stop(children.incidents)
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/502|NetworkError|can.t establish/.test(p)))
+    },
     async 'actions: approve, refuse, an outage'() {
       const [port, acting] = [await freePort(), await freePort()]
       const ran = path.join(directory, 'ran')

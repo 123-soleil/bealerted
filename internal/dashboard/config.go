@@ -22,10 +22,12 @@ type Config struct {
 	watch.Config
 	// GroupBy has the labels that make a card, unless someone chooses others on the page.
 	GroupBy []string
-	// ReadOnly refuses to change the silences, and to approve anything.
+	// ReadOnly refuses to change the silences, to create incidents and to approve anything.
 	ReadOnly bool
 	// Actions are the ba-action whose runs can be approved on the page. There may be none.
 	Actions []approval.Server
+	// Incidents is the ba-incident where the page creates incidents. It is nil without one.
+	Incidents *Incidents
 	// Users can log in. It is nil without accounts.
 	Users *accounts.Config
 	Web   webconfig.Section
@@ -49,21 +51,25 @@ func (c *Config) NeedsUsers() error {
 }
 
 // Check implements program.Config.
-func (c *Config) Check() error { return errors.Join(c.Config.Check(), approval.Check(c.Actions)) }
+func (c *Config) Check() error {
+	_, err := c.Incidents.client()
+	return errors.Join(c.Config.Check(), approval.Check(c.Actions), err)
+}
 
 // Load reads a configuration file.
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var groupBy, actions, users, section *yaml.Node
+		var groupBy, actions, incidents, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "actions": &actions, "accounts": &users, "web": &section}
+		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "actions": &actions, "incidents": &incidents, "accounts": &users, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
 		c.Users = accounts.Parse(p, users)
 		c.Actions = approval.Parse(p, directory, actions)
+		c.Incidents = parseIncidents(p, directory, incidents)
 		c.GroupBy = watch.GroupBy(p, groupBy)
 		c.Config = watched.Read(p, directory, root, found, before)
 	})

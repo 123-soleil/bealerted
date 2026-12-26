@@ -81,17 +81,21 @@ servers:
     basic_auth: { username: dashboard, password_file: password.txt }
 refresh_interval: 15s
 group_by: [alertname] # the labels that make a card
-read_only: false # true refuses to change the silences, and to approve anything
+read_only: false # true refuses to change the silences, to create incidents, and to approve anything
 actions: # optional: the ba-action whose runs can be approved here; it needs accounts
   - name: main
     url: http://localhost:8886
     basic_auth: { username: dashboard, password_file: action.txt } # an account of ba-action, with the role editor
+incidents: # optional: the ba-incident where alerts become incidents
+  url: http://localhost:8883
+  external_url: https://incidents.example.com # optional: for the links to its incidents
+  basic_auth: { username: dashboard, password_file: incident.txt } # an account of ba-incident, with the role editor
 accounts: # optional: who can log in
   session_duration: 7d
   users:
     - name: alice
       password_hash: HASH_OF_ALICE # htpasswd -nBC 10 alice
-      role: editor # changes the silences, and approves; a viewer, the default, only reads
+      role: editor # changes the silences, creates incidents and approves; a viewer, the default, only reads
 web:
   listen: localhost:8881
 ```
