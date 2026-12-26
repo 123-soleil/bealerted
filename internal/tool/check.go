@@ -50,20 +50,29 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 		return 0, false
 	}
 	c := &checker{stdout: stdout, stderr: stderr}
+	c.all(*configFile, *alertmanagerFile, *webFile, *templates, flags.Args())
+	if c.failed {
+		return 1, true
+	}
+	return 0, true
+}
+
+// all checks the files that are given.
+func (c *checker) all(configFile, alertmanagerFile, webFile string, templates, patterns []string) {
 	var (
 		configuration *config.Config // It is nil without a file.
 		configErr     error
 		sections      *alertmanager.Sections
 	)
-	if *configFile != "" {
-		if configuration, configErr = config.Load(*configFile); configuration != nil {
+	if configFile != "" {
+		if configuration, configErr = config.Load(configFile); configuration != nil {
 			sections = configuration.Sections
 		}
 	}
-	c.web(*configFile, *webFile, configuration, configErr)
+	c.web(configFile, webFile, configuration, configErr)
 	var routing *alertmanager.Config
-	if sections != nil || *alertmanagerFile != "" {
-		routing = c.routing(sections, *configFile, *alertmanagerFile)
+	if sections != nil || alertmanagerFile != "" {
+		routing = c.routing(sections, configFile, alertmanagerFile)
 	}
 	if configuration != nil && configErr == nil {
 		c.cluster(configuration.Settings)
@@ -78,17 +87,13 @@ func checkCommand(args []string, stdout, stderr io.Writer) (int, bool) {
 		c.problem(configErr) // Rules cannot be checked without their data sources.
 	} else {
 		if configuration != nil {
-			c.valid("%s: valid, data sources: %d, Alertmanagers: %d", *configFile, len(configuration.Datasources), len(configuration.Alertmanagers))
+			c.valid("%s: valid, data sources: %d, Alertmanagers: %d", configFile, len(configuration.Datasources), len(configuration.Alertmanagers))
 		}
-		c.rules(configuration, *templates, flags.Args())
-		if routing != nil || sections == nil && *alertmanagerFile == "" { // Otherwise the problem is already told.
-			c.digests(*configFile, configuration, routing)
+		c.rules(configuration, templates, patterns)
+		if routing != nil || sections == nil && alertmanagerFile == "" { // Otherwise the problem is already told.
+			c.digests(configFile, configuration, routing)
 		}
 	}
-	if c.failed {
-		return 1, true
-	}
-	return 0, true
 }
 
 // web checks the protection of the API: the file of the command line, or the one that run

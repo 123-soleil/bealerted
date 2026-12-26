@@ -786,6 +786,17 @@ ba-tool check --config bealerted.yml
 bealerted run --config bealerted.yml
 ```
 
+If you already use vmalert or Alertmanager, `ba-tool` writes this file from their command, and tells what has no
+equivalent. Run it where the command starts. It never changes an existing file, nor shows a secret:
+
+```sh
+ba-tool migrate --output bealerted.yml vmalert -rule='rules/*.yml' -datasource.url=http://localhost:8428
+ba-tool migrate --output bealerted.yml alertmanager --config.file=alertmanager.yml
+```
+
+To replace both with a single bealerted, write `--` between the two commands. With `--command-file`, they are read in a
+file, such as `/proc/<pid>/cmdline`, so that a password is not typed.
+
 With a route, bealerted also receives the alerts of Prometheus and vmalert, groups them,
 applies your inhibition rules and silences, and notifies the receivers, like Alertmanager. It
 keeps its state in the directory `data`, or the one of `path` in `storage`.
