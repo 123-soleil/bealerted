@@ -127,6 +127,22 @@ func TestSilenceRestore(t *testing.T) {
 	})
 }
 
+func BenchmarkAlertStoreRestoreAfterDowntime(b *testing.B) {
+	saved := time.Now().Add(-time.Hour)
+	alerts := make([]*alert.Alert, 10000)
+	for i := range alerts {
+		labels := model.LabelSet{"instance": model.LabelValue(fmt.Sprint(i))}
+		alerts[i] = alert.New(model.Alert{Labels: labels, StartsAt: saved, EndsAt: saved.Add(time.Minute)}, saved, false)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		_, waiting := alertstore.New(nil).Restore(alerts, nil, saved)
+		if len(waiting) != len(alerts) {
+			b.Fatal(len(waiting))
+		}
+	}
+}
+
 func TestAlertStoreRestore(t *testing.T) {
 	const downtime = 10 * time.Minute
 	for name, tt := range map[string]struct {
