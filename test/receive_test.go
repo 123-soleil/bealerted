@@ -72,9 +72,9 @@ func TestAlertStore(t *testing.T) {
 				t.Errorf("the alert keeps the start of the previous one: %+v", active)
 			}
 		},
-		"late resolution of a previous occurrence": func(t *testing.T, s *alertstore.Store) {
+		"late resolution of a previous occurrence": func(t *testing.T, _ *alertstore.Store) {
 			var updates int
-			s = alertstore.New(func(batch []*alert.Alert) { updates += len(batch) })
+			s := alertstore.New(func(batch []*alert.Alert) { updates += len(batch) })
 			current := named("a", -time.Minute, time.Hour)
 			receive(t, s, current)
 			receive(t, s, named("a", -10*time.Minute, -7*time.Minute), named("b", -time.Minute, time.Hour))
