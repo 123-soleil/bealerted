@@ -1,0 +1,121 @@
+// Shows the actions of ba-action in Firefox: make test-ui.
+// With SHOTS=directory, it also writes images of the page.
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import fs from 'node:fs'
+import http from 'node:http'
+import os from 'node:os'
+import path from 'node:path'
+import { freePort, open, sleep } from './browser.mjs'
+
+const programs = path.resolve(process.argv[2] ?? 'bin')
+const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-action-'))
+const attack = '<img src=x onerror="document.title=1">'
+const alert = (alertname, instance) => ({ labels: { alertname, instance }, annotations: {}, startsAt: '2026-12-26T00:00:00Z', fingerprint: alertname + instance, receivers: [{ name: 'ops' }], status: { state: 'active', silencedBy: [], inhibitedBy: [], mutedBy: [] } })
+const series = value => JSON.stringify({ status: 'success', data: { resultType: 'vector', result: value ? [{ metric: { instance: 'queue-1' }, value: [1, value] }] : [] } })
+const answers = {
+  '/api/v2/status': '{"versionInfo":{"version":"0.35.1","revision":"abc"}}', '/api/v2/silences': '[]', '/api/v2/alerts': '{}',
+  '/api/v2/alerts/groups': JSON.stringify([{ receiver: { name: 'ops' }, labels: {}, alerts: [alert('QueueStuck', 'node-1'), alert(attack, 'node-2')] }]),
+}
+const queries = { 'queue_length > 9000': series('9500'), 'disk_free < 10': series(''), broken: '' }
+const server = http.createServer(async (request, response) => {
+  let body = ''
+  for await (const part of request) body += part
+  const at = request.url.split('?')[0]
+  const answer = at === '/api/v1/query' ? queries[new URLSearchParams(body).get('query')] : answers[at]
+  response.writeHead(answer ? 200 : at === '/api/v1/query' ? 503 : 404).end(answer)
+})
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+const at = `http://127.0.0.1:${server.address().port}`
+const port = await freePort()
+const program = path.join(directory, 'act.sh')
+fs.writeFileSync(program, `#!/bin/sh\necho '${attack}'\nexit $1\n`, { mode: 0o755 })
+const config = path.join(directory, 'ba-action.yml')
+fs.writeFileSync(config, `servers: [{name: paris, url: "${at}"}]
+datasources: [{name: main, type: prometheus, url: "${at}"}]
+refresh_interval: 1s
+actions:
+  - {name: restart-worker, title: Restart the worker, when: [{matchers: [alertname=QueueStuck]}, {query: queue_length > 9000}], command: [${program}, "0"], wait: 1h}
+  - {name: scale, title: ${JSON.stringify(attack)}, when: [{query: queue_length > 9000}], runs: 2, wait: 1s, command: [${program}, "3"]}
+  - {name: clean, title: Clean the disk, when: [{query: disk_free < 10}], request: {url: "http://hooks.example.com/secret"}}
+  - {name: unsure, title: Unsure, when: [{matchers: [alertname=QueueStuck]}, {query: broken}], command: [${program}, "0"]}
+  - {name: later, title: Later, when: [{matchers: ['alertname=~"<img.*"']}], for: 1h, command: [${program}, "0"]}
+  - {name: trial, title: Move the traffic, when: [{query: queue_length > 9000}], command: [${program}, "0"], dry_run: true, wait: 1h}
+web: {listen: "127.0.0.1:${port}"}
+`)
+const child = spawn(path.join(programs, 'ba-action'), ['run', '--config', config], { stdio: ['ignore', 'ignore', 'pipe'] })
+let log = '', page, failed = false
+child.stderr.on('data', data => { log += data })
+const step = async (name, run) => {
+  await run()
+  console.log('ok   ' + name)
+}
+const shot = name => process.env.SHOTS && page.shot(path.join(process.env.SHOTS, 'action-' + name + '.png'))
+const rows = () => page.js(`[...document.querySelectorAll('.what tbody tr')].map(r => r.querySelector('.name').innerText + ': ' + [...r.querySelectorAll('[data-label=State] .badge')].map(b => b.innerText).join(', '))`)
+const until = async (what, check) => {
+  for (let i = 0; i < 100; i++) {
+    if (await check()) return
+    await sleep(100)
+  }
+  throw new Error('timeout: ' + what + ': ' + await page.js('document.body.innerText'))
+}
+const again = () => page.js(`document.dispatchEvent(new Event('visibilitychange'))`)
+const cell = (name, label) => page.js(`[...document.querySelectorAll('.what tbody tr')].find(r => r.querySelector('.name').innerText === ${JSON.stringify(name)}).querySelector('[data-label="${label}"]').innerText`)
+try {
+  for (let i = 0; i < 100 && !await fetch(`http://127.0.0.1:${port}/-/ready`).then(r => r.ok, () => false); i++) await sleep(50)
+  page = await open({ width: 1200, height: 900 })
+  await page.go(`http://127.0.0.1:${port}/`)
+  await step('the actions that need someone are first', async () => {
+    await until('the runs', async () => (again(), (await cell(attack, 'Runs').catch(() => '')).startsWith('2 of 2') && (await cell(attack, 'State')).includes('Needs someone')))
+    assert.deepEqual(await rows(), [
+      attack + ': No run left', 'Move the traffic: No run left, Trial', 'Restart the worker: No run left', 'Later: Conditions met', 'Unsure: Unknown', 'Clean the disk: Idle',
+    ])
+    assert.equal(await page.js('document.title'), '(1) ba-action')
+    assert((await cell(attack, 'State')).includes('it ran 2 times, and the last run failed: exit status 3'))
+    await shot('page')
+  })
+  await step('the conditions, and what they found', async () => {
+    const found = await cell('Restart the worker', 'Conditions')
+    for (const text of ['alertname="QueueStuck"', 'QueueStuck (node-1)', 'queue_length > 9000', '9500 (queue-1)']) assert(found.includes(text), text)
+    assert.match(await cell('Unsure', 'Conditions'), /Unknown\s+broken\s+.*503/)
+    assert((await cell('Later', 'Conditions')).includes(attack + ' (node-2)'))
+    assert.match(await cell('Later', 'State'), /Runs from /)
+  })
+  await step('the runs, with their output', async () => {
+    assert.equal(await page.js(`document.querySelector('.what pre').innerText`), attack)
+    assert((await cell('Move the traffic', 'Runs')).includes('it would run now'))
+    await page.js(`document.querySelector('.what details').open = true`)
+    queries['disk_free < 10'] = ''
+    await until('the next answer', async () => (again(), (await rows()).includes('Clean the disk: Unknown')))
+    assert(await page.js(`document.querySelector('.what details').open`), 'the older runs are closed')
+    assert(!(await page.js('document.body.innerText')).includes('secret'))
+  })
+  await step('a server that no longer answers', async () => {
+    delete answers['/api/v2/status']
+    await until('the error', async () => (again(), await page.js(`document.body.innerText.includes('paris does not answer: ')`)))
+    await until('the state', async () => (again(), (await rows()).includes('Restart the worker: Unknown')))
+    await shot('failure')
+  })
+  await step('narrow screen and dark theme', async () => {
+    await page.js(`localStorage.setItem('ba-ui.theme', 'dark')`)
+    await page.size(360, 740)
+    await page.go(`http://127.0.0.1:${port}/ba-action/`)
+    await until('the actions', async () => (await rows()).length === 6)
+    assert(await page.js('document.documentElement.scrollWidth <= innerWidth'), 'the page is too wide')
+    await shot('narrow')
+  })
+  await step('ba-action stops', async () => {
+    child.kill()
+    await until('the notice', async () => (again(), await page.js(`document.body.innerText.includes('ba-action does not answer.')`)))
+    assert.equal((await rows()).length, 6)
+  })
+} catch (e) {
+  failed = true
+  console.log(e, log)
+} finally {
+  await page?.close()
+  child.kill()
+  server.close()
+  fs.rmSync(directory, { recursive: true, force: true })
+}
+process.exit(failed ? 1 : 0)

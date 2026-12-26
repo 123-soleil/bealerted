@@ -1,0 +1,680 @@
+// Package action is ba-action: it runs a command, or sends a request, when alerts and metrics meet
+// the conditions of the configuration.
+package action
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/common/model"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/storage"
+	"github.com/bealerted/bealerted/internal/watch"
+	"github.com/bealerted/bealerted/internal/web"
+)
+
+const usage = `Usage: ba-action <command>
+
+Commands:
+  run --config <file>
+           Run the actions of the configuration when their conditions are
+           met, and show them on a web page, http://localhost:8886 by
+           default. SIGHUP reloads the file.
+  check --config <file>
+           Check the configuration, without connecting to anything nor
+           running anything
+  version, --version
+           Show the version`
+
+// Path is the address of the page.
+const Path = "/ba-action/"
+
+const apiPath = "/api/ba-action/v1/"
+
+const (
+	// stateFile is the name of the data in the storage.
+	stateFile = "actions"
+	// maxHistory is how many runs of each action are kept.
+	maxHistory = 20
+)
+
+//go:embed static
+var embedded embed.FS
+
+// Run is a command.Runner.
+var Run = program.Program[*Config]{Name: "ba-action", Usage: usage, Load: Load, New: newActions}.Run
+
+// States of an action, besides those of its conditions.
+const (
+	// Waiting has its conditions met, but not for long enough, or too soon after the last run.
+	Waiting = "waiting"
+	// Stopped has its conditions met, but no run left.
+	Stopped = "stopped"
+)
+
+// View is what the page shows.
+type View struct {
+	Version string   `json:"version"`
+	Actions []Status `json:"actions"`
+	// Servers are those whose alerts are read. Receivers are the same ones, with the errors of the
+	// alerts that they were sent.
+	Servers   []watch.ServerStatus `json:"servers"`
+	Receivers []watch.Receiver     `json:"receivers"`
+}
+
+// Status is an action.
+type Status struct {
+	Name  string `json:"name"`
+	Title string `json:"title"`
+	// Does tells what runs, without the arguments, which may be secrets.
+	Does   string `json:"does"`
+	DryRun bool   `json:"dryRun"`
+	// State is met, unmet, unknown, waiting, running or stopped.
+	State      string            `json:"state"`
+	Conditions []ConditionStatus `json:"conditions"`
+	// Runs is how many times it ran, of MaxRuns.
+	Runs    int `json:"runs"`
+	MaxRuns int `json:"maxRuns"`
+	// NextAt is when it runs if it is waiting, and ResetAt when Runs is zero again if the conditions
+	// remain not met.
+	NextAt  time.Time `json:"nextAt,omitzero"`
+	ResetAt time.Time `json:"resetAt,omitzero"`
+	// Problem tells why the action needs someone.
+	Problem string `json:"problem,omitempty"`
+	// History has the last runs, the most recent one first.
+	History []Record `json:"history"`
+}
+
+// Record is a run.
+type Record struct {
+	StartedAt time.Time `json:"startedAt"`
+	EndedAt   time.Time `json:"endedAt,omitzero"`
+	// Result is running, success, failed, unknown or trial.
+	Result string `json:"result"`
+	Detail string `json:"detail,omitempty"`
+	// Output is the end of the one of a command.
+	Output string `json:"output,omitempty"`
+	// Reasons are what the conditions had found.
+	Reasons []string `json:"reasons"`
+}
+
+// progress is what a restart must not forget: otherwise an action that restarts this machine would
+// run again and again.
+type progress struct {
+	// Runs is how many times the action ran since its conditions were last not met for a while.
+	Runs    int       `json:"runs"`
+	LastEnd time.Time `json:"lastEnd,omitzero"`
+	DryRun  bool      `json:"dryRun"`
+	History []Record  `json:"history"`
+}
+
+func (p *progress) running() bool { return len(p.History) > 0 && p.History[0].Result == Running }
+
+// reset allows a run now, after a change of the action.
+func (p *progress) reset() { p.Runs, p.LastEnd = 0, time.Time{} }
+
+// entry is an action, with what is known now.
+type entry struct {
+	action     Action
+	client     *httpclient.Client
+	progress   *progress
+	conditions []ConditionStatus
+	state      string
+	// metSince is when the conditions started to be met, and calmSince not to be. They are zero
+	// otherwise, or if nobody knows.
+	metSince, calmSince time.Time
+	// blocked tells why the action cannot run at all.
+	blocked string
+}
+
+type actions struct {
+	program.Host
+	watcher *watch.Watcher
+	sender  *watch.Sender
+
+	mu       sync.Mutex
+	entries  []*entry
+	config   *Config
+	alerts   watch.State
+	progress map[string]*progress
+	// totals counts the runs since the start, by action and result.
+	totals  map[[2]string]int
+	content []byte
+	etag    string
+
+	storage     *storage.Directory
+	storagePath string
+
+	// stop ends the loops of the current configuration, but not the runs: half of an action may be
+	// worse than none.
+	stop  context.CancelFunc
+	loops sync.WaitGroup
+	runs  sync.WaitGroup
+}
+
+func newActions(host program.Host) program.Service[*Config] {
+	a := &actions{Host: host, totals: map[[2]string]int{}}
+	a.watcher = watch.New(host.Log, func(state watch.State) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.alerts = state
+		a.render()
+	})
+	a.sender = watch.NewSender(host.Log, a.findings, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.render()
+	})
+	return a
+}
+
+// clients are those of a configuration.
+type clients struct {
+	datasources map[string]*datasource.Client
+	// requests are those of the actions, by name.
+	requests map[string]*httpclient.Client
+	servers  []*watch.Source
+}
+
+func (c *Config) clients() (*clients, error) {
+	all := &clients{datasources: map[string]*datasource.Client{}, requests: map[string]*httpclient.Client{}}
+	var errs []error
+	for _, d := range c.Datasources {
+		client, err := datasource.New(d, slog.New(slog.DiscardHandler)) // The page has the errors.
+		errs = append(errs, err)
+		all.datasources[d.Name] = client
+	}
+	for _, a := range c.Actions {
+		if a.Request == nil {
+			continue
+		}
+		client, err := httpclient.New(a.Request.Connection)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("action %q: %w", a.Name, err))
+		}
+		all.requests[a.Name] = client
+	}
+	for _, server := range c.Servers {
+		source, err := watch.NewSource(server)
+		errs = append(errs, err)
+		all.servers = append(all.servers, source)
+	}
+	return all, errors.Join(errs...)
+}
+
+// Update implements program.Service. The actions that did not change keep their runs.
+func (a *actions) Update(ctx context.Context, c *Config) error {
+	clients, err := c.clients()
+	if err != nil {
+		return err
+	}
+	if err := a.open(c); err != nil {
+		return err
+	}
+	if err := a.watcher.Update(ctx, c.Config, func() {
+		if a.stop != nil {
+			a.stop()
+			a.loops.Wait()
+		}
+		a.sender.Use(c.receivers())
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.use(c, clients)
+	}); err != nil {
+		return err
+	}
+	ctx, a.stop = context.WithCancel(ctx)
+	a.mu.Lock()
+	entries := a.entries
+	a.mu.Unlock()
+	for _, e := range entries {
+		a.loops.Go(func() { a.follow(ctx, e, clients.datasources, c.Refresh) })
+	}
+	if c.Level != "" {
+		a.loops.Go(func() { a.sender.Run(ctx, clients.servers) })
+	}
+	return nil
+}
+
+// receivers returns the servers that receive the alerts of ba-action.
+func (c *Config) receivers() []watch.Server {
+	if c.Level == "" {
+		return nil
+	}
+	return c.Servers
+}
+
+// open reads what the actions did before, at the start.
+func (a *actions) open(c *Config) error {
+	if a.storage != nil {
+		if a.storagePath != c.StoragePath {
+			return errors.New("a restart is needed to change storage_path")
+		}
+		return nil
+	}
+	directory, err := storage.Open(c.StoragePath)
+	if err != nil {
+		return err
+	}
+	known := map[string]*progress{}
+	if _, err := directory.Read(stateFile, &known); err != nil {
+		return errors.Join(err, directory.Close())
+	}
+	now := time.Now()
+	for name, p := range known {
+		if p == nil {
+			delete(known, name)
+		} else if p.running() {
+			last := &p.History[0]
+			last.Result, last.Detail, last.EndedAt, p.LastEnd = Lost, "ba-action stopped during this run", now, now
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.progress, a.storage, a.storagePath = known, directory, c.StoragePath
+	return nil
+}
+
+// use replaces the actions. The lock must be held.
+func (a *actions) use(c *Config, clients *clients) {
+	before := map[string]*entry{}
+	for _, e := range a.entries {
+		before[e.action.Name] = e
+	}
+	entries := make([]*entry, len(c.Actions))
+	kept := map[string]*progress{}
+	for i, action := range c.Actions {
+		e := &entry{action: action, client: clients.requests[action.Name], state: Unsure, progress: a.progress[action.Name]}
+		for k := range action.When {
+			e.conditions = append(e.conditions, action.When[k].status())
+		}
+		if e.progress == nil {
+			e.progress = &progress{}
+		}
+		if e.progress.DryRun != action.DryRun {
+			e.progress.reset()
+		}
+		e.progress.DryRun = action.DryRun
+		if old := before[action.Name]; old != nil {
+			if reflect.DeepEqual(old.action.When, action.When) {
+				e.conditions, e.state, e.metSince, e.calmSince = old.conditions, old.state, old.metSince, old.calmSince
+			}
+			if !old.action.same(&action) { // Someone corrected it.
+				e.progress.reset()
+			}
+		}
+		entries[i], kept[action.Name] = e, e.progress
+	}
+	a.entries, a.config, a.progress = entries, c, kept
+	if err := a.save(); err != nil {
+		a.Log.Error("the state is not saved", "error", err)
+	}
+}
+
+// same tells whether two versions of an action run the same thing for the same reasons.
+func (a *Action) same(other *Action) bool {
+	return reflect.DeepEqual(a.When, other.When) && slices.Equal(a.Command, other.Command) && reflect.DeepEqual(a.Request, other.Request)
+}
+
+// save writes what a restart must not forget. The lock must be held.
+func (a *actions) save() error { return a.storage.Write(stateFile, time.Now(), a.progress) }
+
+// follow evaluates the conditions again and again, until the end of the context.
+func (a *actions) follow(ctx context.Context, e *entry, sources map[string]*datasource.Client, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		a.mu.Lock()
+		state := a.alerts
+		a.mu.Unlock()
+		conditions, together, in := e.action.evaluate(ctx, state, sources, interval)
+		if ctx.Err() != nil {
+			return
+		}
+		a.decide(e, conditions, together, in)
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// decide runs the action if everything allows it.
+func (a *actions) decide(e *entry, conditions []ConditionStatus, together string, in input) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	defer a.render()
+	now := time.Now()
+	e.conditions, e.state = conditions, together
+	p := e.progress
+	switch together {
+	case Met:
+		e.calmSince = time.Time{}
+		if e.metSince.IsZero() {
+			e.metSince = now
+		}
+	case Unmet:
+		e.metSince = time.Time{}
+		if e.calmSince.IsZero() {
+			e.calmSince = now
+		}
+		if e.blocked = ""; p.Runs > 0 && !p.running() && now.Sub(e.calmSince) >= e.action.ResetAfter {
+			p.Runs = 0
+			if err := a.save(); err != nil {
+				a.Log.Error("the state is not saved", "error", err)
+			}
+		}
+		return
+	default: // What happened during this time is not known: both start again.
+		e.metSince, e.calmSince = time.Time{}, time.Time{}
+		return
+	}
+	if p.running() || p.Runs >= e.action.Runs || now.Before(e.nextAt()) {
+		return
+	}
+	a.start(e, in, now)
+}
+
+// nextAt is when the action can run, if its conditions are met and remain so.
+func (e *entry) nextAt() time.Time {
+	next := e.metSince.Add(e.action.For)
+	if last := e.progress.LastEnd; !last.IsZero() && last.Add(e.action.Wait).After(next) {
+		next = last.Add(e.action.Wait)
+	}
+	return next
+}
+
+// start runs the action, once the disk knows it. The lock must be held.
+func (a *actions) start(e *entry, in input, now time.Time) {
+	p := e.progress
+	one := Record{StartedAt: now, Result: Running}
+	for _, c := range e.conditions {
+		one.Reasons = append(one.Reasons, c.Text+": "+c.Detail)
+	}
+	if e.action.DryRun {
+		one.Result, one.EndedAt, one.Detail = Trial, now, "it would run now"
+	}
+	before := *p
+	p.Runs++
+	p.History = slices.Insert(slices.Clone(p.History), 0, one)
+	p.History = p.History[:min(len(p.History), maxHistory)]
+	if e.action.DryRun {
+		p.LastEnd = now
+	}
+	if err := a.save(); err != nil {
+		*p = before
+		if e.blocked == "" {
+			a.Log.Error("the action does not run: its state cannot be saved, and it could run again without end", "action", e.action.Name, "error", err)
+		}
+		e.blocked = "it cannot run, as its state cannot be saved: " + err.Error()
+		return
+	}
+	e.blocked = ""
+	if e.action.DryRun {
+		a.totals[[2]string{e.action.Name, Trial}]++
+		a.Log.Info("the action would run", "action", e.action.Name, "run", p.Runs, "of", e.action.Runs, "reasons", strings.Join(one.Reasons, "; "))
+		return
+	}
+	a.Log.Info("the action runs", "action", e.action.Name, "run", p.Runs, "of", e.action.Runs, "reasons", strings.Join(one.Reasons, "; "))
+	action, client := e.action, e.client // A reload may replace them.
+	a.runs.Go(func() {
+		end := action.execute(client, in)
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		last := &p.History[0]
+		last.Result, last.Detail, last.Output, last.EndedAt = end.result, end.detail, end.output, time.Now()
+		p.LastEnd = last.EndedAt
+		a.totals[[2]string{action.Name, end.result}]++
+		if end.result == Success {
+			a.Log.Info("the action worked", "action", action.Name, "detail", end.detail)
+		} else {
+			a.Log.Error("the action did not work", "action", action.Name, "result", end.result, "detail", end.detail)
+		}
+		if err := a.save(); err != nil { // It is still counted: only its end is missing.
+			a.Log.Error("the state is not saved", "error", err)
+		}
+		a.render()
+	})
+}
+
+// problem tells why an action needs someone. It is not known if a condition is not.
+func (e *entry) problem(now time.Time) (text string, known bool) {
+	p := e.progress
+	switch {
+	case e.blocked != "":
+		return e.blocked, true
+	case e.action.DryRun || p.running() || p.Runs < e.action.Runs || len(p.History) == 0:
+		return "", !p.running()
+	}
+	used := "it ran once"
+	if p.Runs > 1 {
+		used = fmt.Sprintf("it ran %d times", p.Runs)
+	}
+	switch last := p.History[0]; {
+	case last.Result == Failed: // Even if the problem is over: the action does not work.
+		return used + ", and the last run failed: " + last.Detail, true
+	case e.state == Unsure:
+		return "", false
+	case last.Result == Lost && e.state == Met:
+		return used + ", and nobody knows whether the last run worked: " + last.Detail, true
+	case e.state == Met && !now.Before(p.LastEnd.Add(e.action.Wait)):
+		return used + ", but its conditions are still met, or are again", true
+	case e.state == Met:
+		return "", false // It is too soon to tell.
+	}
+	return "", true
+}
+
+// findings returns the possible alerts.
+func (a *actions) findings() map[string]watch.Finding {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	all := map[string]watch.Finding{}
+	for _, e := range a.entries {
+		text, known := e.problem(time.Now())
+		one := watch.Finding{Known: known}
+		if text != "" {
+			labels := map[string]string{}
+			for name, value := range a.config.Labels {
+				labels[name] = value
+			}
+			labels["alertname"], labels["action"], labels["level"] = alertName, e.action.Name, a.config.Level
+			one.Notice = &watch.Notice{Labels: labels, Annotations: map[string]string{
+				"summary":     e.action.Title + " needs someone",
+				"description": strings.ToUpper(text[:1]) + text[1:] + ". It does not run again until its conditions have not been met for " + model.Duration(e.action.ResetAfter).String() + ".",
+			}}
+			if e.blocked != "" {
+				one.Notice.Annotations["description"] = strings.ToUpper(text[:1]) + text[1:] + "."
+			}
+		}
+		all[e.action.Name] = one
+	}
+	return all
+}
+
+// does tells what an action runs, without its secrets.
+func (a *Action) does() string {
+	if a.Request != nil {
+		u := a.Request.Connection.URL
+		if u.Scheme == "unix" {
+			return a.Request.Method + " " + u.Path
+		}
+		return a.Request.Method + " " + u.Host
+	}
+	return filepath.Base(a.Command[0])
+}
+
+// status must be called with the lock.
+func (e *entry) status(now time.Time) Status {
+	p := e.progress
+	one := Status{
+		Name: e.action.Name, Title: e.action.Title, Does: e.action.does(), DryRun: e.action.DryRun, State: e.state, Conditions: e.conditions,
+		Runs: p.Runs, MaxRuns: e.action.Runs, History: append([]Record{}, p.History...),
+	}
+	one.Problem, _ = e.problem(now)
+	switch {
+	case p.running():
+		one.State = Running
+	case e.state == Met && p.Runs >= e.action.Runs:
+		one.State = Stopped
+	case e.state == Met:
+		one.State, one.NextAt = Waiting, e.nextAt()
+	case e.state == Unmet && p.Runs > 0:
+		one.ResetAt = e.calmSince.Add(e.action.ResetAfter)
+	}
+	return one
+}
+
+// render writes the page once for everyone. The lock must be held.
+func (a *actions) render() {
+	now := time.Now()
+	view := View{Version: a.Version, Actions: make([]Status, len(a.entries)), Servers: a.alerts.Servers, Receivers: a.sender.Receivers()}
+	for i, e := range a.entries {
+		view.Actions[i] = e.status(now)
+	}
+	slices.SortStableFunc(view.Actions, func(a, b Status) int {
+		return cmp.Or(cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), cmp.Compare(a.Name, b.Name))
+	})
+	a.sender.Wake()
+	content, err := json.Marshal(view)
+	if err != nil {
+		a.Log.Error("the page cannot be written", "error", err)
+		return
+	}
+	sum := sha256.Sum256(content)
+	a.content, a.etag = content, `"`+hex.EncodeToString(sum[:8])+`"`
+}
+
+// Wait implements program.Service. The runs end first, within their timeout.
+func (a *actions) Wait() {
+	a.watcher.Wait()
+	a.loops.Wait()
+	a.runs.Wait()
+	if err := a.storage.Close(); err != nil {
+		a.Log.Error("the storage is not closed", "error", err)
+	}
+}
+
+// Public implements program.Service.
+func (a *actions) Public(*http.Request) bool { return false }
+
+// Handle implements program.Service.
+func (a *actions) Handle(mux *http.ServeMux) {
+	mux.Handle("GET /{$}", web.Redirect(Path))
+	mux.Handle("GET "+strings.TrimSuffix(Path, "/"), web.Redirect(Path))
+	mux.Handle("GET "+Path, web.Interface(Path, embedded))
+	mux.HandleFunc("GET "+apiPath+"actions", func(w http.ResponseWriter, r *http.Request) {
+		a.mu.Lock()
+		content, etag := a.content, a.etag
+		a.mu.Unlock()
+		send(w, r, content, etag)
+	})
+	mux.HandleFunc("GET "+apiPath+"session", func(w http.ResponseWriter, r *http.Request) {
+		who := accounts.From(r)
+		content, _ := json.Marshal(map[string]any{"user": who.Name, "canEdit": who.Editor, "accounts": who.Session}) // It cannot fail.
+		send(w, r, content, "")
+	})
+}
+
+func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
+	for name, value := range map[string]string{"Content-Type": "application/json", "Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"} {
+		w.Header().Set(name, value)
+	}
+	if etag != "" {
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	_, _ = w.Write(content)
+}
+
+// metrics tells the state of the actions, for the rules of anyone.
+type metrics struct {
+	prometheus.Collector
+	*actions
+	met, used, limit, problem, total, received *prometheus.Desc
+}
+
+// Metrics implements program.Service.
+func (a *actions) Metrics(prefix string) prometheus.Collector {
+	desc := func(name, help string, labels ...string) *prometheus.Desc {
+		return prometheus.NewDesc(prefix+name, help, labels, nil)
+	}
+	return metrics{
+		a.watcher.Metrics(prefix), a,
+		desc("conditions_met", "Whether all the conditions of the action are met. There is none if it is unknown.", "action"),
+		desc("runs", "Runs of the action since its conditions were last not met for reset_after.", "action"),
+		desc("runs_limit", "Runs that are allowed until then.", "action"),
+		desc("needs_attention", "Whether the action did not work, and does not run again.", "action"),
+		desc("runs_total", "Runs that ended since the start, by result.", "action", "result"),
+		desc("server_received", "Whether the server received the last alerts of ba-action.", "server"),
+	}
+}
+
+// Describe implements prometheus.Collector.
+func (m metrics) Describe(descs chan<- *prometheus.Desc) {
+	m.Collector.Describe(descs)
+	for _, desc := range []*prometheus.Desc{m.met, m.used, m.limit, m.problem, m.total, m.received} {
+		descs <- desc
+	}
+}
+
+// Collect implements prometheus.Collector.
+func (m metrics) Collect(values chan<- prometheus.Metric) {
+	m.Collector.Collect(values)
+	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
+		values <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
+	}
+	is := func(yes bool) float64 {
+		if yes {
+			return 1
+		}
+		return 0
+	}
+	for _, r := range m.sender.Receivers() {
+		if r.Error != "" || !r.SentAt.IsZero() {
+			gauge(m.received, is(r.Error == ""), r.Name)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.entries {
+		name := e.action.Name
+		if e.state != Unsure {
+			gauge(m.met, is(e.state == Met), name)
+		}
+		gauge(m.used, float64(e.progress.Runs), name)
+		gauge(m.limit, float64(e.action.Runs), name)
+		text, _ := e.problem(time.Now())
+		gauge(m.problem, is(text != ""), name)
+		results := []string{Success, Failed, Lost}
+		if e.action.DryRun {
+			results = []string{Trial}
+		}
+		for _, result := range results {
+			values <- prometheus.MustNewConstMetric(m.total, prometheus.CounterValue, float64(m.totals[[2]string{name, result}]), name, result)
+		}
+	}
+}

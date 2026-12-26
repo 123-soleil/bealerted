@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -122,4 +123,24 @@ func ParseTLS(p *document.Parser, n *yaml.Node) TLS {
 		p.Errorf(n, "cert_file and key_file must be set together")
 	}
 	return t
+}
+
+// Read reads the address of a server in the field url, how to connect to it, and other fields.
+// Address is the default one, which may be empty: the caller then checks that url exists. Relative
+// paths start from the directory.
+func Read(p *document.Parser, directory string, n *yaml.Node, what string, c *Config, timeout time.Duration, address string, others map[string]any) map[string]*yaml.Node {
+	settings := NewSettings(c, timeout)
+	fields := map[string]any{"url": &address}
+	maps.Copy(fields, settings.Fields())
+	maps.Copy(fields, others)
+	found := p.Fields(n, what, fields)
+	if at := found["url"]; address != "" || at != nil {
+		if at == nil { // A default value is not in the file.
+			at = &yaml.Node{Kind: yaml.ScalarNode, Value: address}
+		}
+		c.URL = ParseAddress(p, n, map[string]*yaml.Node{"url": at}, "url", address)
+	}
+	settings.Check(p, found, false)
+	c.From(directory)
+	return found
 }

@@ -72,15 +72,7 @@ type View struct {
 	Version  string   `json:"version"`
 	Services []Status `json:"services"`
 	// Servers receive the alerts. There may be none.
-	Servers []Receiver `json:"servers"`
-}
-
-// Receiver is a server that receives the alerts.
-type Receiver struct {
-	Name string `json:"name"`
-	// SentAt is the last success.
-	SentAt time.Time `json:"-"`
-	Error  string    `json:"error,omitempty"`
+	Servers []watch.Receiver `json:"servers"`
 }
 
 // Status is a service with its versions.
@@ -135,12 +127,8 @@ type inventory struct {
 	entries []*entry
 	config  *Config
 	// gitHub is the one of the configuration.
-	gitHub *gitHub
-	// receivers are the servers, and alerts what they are told.
-	receivers []Receiver
-	alerts    alerts
-	// changed has an element if the alerts may be other ones.
-	changed chan struct{}
+	gitHub  *gitHub
+	sender  *watch.Sender
 	content []byte
 	etag    string
 
@@ -150,7 +138,13 @@ type inventory struct {
 }
 
 func newInventory(host program.Host) program.Service[*Config] {
-	return &inventory{Host: host, alerts: newAlerts(), changed: make(chan struct{}, 1)}
+	i := &inventory{Host: host}
+	i.sender = watch.NewSender(host.Log, i.findings, func() {
+		i.mu.Lock()
+		defer i.mu.Unlock()
+		i.render()
+	})
+	return i
 }
 
 // clients are those of a configuration.
@@ -248,16 +242,8 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 		}
 		entries[k] = e
 	}
-	receivers := make([]Receiver, len(c.Servers))
-	for k, server := range c.Servers {
-		receivers[k].Name = server.Name
-		for _, old := range i.receivers {
-			if old.Name == server.Name {
-				receivers[k] = old
-			}
-		}
-	}
-	i.entries, i.config, i.receivers = entries, c, receivers
+	i.sender.Use(c.Servers)
+	i.entries, i.config = entries, c
 	i.render()
 	i.mu.Unlock()
 
@@ -282,7 +268,7 @@ func (i *inventory) Update(ctx context.Context, c *Config) error {
 		}
 	}
 	if len(clients.servers) > 0 {
-		i.loops.Go(func() { i.tell(ctx, clients.servers) })
+		i.loops.Go(func() { i.sender.Run(ctx, clients.servers) })
 	}
 	return nil
 }
@@ -469,17 +455,14 @@ func (e *entry) vulnerable(one *Status) {
 
 // render writes the page once for everyone. The lock must be held.
 func (i *inventory) render() {
-	view := View{Version: i.Version, Services: make([]Status, len(i.entries)), Servers: i.receivers}
+	view := View{Version: i.Version, Services: make([]Status, len(i.entries)), Servers: i.sender.Receivers()}
 	for k, e := range i.entries {
 		view.Services[k] = e.status()
-		if len(i.receivers) > 0 {
+		if len(view.Servers) > 0 {
 			view.Services[k].Level = view.Services[k].level(e.service.Levels)
 		}
 	}
-	select {
-	case i.changed <- struct{}{}:
-	default: // It is already known.
-	}
+	i.sender.Wake()
 	slices.SortStableFunc(view.Services, func(a, b Status) int {
 		return cmp.Or(cmp.Compare(strings.ToLower(a.Title), strings.ToLower(b.Title)), cmp.Compare(a.Name, b.Name))
 	})
@@ -563,7 +546,7 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 	gauge := func(desc *prometheus.Desc, value float64, labels ...string) {
 		values <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, value, labels...)
 	}
-	for _, r := range m.receivers {
+	for _, r := range m.sender.Receivers() {
 		switch {
 		case r.Error != "":
 			gauge(m.server, 0, r.Name)

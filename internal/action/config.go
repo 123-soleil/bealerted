@@ -1,0 +1,329 @@
+package action
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/common/model"
+	"go.yaml.in/yaml/v3"
+
+	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/datasource"
+	"github.com/bealerted/bealerted/internal/document"
+	"github.com/bealerted/bealerted/internal/httpclient"
+	"github.com/bealerted/bealerted/internal/program"
+	"github.com/bealerted/bealerted/internal/watch"
+	"github.com/bealerted/bealerted/internal/webconfig"
+)
+
+const (
+	defaultListen  = "localhost:8886"
+	defaultStorage = "ba-action-data"
+	defaultTimeout = 30 * time.Second
+	// By default, an action runs once, until its conditions have not been met for a while.
+	defaultRuns  = 1
+	defaultWait  = 5 * time.Minute
+	defaultReset = time.Hour
+	defaultLevel = "high"
+	noAlert      = "none"
+	maxTimeout   = time.Hour
+)
+
+// Config is the configuration of ba-action. The actions are only there, never in the page.
+type Config struct {
+	// Config has the servers whose alerts are read. They also receive those of ba-action.
+	watch.Config
+	Datasources []datasource.Config
+	Actions     []Action
+	// Level is the one of the alert about an action that did not work, or an empty text without
+	// alert. Labels are added to it.
+	Level  string
+	Labels map[string]string
+	// StoragePath is the directory that remembers the runs.
+	StoragePath string
+	// Users can log in. It is nil without accounts.
+	Users *accounts.Config
+	Web   webconfig.Section
+}
+
+// Action is something to do when all its conditions are met.
+type Action struct {
+	// Name is unique.
+	Name, Title string
+	When        []Condition
+	// For is how long the conditions must be met before a run.
+	For time.Duration
+	// Command and its arguments run without a shell. It is empty for a request.
+	Command []string
+	// Timeout is the one of the command.
+	Timeout time.Duration
+	// Directory is where the command starts.
+	Directory string
+	Request   *Request
+	// Runs is how many times the action runs at most, until the conditions have not been met for
+	// ResetAfter. Wait is the time between two runs.
+	Runs             int
+	Wait, ResetAfter time.Duration
+	// DryRun only tells what would run.
+	DryRun bool
+}
+
+// Condition is an alert that fires, or a query that finds something.
+type Condition struct {
+	Matchers labels.Matchers
+	// Muted also takes the alerts that are silenced, inhibited or muted by a time interval.
+	Muted bool
+	// Query and Datasource are empty for an alert.
+	Query, Datasource string
+}
+
+// Request is an HTTP request.
+type Request struct {
+	Connection httpclient.Config
+	Method     string
+	// Body replaces the description of the run, if it is not nil.
+	Body *string
+}
+
+// Section implements program.Config.
+func (c *Config) Section() webconfig.Section { return c.Web }
+
+// Accounts implements program.Config.
+func (c *Config) Accounts() *accounts.Config { return c.Users }
+
+// Summary implements program.Config.
+func (c *Config) Summary() string {
+	trials := 0
+	for _, a := range c.Actions {
+		if a.DryRun {
+			trials++
+		}
+	}
+	return fmt.Sprintf("actions: %d, only tried: %d", len(c.Actions), trials)
+}
+
+type parser struct {
+	*document.Parser
+	directory string
+	config    *Config
+	dryRun    bool
+}
+
+// Load reads a configuration file.
+func Load(path string) (*Config, error) {
+	c := &Config{Level: defaultLevel}
+	return c, program.ReadFile(path, func(d *document.Parser, directory string, root *yaml.Node) {
+		// The commands start there, and one of them can be there.
+		if full, err := filepath.Abs(directory); err == nil {
+			directory = full
+		}
+		p := &parser{Parser: d, directory: directory, config: c}
+		var actions, datasources, alerts, users, section *yaml.Node
+		watched := watch.NewSettings()
+		fields := map[string]any{
+			"actions": &actions, "datasources": &datasources, "alerts": &alerts, "dry_run": &p.dryRun, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
+		}
+		maps.Copy(fields, watched.Fields())
+		before := p.Count()
+		found := p.Fields(root, "configuration", fields)
+		c.Web = program.WebSection(d, directory, section, defaultListen)
+		c.Users = accounts.Parse(d, users)
+		c.Config = watched.Read(d, directory, root, found, before)
+		c.Datasources = datasource.Section(d, directory, datasources)
+		p.alerts(alerts)
+		if c.StoragePath == "" {
+			c.StoragePath = defaultStorage
+			if state, service := program.StateDirectory("ba-action", directory); service {
+				c.StoragePath = state
+			}
+		}
+		if !filepath.IsAbs(c.StoragePath) {
+			c.StoragePath = filepath.Join(directory, c.StoragePath)
+		}
+		items := p.Items(actions, "actions")
+		if len(items) == 0 && p.Count() == before {
+			p.Errorf(root, "actions must have at least one action")
+		}
+		names := map[string]bool{}
+		for _, item := range items {
+			one := p.action(item)
+			if one.Name != "" && names[one.Name] {
+				p.Errorf(item, "action %q is defined twice", one.Name)
+			}
+			names[one.Name] = true
+			c.Actions = append(c.Actions, one)
+		}
+	})
+}
+
+// ownLabels are those that ba-action gives to its alerts.
+var ownLabels = []string{"alertname", "action", "level"}
+
+func (p *parser) alerts(n *yaml.Node) {
+	if document.IsNull(document.Resolve(n)) {
+		return
+	}
+	var names *yaml.Node
+	c := p.config
+	found := p.Fields(n, "alerts", map[string]any{"level": &c.Level, "labels": &names})
+	switch {
+	case c.Level == noAlert:
+		c.Level = ""
+	case !slices.Contains(watch.Levels, c.Level):
+		p.Errorf(found["level"], "invalid level, want %s or %s", strings.Join(watch.Levels, ", "), noAlert)
+	}
+	c.Labels = p.Names(names, "label", nil)
+	for _, name := range ownLabels {
+		if _, exists := c.Labels[name]; exists {
+			p.Errorf(names, "the label %s is the one of ba-action: choose another name", name)
+		}
+	}
+}
+
+func (p *parser) action(n *yaml.Node) Action {
+	if name := p.Peek(n, "name"); name != "" {
+		p.Context = fmt.Sprintf("action %q", name)
+	}
+	defer func() { p.Context = "" }()
+	a := Action{Runs: defaultRuns, DryRun: p.dryRun, Directory: p.directory}
+	var when, command, request *yaml.Node
+	wait, reset, timeout, pending := document.Duration(defaultWait), document.Duration(defaultReset), document.Duration(defaultTimeout), document.Duration(0)
+	trial := false
+	found := p.Fields(n, "action", map[string]any{
+		"name": &a.Name, "title": &a.Title, "when": &when, "for": &pending, "command": &command, "timeout": &timeout, "request": &request,
+		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "dry_run": &trial,
+	})
+	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
+		return a
+	}
+	p.Required(n, found, "name", a.Name)
+	if a.Title == "" {
+		a.Title = a.Name
+	}
+	// Dry_run at the top is a protection: an action cannot turn it off.
+	a.DryRun = a.DryRun || trial
+	a.For, a.Wait, a.ResetAfter, a.Timeout = time.Duration(pending), time.Duration(wait), time.Duration(reset), time.Duration(timeout)
+	if a.For < 0 {
+		p.Errorf(found["for"], "for must not be negative")
+	}
+	if a.Runs < 1 {
+		p.Errorf(found["runs"], "runs must be at least 1")
+	}
+	for name, value := range map[string]time.Duration{"wait": a.Wait, "reset_after": a.ResetAfter} {
+		if value < time.Second {
+			p.Errorf(found[name], "%s must be at least 1s", name)
+		}
+	}
+	if a.Timeout <= 0 || a.Timeout > maxTimeout {
+		p.Errorf(found["timeout"], "timeout must be positive, and 1h at most")
+	}
+	items := p.Items(when, "when")
+	if len(items) == 0 {
+		p.Errorf(n, "when must have at least one condition")
+	}
+	for _, item := range items {
+		a.When = append(a.When, p.condition(item))
+	}
+	hasCommand, hasRequest := !document.IsNull(document.Resolve(command)), !document.IsNull(document.Resolve(request))
+	switch {
+	case hasCommand == hasRequest:
+		p.Errorf(n, "an action needs command or request, and not both")
+	case hasCommand:
+		a.Command = p.command(command)
+	default:
+		if found["timeout"] != nil {
+			p.Errorf(found["timeout"], "timeout is for a command: write the one of the request in request")
+		}
+		a.Request = p.request(request)
+	}
+	return a
+}
+
+func (p *parser) condition(n *yaml.Node) Condition {
+	var c Condition
+	var matchers *yaml.Node
+	found := p.Fields(n, "condition", map[string]any{"matchers": &matchers, "muted": &c.Muted, "query": &c.Query, "datasource": &c.Datasource})
+	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
+		return c
+	}
+	switch {
+	case (found["matchers"] == nil) == (found["query"] == nil):
+		p.Errorf(n, "a condition needs matchers or query, and not both: write two conditions")
+	case found["query"] != nil:
+		p.Exclusive(found, "query", "muted")
+		if p.Required(n, found, "query", c.Query) {
+			datasource.Choose(p.Parser, p.config.Datasources, n, found["datasource"], &c.Datasource)
+		}
+	default:
+		p.Exclusive(found, "matchers", "datasource")
+		before := p.Count()
+		if c.Matchers = watch.Matchers(p.Parser, matchers); p.Count() == before && c.Matchers.Matches(model.LabelSet{}) {
+			p.Errorf(matchers, "matchers must need a label: any alert could match")
+		}
+	}
+	return c
+}
+
+func (p *parser) command(n *yaml.Node) []string {
+	var words []string
+	for _, item := range p.Items(n, "command") {
+		var word string
+		if err := item.Decode(&word); err != nil {
+			p.FieldError(item, "command", err)
+			continue
+		}
+		words = append(words, word)
+	}
+	if len(words) == 0 || words[0] == "" {
+		p.Errorf(n, "command must be a list with a program, then its arguments: there is no shell")
+		return nil
+	}
+	if strings.Contains(words[0], "/") && !filepath.IsAbs(words[0]) {
+		words[0] = filepath.Join(p.directory, words[0])
+	}
+	return words
+}
+
+var methods = []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodGet}
+
+func (p *parser) request(n *yaml.Node) *Request {
+	r := &Request{Method: http.MethodPost}
+	var body string
+	found := httpclient.Read(p.Parser, p.directory, n, "request", &r.Connection, defaultTimeout, "", map[string]any{"method": &r.Method, "body": &body})
+	if m := document.Resolve(n); m.Kind != yaml.MappingNode {
+		return r
+	}
+	if found["url"] == nil {
+		p.Errorf(n, "url is required")
+	}
+	if !slices.Contains(methods, r.Method) {
+		p.Errorf(found["method"], "invalid method, want %s", strings.Join(methods, ", "))
+	}
+	if found["body"] != nil {
+		if r.Body = &body; r.Method == http.MethodGet {
+			p.Errorf(found["body"], "body needs another method than GET")
+		}
+	}
+	return r
+}
+
+// Check implements program.Config: it finds the programs and the files that are missing.
+func (c *Config) Check() error {
+	errs := []error{c.Config.Check()}
+	for _, a := range c.Actions {
+		if len(a.Command) > 0 {
+			if _, err := find(a.Command[0]); err != nil {
+				errs = append(errs, fmt.Errorf("action %q: %w", a.Name, err))
+			}
+		}
+	}
+	_, err := c.clients()
+	return errors.Join(append(errs, err)...)
+}
