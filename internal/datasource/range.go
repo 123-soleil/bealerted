@@ -19,6 +19,9 @@ const simultaneous = 4
 // each interval. It returns the result of each time. As for Query, an error means that
 // they are unknown.
 func (c *Client) QueryRange(ctx context.Context, q Query, count int) ([]Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("data source %q: %w", c.config.Name, err)
+	}
 	read := c.queryEach
 	if c.config.Type == Prometheus {
 		read = c.queryRange
@@ -102,6 +105,10 @@ func (c *Client) queryEach(ctx context.Context, q Query, count int) ([]Result, e
 	slots := make(chan struct{}, simultaneous)
 	var wg sync.WaitGroup
 	for i := range count {
+		// A failed query cancels the rest of the range.
+		if ctx.Err() != nil {
+			break
+		}
 		slots <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-slots }()
