@@ -94,7 +94,7 @@ func TestSilenceStore(t *testing.T) {
 			longer.EndsAt = longer.EndsAt.Add(time.Hour)
 			longer.StartsAt = longer.StartsAt.Truncate(time.Second)
 			longer.Comment = "longer"
-			if got := setSilence(t, s, longer); got.ID != one.ID || got.Comment != "longer" || !got.EndsAt.Equal(longer.EndsAt) || !got.UpdatedAt.Equal(time.Now()) {
+			if got := setSilence(t, s, longer); got.ID != one.ID || !got.StartsAt.Equal(one.StartsAt) || got.Comment != "longer" || !got.EndsAt.Equal(longer.EndsAt) || !got.UpdatedAt.Equal(time.Now()) {
 				t.Errorf("silence = %+v", got)
 			}
 			if one.Comment != "" {
