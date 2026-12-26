@@ -559,7 +559,7 @@ func (e *entry) status(now time.Time) Status {
 	case e.state == Met && (p.Refused || p.Runs >= e.action.Runs):
 		one.State = Stopped
 	case e.state == Met && e.request != nil && e.ready(now):
-		one.State, one.Approval = Asking, e.request
+		one.State, one.Approval = Asking, e.waiting()
 	case e.state == Met:
 		one.State, one.NextAt = Waiting, e.nextAt()
 	case e.state == Unmet && (p.Runs > 0 || p.Refused):

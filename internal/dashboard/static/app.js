@@ -1,4 +1,5 @@
 import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
+import { approvals } from './approvals.js'
 import { startLogin } from './login.js'
 import { askSilence, newSilenceButton, silencesView } from './silences.js'
 import { app, canSilence } from './state.js'
@@ -101,6 +102,9 @@ function drawNotices() {
       list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
     }
   }
+  for (const s of data?.actions.servers ?? []) {
+    if (s.error) list.push(h('p', { class: 'notice error' }, h('b', {}, `The ba-action ${s.name} does not answer. `), 'Its actions may wait for an approval that is not shown here. ', h('span', { class: 'cause' }, s.error)))
+  }
   const next = h('div', {}, list)
   if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
 }
@@ -155,6 +159,7 @@ function cards() {
   const complete = data.servers.every(s => s.state === 'up')
   const other = get('state') === 'muted' ? [firing.length, 'firing', ''] : get('state') === 'all' ? [0] : [muted.length, 'muted', 'muted']
   return [
+    approvals(),
     h('div', { class: 'levels board', role: 'group', 'aria-label': 'Alerts by level' }, levels.map(name => {
       const n = ofState.filter(a => levelOf(a) === name).length
       return (name !== 'none' || n > 0 || level === name) && h('button', {

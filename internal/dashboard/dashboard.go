@@ -1,5 +1,6 @@
 // Package dashboard is ba-dashboard: a web page with the alerts that fire on one or several
-// bealerted. It only uses their API, and only changes their silences.
+// bealerted. It only uses their API, and only changes their silences. It also gives the answers of
+// people to ba-action.
 package dashboard
 
 import (
@@ -14,6 +15,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/bealerted/bealerted/internal/approval"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
 	"github.com/bealerted/bealerted/internal/web"
@@ -48,14 +50,18 @@ type Page struct {
 	Servers  []watch.ServerStatus   `json:"servers"`
 	Alerts   []*watch.Alert         `json:"alerts"`
 	Silences []*watch.MergedSilence `json:"silences"`
+	// Actions are the runs of ba-action that wait for someone.
+	Actions approval.View `json:"actions"`
 }
 
 type dashboard struct {
 	program.Host
 	watcher *watch.Watcher
+	actions *approval.Follower
 
 	mu      sync.Mutex
 	current *Config
+	state   watch.State
 	// content is the page in JSON, and etag its hash.
 	content []byte
 	etag    string
@@ -63,21 +69,40 @@ type dashboard struct {
 
 func newDashboard(host program.Host) program.Service[*Config] {
 	d := &dashboard{Host: host}
-	d.watcher = watch.New(host.Log, d.render)
+	d.watcher = watch.New(host.Log, func(state watch.State) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.state = state
+		d.render()
+	})
+	d.actions = approval.New(host.Log, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.render()
+	})
 	return d
 }
 
 // Update implements program.Service.
 func (d *dashboard) Update(ctx context.Context, c *Config) error {
-	return d.watcher.Update(ctx, c.Config, func() {
+	if err := approval.Check(c.Actions); err != nil {
+		return err
+	}
+	if err := d.watcher.Update(ctx, c.Config, func() {
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		d.current = c
-	})
+	}); err != nil {
+		return err
+	}
+	return d.actions.Update(ctx, c.Actions, c.Refresh)
 }
 
 // Wait implements program.Service.
-func (d *dashboard) Wait() { d.watcher.Wait() }
+func (d *dashboard) Wait() {
+	d.watcher.Wait()
+	d.actions.Wait()
+}
 
 // Metrics implements program.Service.
 func (d *dashboard) Metrics(prefix string) prometheus.Collector { return d.watcher.Metrics(prefix) }
@@ -88,11 +113,10 @@ func (d *dashboard) config() *Config {
 	return d.current
 }
 
-// render writes the page once for everyone.
-func (d *dashboard) render(state watch.State) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	content, err := json.Marshal(Page{d.Version, d.current.GroupBy, d.current.ReadOnly, state.Servers, state.Alerts, state.Silences})
+// render writes the page once for everyone. The lock must be held.
+func (d *dashboard) render() {
+	state := d.state
+	content, err := json.Marshal(Page{d.Version, d.current.GroupBy, d.current.ReadOnly, state.Servers, state.Alerts, state.Silences, d.actions.View()})
 	if err != nil {
 		d.Log.Error("the page cannot be written", "error", err)
 		return
@@ -113,6 +137,7 @@ func (d *dashboard) Handle(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/ba-dashboard/v1/session", d.session)
 	mux.HandleFunc("POST /api/ba-dashboard/v1/silences", d.change(d.setSilence))
 	mux.HandleFunc("POST /api/ba-dashboard/v1/silences/end", d.change(d.endSilence))
+	mux.HandleFunc("POST /api/ba-dashboard/v1/approvals", d.approve)
 }
 
 func (d *dashboard) alerts(w http.ResponseWriter, r *http.Request) {
