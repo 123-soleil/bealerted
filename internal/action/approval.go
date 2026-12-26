@@ -104,6 +104,11 @@ func (a *actions) answer(answer Answer, by string) *refusal {
 		}
 		if e.answers != nil { // The alerts may have changed since the last look at the conditions.
 			a.decide(e)
+		} else if e.hold = a.holds(e, now); e.hold.certain {
+			e.request = nil
+		}
+		if e.hold.reason != "" {
+			return &refusal{http.StatusConflict, "it does not run now: " + e.hold.reason}
 		}
 		if e.request == nil || e.request.ID != answer.ID {
 			break
@@ -180,7 +185,7 @@ func (e *entry) approvalNotice(c *Config) watch.Finding {
 	if e.request == nil {
 		return watch.Finding{Known: true}
 	}
-	if e.state == Unsure {
+	if e.state == Unsure || e.hold.reason != "" {
 		return watch.Finding{}
 	}
 	return watch.Finding{Known: true, Notice: c.notice(approvalName, e, e.action.Title+" waits for an approval",

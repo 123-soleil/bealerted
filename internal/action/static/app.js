@@ -6,8 +6,8 @@ const root = 'api/ba-action/v1/'
 // How often the page asks for the changes, in ms.
 const interval = 5000
 
-const names = { approval: 'Waits for an approval', stopped: 'No run left', running: 'Running', waiting: 'Conditions met', unknown: 'Unknown', unmet: 'Idle' }
-const colors = { approval: 'pending', stopped: 'pending', running: 'pending', waiting: 'pending', unknown: 'error-state', unmet: 'inactive' }
+const names = { approval: 'Waits for an approval', stopped: 'No run left', running: 'Running', waiting: 'Conditions met', held: 'On hold', unknown: 'Unknown', unmet: 'Idle' }
+const colors = { approval: 'pending', stopped: 'pending', running: 'pending', waiting: 'pending', held: 'pending', unknown: 'error-state', unmet: 'inactive' }
 const order = Object.keys(names)
 const conditions = { met: ['Met', 'pending'], unmet: ['Not met', 'inactive'], unknown: ['Unknown', 'error-state'] }
 const results = { running: ['Running', 'pending'], success: ['Success', 'ok'], failed: ['Failed', 'firing'], unknown: ['Unknown result', 'error-state'], trial: ['Trial', 'muted'], refused: ['Refused', 'muted'] }
@@ -63,12 +63,14 @@ const row = a => h('tr', {},
   h('td', { 'data-label': 'Conditions' }, h('ul', {}, a.conditions.map(condition))),
   h('td', { 'data-label': 'Runs' }, runs(a)),
   h('td', { 'data-label': 'State' }, badge(names[a.state] ?? a.state, a.problem ? 'firing' : colors[a.state]), a.dryRun && badge('Trial', 'muted'), a.approval && approval(a),
+    a.hold && h('small', {}, a.hold.charAt(0).toUpperCase() + a.hold.slice(1)),
     a.nextAt && h('small', {}, `Runs from ${time(a.nextAt)}`), a.problem && h('small', { class: 'failure' }, `Needs someone: ${a.problem}`)))
 
 function draw() {
   const errors = data ? [
     ...data.servers.filter(s => s.state === 'down').map(s => `${s.name} does not answer: ${s.error}`),
     ...data.receivers.filter(s => s.error).map(s => `${s.name} does not receive the alerts of ba-action: ${s.error}`),
+    ...data.maintenances?.error ? [`The maintenances are unknown, so the actions do not run: ${data.maintenances.error}`] : [],
   ] : []
   if (failure) errors.unshift(`${failure} ${data ? `This is what it said ${since(failedAt)} ago.` : ''}`)
   notices.replaceChildren(...errors.map(e => h('p', { class: 'notice error' }, e)))

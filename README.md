@@ -81,17 +81,21 @@ servers:
     basic_auth: { username: dashboard, password_file: password.txt }
 refresh_interval: 15s
 group_by: [alertname] # the labels that make a card
-read_only: false # true refuses to change the silences, and to approve anything
+read_only: false # true refuses to change the silences, to create incidents, and to approve anything
 actions: # optional: the ba-action whose runs can be approved here; it needs accounts
   - name: main
     url: http://localhost:8886
     basic_auth: { username: dashboard, password_file: action.txt } # an account of ba-action, with the role editor
+incidents: # optional: the ba-incident where alerts become incidents
+  url: http://localhost:8883
+  external_url: https://incidents.example.com # optional: for the links to its incidents
+  basic_auth: { username: dashboard, password_file: incident.txt } # an account of ba-incident, with the role editor
 accounts: # optional: who can log in
   session_duration: 7d
   users:
     - name: alice
       password_hash: HASH_OF_ALICE # htpasswd -nBC 10 alice
-      role: editor # changes the silences, and approves; a viewer, the default, only reads
+      role: editor # changes the silences, creates incidents and approves; a viewer, the default, only reads
 web:
   listen: localhost:8881
 ```
@@ -598,6 +602,14 @@ actions:
       bearer_token_file: token.txt # or the other settings of a server of ba-dashboard
       body: '{"replicas": 5}' # optional
     approval: true # someone must agree before each run
+    hours: # optional: when it can run, as the time_intervals of Alertmanager
+      - weekdays: [monday:friday]
+        times: [{ start_time: "20:00", end_time: "24:00" }, { start_time: "00:00", end_time: "06:00" }]
+        location: Europe/Paris # UTC by default
+    during_maintenance: false # true to run even during a maintenance of ba-incident
+incidents: # optional: a ba-incident, whose maintenances hold the actions about the same labels
+  url: http://localhost:8883
+  basic_auth: { username: actions, password_file: incident.txt } # an account of ba-incident; viewer is enough
 refresh_interval: 15s # how often the conditions are evaluated, by default
 alerts: # optional: about the actions that need someone
   level: high # by default, or none for no alert
@@ -669,6 +681,9 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
   the one of `ba-dashboard` or `ba-incident`. bealerted receives the
   alert `ActionToApprove` until then. The conditions must still be met at this time, and an answer never covers an alert, or a series, that came after. After a refusal, the action does not
   ask again until its conditions have not been met for `reset_after`.
+- Outside its `hours`, and during a maintenance about the same labels, an action is `On hold`. If `ba-incident` does not
+  answer, or if an alert or a series does not have a label of the maintenance, it waits too, in doubt. After the
+  maintenance, `for` starts again. A run that waited for an approval is taken away, and asked again later.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.
 - The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
   that restarts the machine does not run in a loop. If the disk refuses, nothing runs.

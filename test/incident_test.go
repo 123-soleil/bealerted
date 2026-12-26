@@ -260,6 +260,12 @@ func testIncident(t *testing.T, database string) {
 		if i := b.must("POST", at+"/messages", incident.Change{Status: "monitoring", Text: "No"}); i.Status != "monitoring" || !i.ResolvedAt.IsZero() {
 			t.Errorf("incident = %+v", i)
 		}
+		// What the other programs read: one has no alert.
+		want := fmt.Sprintf(`{"incidents":[{"id":%d,"title":"Again_x","level":"","status":"monitoring","alerts":[]},{"id":%d,"title":"Full disks É","level":"","status":"monitoring","alerts":["%s","%s","%s"]}]}`,
+			second.ID, id, keys["Disk2"], keys["Diské '1' 🔥"], keys["Slow"])
+		if _, got := b.ask("GET", incidentAPI+"incidents/open"); strings.TrimSpace(got) != want {
+			t.Errorf("open incidents = %s, want %s", got, want)
+		}
 		for query, want := range map[string]int{
 			"search=full": 1, "search=%C3%A9+disks": 1, "search=%C3%89": 1, "search=DISKS+full": 1, "search=again_X": 1, "search=a%25n": 0, "search=again!x": 0, "search=": 2, fmt.Sprintf("search=%%23%d", second.ID): 1,
 			fmt.Sprintf("before=%d", second.ID): 1, "resolved=true": 1, "search=%27": 0,
@@ -276,7 +282,7 @@ func testIncident(t *testing.T, database string) {
 			`POST incidents {"title":"a","status":"closed"}`:                                          "400 unknown status",
 			`POST incidents {"title":"a","author":" "}`:                                               "400 an author is required",
 			`POST incidents {"title":"a","alerts":["` + keys["Disk2"] + `","unknown"]}`:               "409 an alert no longer fires",
-			`POST incidents {"title":"a","alerts":["` + keys["Fresh"] + `","` + keys["Fresh"] + `"]}`: "409 an alert no longer fires, or was given twice",
+			`POST incidents {"title":"a","alerts":["` + keys["Fresh"] + `","` + keys["Fresh"] + `"]}`: "400 an alert is given twice",
 			`POST incidents {`:                                                             "400 invalid request",
 			`GET incidents/999999 `:                                                        "404 this incident does not exist",
 			`GET incidents/abc `:                                                           "404 this incident does not exist",

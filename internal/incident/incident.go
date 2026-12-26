@@ -237,6 +237,10 @@ func (s *service) Handle(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+apiPath+"alerts/similar", s.read(s.similarAlerts))
 	mux.HandleFunc("GET "+apiPath+"similar", s.read(s.similar))
 	mux.HandleFunc("GET "+apiPath+"incidents", s.read(s.list))
+	mux.HandleFunc("GET "+apiPath+"incidents/open", s.read(func(ctx context.Context, _ *http.Request) (any, error) {
+		open, err := s.store.openIncidents(ctx)
+		return Open{open}, err
+	}))
 	mux.HandleFunc("GET "+apiPath+"incidents/{id}/similar", s.read(func(ctx context.Context, r *http.Request) (any, error) {
 		return s.store.similarTo(ctx, number(r, "id"))
 	}))
@@ -244,7 +248,7 @@ func (s *service) Handle(mux *http.ServeMux) {
 		return s.store.get(ctx, number(r, "id"))
 	}))
 	mux.HandleFunc("POST "+apiPath+"incidents", s.write(func(ctx context.Context, _ *http.Request, c *Change) (int64, error) {
-		alerts, err := s.find(c.Alerts)
+		alerts, err := s.find(ctx, c.Alerts)
 		if err != nil {
 			return 0, err
 		}
@@ -282,7 +286,7 @@ func (s *service) Handle(mux *http.ServeMux) {
 			return s.store.editMessage(ctx, id, number(r, "message"), c)
 		},
 		"POST incidents/{id}/alerts": func(ctx context.Context, _ *http.Request, id int64, c *Change) error {
-			alerts, err := s.find(c.Alerts)
+			alerts, err := s.find(ctx, c.Alerts)
 			if err != nil {
 				return err
 			}
@@ -387,10 +391,16 @@ func (s *service) change(event string, do func(ctx context.Context, r *http.Requ
 			fail(w, invalid("invalid request: %s", watch.OneLine(err.Error())))
 			return
 		}
-		c.Author = cmp.Or(who.Name, c.Author)
+		c.Author = cmp.Or(who.Name, c.Author, c.OnBehalfOf)
 		if err := c.clean(); err != nil {
 			fail(w, err)
 			return
+		}
+		if c.OnBehalfOf != "" {
+			c.Author = c.OnBehalfOf
+			if who.Name != "" {
+				c.Author += ", through " + who.Name
+			}
 		}
 		if err := s.checkDestinations(c.Destinations); err != nil {
 			fail(w, err)
@@ -412,22 +422,35 @@ func (s *service) change(event string, do func(ctx context.Context, r *http.Requ
 	}
 }
 
-// find returns current alerts by their keys, each one once.
-func (s *service) find(keys []string) ([]*watch.Alert, error) {
-	byKey := map[string]*watch.Alert{}
-	for _, a := range s.current().Alerts {
-		byKey[a.ID] = a
-	}
-	var found []*watch.Alert
+// find returns current alerts by their keys, each one once. Another program may know an alert before
+// this one: the servers are read again before it is refused.
+func (s *service) find(ctx context.Context, keys []string) ([]*watch.Alert, error) {
+	wanted := map[string]bool{}
 	for _, key := range keys {
-		a := byKey[key]
-		if a == nil {
-			return nil, refusal{http.StatusConflict, "an alert no longer fires, or was given twice: look at the alerts again"}
+		if wanted[key] {
+			return nil, invalid("an alert is given twice")
 		}
-		delete(byKey, key)
-		found = append(found, a)
+		wanted[key] = true
 	}
-	return found, nil
+	for again := false; ; again = true {
+		byKey := map[string]*watch.Alert{}
+		for _, a := range s.current().Alerts {
+			byKey[a.ID] = a
+		}
+		found := make([]*watch.Alert, len(keys))
+		missing := false
+		for i, key := range keys {
+			found[i] = byKey[key]
+			missing = missing || found[i] == nil
+		}
+		switch {
+		case !missing:
+			return found, nil
+		case again:
+			return nil, refusal{http.StatusConflict, "an alert no longer fires, or ba-incident does not read its server: look at the alerts again"}
+		}
+		s.watcher.Refresh(ctx)
+	}
 }
 
 // Page is the answer with the current alerts.
@@ -458,6 +481,11 @@ func (s *service) alerts(ctx context.Context, _ *http.Request) (any, error) {
 		page.Alerts = append(page.Alerts, PageAlert{a, opened[a.ID]})
 	}
 	return page, nil
+}
+
+// Open is the answer with all the incidents that are not resolved.
+type Open struct {
+	Incidents []OpenIncident `json:"incidents"`
 }
 
 // List is a page of incidents. More tells that there are older ones.

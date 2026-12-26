@@ -2,8 +2,9 @@ import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip
 import { approvalNotices } from './approval.js'
 import { approvals } from './approvals.js'
 import { startLogin } from './login.js'
+import { askIncident, canCreateIncident, incidentBadge, incidentNotices, incidentOf } from './incidents.js'
 import { askSilence, newSilenceButton, silencesView } from './silences.js'
-import { app, canSilence } from './state.js'
+import { app, canSilence, levelNames } from './state.js'
 
 const main = document.getElementById('main'), nav = document.getElementById('nav'), title = h('h1', { hidden: true })
 // How often the page asks for the changes, in ms: an answer without any is almost free.
@@ -11,8 +12,7 @@ const interval = 5000
 // How many cards are shown before a button, and alerts in each one.
 const manyCards = 60, manyAlerts = 5
 
-const levels = ['critical', 'high', 'medium', 'low', 'none']
-const levelNames = { critical: 'Critical', high: 'High', medium: 'Medium', low: 'Low', none: 'No level' }
+const levels = Object.keys(levelNames)
 const states = { firing: 'Firing', muted: 'Muted', all: 'All' }
 const levelOf = a => a.level || 'none'
 const isMuted = a => a.state !== 'firing'
@@ -103,7 +103,7 @@ function drawNotices() {
       list.push(h('p', { class: 'notice' }, `Waiting for the first answer of ${s.name}…`))
     }
   }
-  list.push(...approvalNotices(data?.actions.servers ?? []))
+  list.push(...approvalNotices(data?.actions.servers ?? []), ...incidentNotices())
   const next = h('div', {}, list)
   if (next.textContent !== notices.textContent) notices.replaceChildren(...next.childNodes) // Otherwise it would be read aloud again.
 }
@@ -196,11 +196,15 @@ function card(group) {
   const key = 'card ' + group.key
   const names = a => a.servers.map(s => s.name).join(', ')
   const several = data.servers.length > 1, together = alerts.every(a => names(a) === names(alerts[0]))
+  // An incident of all the alerts is only written once.
+  const incident = incidentOf(alerts[0]), same = alerts.every(a => incidentOf(a) === incident)
   return h('section', { class: `block board-card ${level === 'none' ? 'other' : level}` },
     h('header', {}, h('h2', {}, title), several && together && h('small', { class: 'servers' }, names(alerts[0])), alerts.length > 1 && badge(String(alerts.length)), badge(levelNames[level], 'level-badge'),
+      canCreateIncident() && !alerts.every(incidentOf) && h('button', { type: 'button', class: 'mute incident', 'data-key': 'incident ' + group.key, 'aria-label': `Create an incident of ${title}`, title: 'Create an incident', onclick: () => askIncident(alerts, title) }, icon('flag')),
       canSilence() && h('button', { type: 'button', class: 'mute', 'data-key': 'mute ' + group.key, 'aria-label': `Silence ${title}`, title: 'Silence', onclick: () => silenceCard(group, common) }, icon('mute'))),
+    same && incident && h('div', { class: 'common' }, incidentBadge(incident)),
     Object.keys(common).length > 0 && h('div', { class: 'common' }, labelChips(common, addFilter)),
-    limit(alerts, manyAlerts, a => line(a, common, inTitle, title, several && !together && names(a)), key), more(alerts, manyAlerts, key))
+    limit(alerts, manyAlerts, a => line(a, common, inTitle, title, several && !together && names(a), !same && incidentOf(a)), key), more(alerts, manyAlerts, key))
 }
 
 const equal = labels => Object.entries(labels).map(([name, value]) => ({ name, op: '=', value }))
@@ -212,7 +216,7 @@ function silenceCard({ labels, alerts }, common) {
   askSilence({ matchers: equal(all), servers: silencing(alerts), shown: alerts.length })
 }
 
-function line(a, common, inTitle, title, servers) {
+function line(a, common, inTitle, title, servers, incident) {
   const own = Object.entries(a.labels).filter(([name]) => !(name in common) && !inTitle.has(name) && !(name === 'alertname' && a.labels.alertname === title))
   const several = data.servers.length > 1
   const differences = own.map(([name, value]) => `${name}: ${value}`).join(', ')
@@ -221,12 +225,16 @@ function line(a, common, inTitle, title, servers) {
     state: a.state === 'firing' ? 'firing' : 'muted',
     name: [summary || differences || a.labels.alertname || '(no name)', summary && differences && h('small', {}, differences),
       servers && h('small', { class: 'servers' }, servers)],
-    badges: [a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
+    badges: [incident && badge('#' + incident.id), a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
     content: () => h('div', { class: 'details' },
-      h('div', { class: 'actions' }, runbook(a.annotations), canSilence() && button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute')),
+      h('div', { class: 'actions' },
+        runbook(a.annotations),
+        canSilence() && button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute'),
+        canCreateIncident() && !incidentOf(a) && button('Create an incident', () => askIncident([a]), '', 'flag')),
       facts([
       ['Active since', time(a.startsAt)],
       ['Labels', labelChips(a.labels, addFilter)],
+      incidentOf(a) && ['Incident', incidentBadge(incidentOf(a))],
       ...Object.entries(a.annotations).map(([name, value]) => [name, annotated(value)]),
       ...a.servers.map(s => [several ? s.name : 'State', onServer(a, s)]),
       a.link && ['Source', link(a.link)],
