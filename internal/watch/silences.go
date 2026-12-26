@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/alertmanager/pkg/labels"
+
 	"github.com/bealerted/bealerted/internal/httpclient"
 )
 
@@ -25,6 +27,20 @@ type Matcher struct {
 	IsRegex bool   `json:"isRegex"`
 	// IsEqual is true if it is missing.
 	IsEqual *bool `json:"isEqual,omitempty"`
+}
+
+// Compile returns the matcher to use on labels.
+func (m Matcher) Compile() (*labels.Matcher, error) {
+	kind := labels.MatchEqual
+	switch different := m.IsEqual != nil && !*m.IsEqual; {
+	case m.IsRegex && different:
+		kind = labels.MatchNotRegexp
+	case m.IsRegex:
+		kind = labels.MatchRegexp
+	case different:
+		kind = labels.MatchNotEqual
+	}
+	return labels.NewMatcher(kind, m.Name, m.Value)
 }
 
 // ServerSilence is a silence in the format of Alertmanager.

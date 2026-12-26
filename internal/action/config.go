@@ -11,10 +11,12 @@ import (
 	"time"
 
 	"github.com/prometheus/alertmanager/pkg/labels"
+	"github.com/prometheus/alertmanager/timeinterval"
 	"github.com/prometheus/common/model"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/alertmanager"
 	"github.com/bealerted/bealerted/internal/datasource"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/httpclient"
@@ -42,6 +44,8 @@ type Config struct {
 	watch.Config
 	Datasources []datasource.Config
 	Actions     []Action
+	// Incidents is the ba-incident whose maintenances hold the actions. It is nil without one.
+	Incidents *httpclient.Config
 	// Level is the one of the alert about an action that did not work, or an empty text without
 	// alert. Labels are added to it.
 	Level  string
@@ -75,6 +79,10 @@ type Action struct {
 	Wait, ResetAfter time.Duration
 	// Approval waits for the agreement of someone before each run.
 	Approval bool
+	// Hours are when the action can run. Without any, it always can.
+	Hours []timeinterval.TimeInterval
+	// DuringMaintenance lets the action run during the maintenances of ba-incident.
+	DuringMaintenance bool
 	// DryRun only tells what would run.
 	DryRun bool
 }
@@ -129,11 +137,11 @@ func Load(path string) (*Config, error) {
 			directory = full
 		}
 		p := &parser{Parser: d, directory: directory, config: c}
-		var actions, datasources, alerts, users, section *yaml.Node
+		var actions, datasources, incidents, alerts, users, section *yaml.Node
 		var external string
 		watched := watch.NewSettings()
 		fields := map[string]any{
-			"actions": &actions, "datasources": &datasources, "alerts": &alerts, "dry_run": &p.dryRun, "external_url": &external, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
+			"actions": &actions, "datasources": &datasources, "incidents": &incidents, "alerts": &alerts, "dry_run": &p.dryRun, "external_url": &external, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
 		}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
@@ -142,6 +150,7 @@ func Load(path string) (*Config, error) {
 		c.Users = accounts.Parse(d, users)
 		c.Config = watched.Read(d, directory, root, found, before)
 		c.Datasources = datasource.Section(d, directory, datasources)
+		p.incidents(incidents)
 		p.alerts(alerts)
 		if external != "" {
 			if u := httpclient.ParseAddress(d, root, found, "external_url", external); u != nil {
@@ -197,18 +206,29 @@ func (p *parser) alerts(n *yaml.Node) {
 	}
 }
 
+func (p *parser) incidents(n *yaml.Node) {
+	if document.IsNull(document.Resolve(n)) {
+		return
+	}
+	c := &httpclient.Config{}
+	p.config.Incidents = c
+	if found := httpclient.Read(p.Parser, p.directory, n, "incidents", c, maintenanceTimeout, "", nil); document.Resolve(n).Kind == yaml.MappingNode && found["url"] == nil {
+		p.Errorf(n, "url is required")
+	}
+}
+
 func (p *parser) action(n *yaml.Node) Action {
 	if name := p.Peek(n, "name"); name != "" {
 		p.Context = fmt.Sprintf("action %q", name)
 	}
 	defer func() { p.Context = "" }()
 	a := Action{Runs: defaultRuns, DryRun: p.dryRun, Directory: p.directory}
-	var when, command, request *yaml.Node
+	var when, command, request, hours *yaml.Node
 	wait, reset, timeout, pending := document.Duration(defaultWait), document.Duration(defaultReset), document.Duration(defaultTimeout), document.Duration(0)
 	trial := false
 	found := p.Fields(n, "action", map[string]any{
 		"name": &a.Name, "title": &a.Title, "when": &when, "for": &pending, "command": &command, "timeout": &timeout, "request": &request,
-		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "approval": &a.Approval, "dry_run": &trial,
+		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "approval": &a.Approval, "hours": &hours, "during_maintenance": &a.DuringMaintenance, "dry_run": &trial,
 	})
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return a
@@ -233,6 +253,12 @@ func (p *parser) action(n *yaml.Node) Action {
 	}
 	if a.Timeout <= 0 || a.Timeout > maxTimeout {
 		p.Errorf(found["timeout"], "timeout must be positive, and 1h at most")
+	}
+	if a.Hours = alertmanager.TimeIntervals(p.Parser, hours, "hours"); found["hours"] != nil && len(a.Hours) == 0 {
+		p.Errorf(found["hours"], "hours must have at least one time interval")
+	}
+	if a.DuringMaintenance && p.config.Incidents == nil {
+		p.Errorf(found["during_maintenance"], "during_maintenance needs incidents: without a ba-incident, there is no maintenance")
 	}
 	items := p.Items(when, "when")
 	if len(items) == 0 {

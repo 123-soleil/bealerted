@@ -598,6 +598,14 @@ actions:
       bearer_token_file: token.txt # or the other settings of a server of ba-dashboard
       body: '{"replicas": 5}' # optional
     approval: true # someone must agree before each run
+    hours: # optional: when it can run, as the time_intervals of Alertmanager
+      - weekdays: [monday:friday]
+        times: [{ start_time: "20:00", end_time: "24:00" }, { start_time: "00:00", end_time: "06:00" }]
+        location: Europe/Paris # UTC by default
+    during_maintenance: false # true to run even during a maintenance of ba-incident
+incidents: # optional: a ba-incident, whose maintenances hold the actions about the same labels
+  url: http://localhost:8883
+  basic_auth: { username: actions, password_file: incident.txt } # an account of ba-incident; viewer is enough
 refresh_interval: 15s # how often the conditions are evaluated, by default
 alerts: # optional: about the actions that need someone
   level: high # by default, or none for no alert

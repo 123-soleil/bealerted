@@ -335,42 +335,49 @@ func (p *parser) readTimeIntervals(what string, taken, own map[string]bool) {
 			p.result.Replaced = append(p.result.Replaced, fmt.Sprintf("time interval %q", name))
 			continue
 		}
-		list := []timeinterval.TimeInterval{}
-		for _, n := range p.Items(intervals, "time_intervals") {
-			var (
-				interval timeinterval.TimeInterval
-				times    *yaml.Node
-			)
-			p.Fields(n, "time_intervals", map[string]any{
-				"times":         &times,
-				"weekdays":      &interval.Weekdays,
-				"days_of_month": &interval.DaysOfMonth,
-				"months":        &interval.Months,
-				"years":         &interval.Years,
-				"location":      &interval.Location,
-			})
-			for _, n := range p.Items(times, "times") {
-				var (
-					r          timeinterval.TimeRange
-					start, end string
-				)
-				before := p.Count()
-				p.Fields(n, "times", map[string]any{"start_time": &start, "end_time": &end})
-				if p.Count() > before {
-					continue
-				}
-				if err := n.Decode(&r); err != nil {
-					p.FieldError(n, "times", err)
-				}
-				interval.Times = append(interval.Times, r)
-			}
-			list = append(list, interval)
-		}
+		list := TimeIntervals(p.Parser, intervals, "time_intervals")
 		if p.result.TimeIntervals == nil {
 			p.result.TimeIntervals = map[string][]timeinterval.TimeInterval{}
 		}
 		p.result.TimeIntervals[name] = list
 	}
+}
+
+// TimeIntervals reads a list of time intervals, in the format of Alertmanager. Without a location,
+// they are in UTC.
+func TimeIntervals(p *document.Parser, n *yaml.Node, what string) []timeinterval.TimeInterval {
+	list := []timeinterval.TimeInterval{}
+	for _, n := range p.Items(n, what) {
+		var (
+			interval timeinterval.TimeInterval
+			times    *yaml.Node
+		)
+		p.Fields(n, what, map[string]any{
+			"times":         &times,
+			"weekdays":      &interval.Weekdays,
+			"days_of_month": &interval.DaysOfMonth,
+			"months":        &interval.Months,
+			"years":         &interval.Years,
+			"location":      &interval.Location,
+		})
+		for _, n := range p.Items(times, "times") {
+			var (
+				r          timeinterval.TimeRange
+				start, end string
+			)
+			before := p.Count()
+			p.Fields(n, "times", map[string]any{"start_time": &start, "end_time": &end})
+			if p.Count() > before {
+				continue
+			}
+			if err := n.Decode(&r); err != nil {
+				p.FieldError(n, "times", err)
+			}
+			interval.Times = append(interval.Times, r)
+		}
+		list = append(list, interval)
+	}
+	return list
 }
 
 func (p *parser) inhibitRule(n *yaml.Node) InhibitRule {

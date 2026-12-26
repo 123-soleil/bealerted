@@ -71,6 +71,8 @@ const (
 	Stopped = "stopped"
 	// Asking waits for the agreement of someone.
 	Asking = "approval"
+	// Held has its conditions met, but it is not the moment.
+	Held = "held"
 )
 
 // View is what the page shows.
@@ -81,6 +83,8 @@ type View struct {
 	// alerts that they were sent.
 	Servers   []watch.ServerStatus `json:"servers"`
 	Receivers []watch.Receiver     `json:"receivers"`
+	// Maintenances is null without a ba-incident.
+	Maintenances *Maintenances `json:"maintenances"`
 }
 
 // Status is an action.
@@ -90,8 +94,10 @@ type Status struct {
 	// Does tells what runs, without the arguments, which may be secrets.
 	Does   string `json:"does"`
 	DryRun bool   `json:"dryRun"`
-	// State is met, unmet, unknown, waiting, running or stopped.
-	State      string            `json:"state"`
+	// State is met, unmet, unknown, waiting, held, approval, running or stopped.
+	State string `json:"state"`
+	// Hold tells why the action does not run now, if the state is held.
+	Hold       string            `json:"hold,omitempty"`
 	Conditions []ConditionStatus `json:"conditions"`
 	// Runs is how many times it ran, of MaxRuns.
 	Runs    int `json:"runs"`
@@ -159,6 +165,8 @@ type entry struct {
 	// input is what the conditions found last, and request the run that waits for someone.
 	input   input
 	request *Approval
+	// hold is why it is not the moment, although the conditions are met.
+	hold hold
 	// answers are the last ones of the data sources, or nil before the first ones.
 	answers []asked
 	// blocked tells why the action cannot run at all.
@@ -170,10 +178,14 @@ type actions struct {
 	watcher *watch.Watcher
 	sender  *watch.Sender
 
-	mu       sync.Mutex
-	entries  []*entry
-	config   *Config
-	alerts   watch.State
+	mu      sync.Mutex
+	entries []*entry
+	config  *Config
+	alerts  watch.State
+	// planned are the maintenances of ba-incident.
+	planned planned
+	// silent is the last error of ba-incident, for the log.
+	silent   string
 	progress map[string]*progress
 	// totals counts the runs since the start, by action and result.
 	totals  map[[2]string]int
@@ -212,6 +224,8 @@ type clients struct {
 	// requests are those of the actions, by name.
 	requests map[string]*httpclient.Client
 	servers  []*watch.Source
+	// incidents is nil without a ba-incident.
+	incidents *httpclient.Client
 }
 
 func (c *Config) clients() (*clients, error) {
@@ -236,6 +250,13 @@ func (c *Config) clients() (*clients, error) {
 		source, err := watch.NewSource(server)
 		errs = append(errs, err)
 		all.servers = append(all.servers, source)
+	}
+	if c.Incidents != nil {
+		client, err := httpclient.New(*c.Incidents)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("incidents: %w", err))
+		}
+		all.incidents = client
 	}
 	return all, errors.Join(errs...)
 }
@@ -265,6 +286,9 @@ func (a *actions) Update(ctx context.Context, c *Config) error {
 	a.mu.Lock()
 	entries := a.entries
 	a.mu.Unlock()
+	if clients.incidents != nil {
+		a.loops.Go(func() { a.followMaintenances(ctx, clients.incidents, c.Refresh) })
+	}
 	for _, e := range entries {
 		a.loops.Go(func() { a.follow(ctx, e, clients.datasources, c.Refresh) })
 	}
@@ -352,6 +376,9 @@ func (a *actions) use(c *Config, clients *clients) {
 		}
 		entries[i], kept[action.Name] = e, e.progress
 	}
+	if a.config == nil || !reflect.DeepEqual(a.config.Incidents, c.Incidents) {
+		a.planned = planned{err: "ba-incident has not answered yet"}
+	}
 	a.entries, a.config, a.progress = entries, c, kept
 	if err := a.save(); err != nil {
 		a.Log.Error("the state is not saved", "error", err)
@@ -394,12 +421,15 @@ func (a *actions) decide(e *entry) {
 	now := time.Now()
 	e.conditions, e.state, e.input = e.action.evaluate(e.answers, a.alerts)
 	p := e.progress
+	before := e.hold
+	e.hold = hold{}
 	switch e.state {
 	case Met:
 		e.calmSince = time.Time{}
 		if e.metSince.IsZero() {
 			e.metSince = now
 		}
+		a.look(e, before, now)
 	case Unmet:
 		e.metSince, e.request = time.Time{}, nil
 		if e.calmSince.IsZero() {
@@ -428,7 +458,7 @@ func (a *actions) decide(e *entry) {
 // ready tells whether everything but someone allows a run.
 func (e *entry) ready(now time.Time) bool {
 	p := e.progress
-	return e.state == Met && !p.running() && !p.Refused && p.Runs < e.action.Runs && !now.Before(e.nextAt())
+	return e.state == Met && !p.running() && !p.Refused && p.Runs < e.action.Runs && e.hold.reason == "" && !now.Before(e.nextAt())
 }
 
 // nextAt is when the action can run, if its conditions are met and remain so.
@@ -576,6 +606,8 @@ func (e *entry) status(now time.Time) Status {
 		one.State = Running
 	case e.state == Met && (p.Refused || p.Runs >= e.action.Runs):
 		one.State = Stopped
+	case e.state == Met && e.hold.reason != "":
+		one.State, one.Hold = Held, e.hold.reason
 	case e.state == Met && e.request != nil && e.ready(now):
 		one.State, one.Approval = Asking, e.waiting()
 	case e.state == Met:
@@ -590,6 +622,9 @@ func (e *entry) status(now time.Time) Status {
 func (a *actions) render() {
 	now := time.Now()
 	view := View{Version: a.Version, Actions: make([]Status, len(a.entries)), Servers: a.alerts.Servers, Receivers: a.sender.Receivers()}
+	if a.config != nil && a.config.Incidents != nil {
+		view.Maintenances = &Maintenances{a.planned.err}
+	}
 	for i, e := range a.entries {
 		view.Actions[i] = e.status(now)
 	}
@@ -656,7 +691,7 @@ func send(w http.ResponseWriter, r *http.Request, content []byte, etag string) {
 type metrics struct {
 	prometheus.Collector
 	*actions
-	met, used, limit, problem, waiting, total, received *prometheus.Desc
+	met, used, limit, problem, waiting, held, total, received, incidents *prometheus.Desc
 }
 
 // Metrics implements program.Service.
@@ -671,15 +706,17 @@ func (a *actions) Metrics(prefix string) prometheus.Collector {
 		desc("runs_limit", "Runs that are allowed until then.", "action"),
 		desc("needs_attention", "Whether the action did not work, and does not run again.", "action"),
 		desc("approval_waiting", "Whether a run waits for an approval.", "action"),
+		desc("held", "Whether the conditions are met but it is not the moment, such as outside the hours of the action.", "action"),
 		desc("runs_total", "Runs that ended since the start, by result.", "action", "result"),
 		desc("server_received", "Whether the server received the last alerts of ba-action.", "server"),
+		desc("incident_up", "Whether ba-incident gives its maintenances. Otherwise, no action runs, unless it has during_maintenance."),
 	}
 }
 
 // Describe implements prometheus.Collector.
 func (m metrics) Describe(descs chan<- *prometheus.Desc) {
 	m.Collector.Describe(descs)
-	for _, desc := range []*prometheus.Desc{m.met, m.used, m.limit, m.problem, m.waiting, m.total, m.received} {
+	for _, desc := range []*prometheus.Desc{m.met, m.used, m.limit, m.problem, m.waiting, m.held, m.total, m.received, m.incidents} {
 		descs <- desc
 	}
 }
@@ -703,6 +740,9 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.config != nil && m.config.Incidents != nil {
+		gauge(m.incidents, is(m.planned.err == ""))
+	}
 	for _, e := range m.entries {
 		name := e.action.Name
 		if e.state != Unsure {
@@ -712,6 +752,7 @@ func (m metrics) Collect(values chan<- prometheus.Metric) {
 		gauge(m.limit, float64(e.action.Runs), name)
 		text, _ := e.problem(time.Now())
 		gauge(m.problem, is(text != ""), name)
+		gauge(m.held, is(e.hold.reason != ""), name)
 		if e.action.Approval {
 			gauge(m.waiting, is(e.request != nil), name)
 		}
