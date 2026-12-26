@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptrace"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,6 +113,7 @@ type incidents struct {
 
 	mu     sync.Mutex
 	client *httpclient.Client
+	config *Incidents
 	view   *IncidentsView
 	// turn orders the reads: the answer of an older one must not replace a newer one.
 	turn, shown uint64
@@ -128,10 +130,14 @@ func (f *incidents) update(ctx context.Context, c *Incidents, interval time.Dura
 		f.loop.Wait()
 	}
 	f.mu.Lock()
-	f.client, f.view = client, nil
-	if c != nil {
-		f.view = &IncidentsView{ExternalURL: c.External, Open: []OpenIncident{}}
+	// A reload during an outage says nothing about the open incidents.
+	if !reflect.DeepEqual(f.config, c) {
+		f.view = nil
+		if c != nil {
+			f.view = &IncidentsView{ExternalURL: c.External, Open: []OpenIncident{}}
+		}
 	}
+	f.config, f.client = c, client
 	f.mu.Unlock()
 	f.changed()
 	ctx, f.stop = context.WithCancel(ctx)
