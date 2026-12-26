@@ -472,7 +472,7 @@ func TestDashboardWeb(t *testing.T) {
 			todo = append(todo, found[1])
 		}
 	}
-	if len(seen) != 10 {
+	if len(seen) != 11 {
 		t.Errorf("files = %v", seen)
 	}
 }
@@ -516,6 +516,9 @@ servers:
 	}
 
 	one := "servers: [{name: a, url: 'http://a'}]\n"
+	if code, _, stderr := check(one + "read_only: true\nactions: [{name: b, url: 'http://b'}]"); code != 0 { // They are only shown.
+		t.Errorf("read-only: code %d: %s", code, stderr)
+	}
 	for content, want := range map[string]string{
 		"":                                "the configuration is empty",
 		"servers: []":                     "servers must have at least one server",
@@ -533,13 +536,20 @@ servers:
 		"servers: [{name: a, url: 'http://a'}, {name: a, url: 'http://b'}]":           `server "a" is defined twice`,
 		"servers: [{name: a, url: 'http://a', bearer_token: hidden, basic_auth: {}}]": "basic_auth",
 		"servers: [{name: a, url: 'http://a', color: red}]":                           `unknown field "color" in server`,
-		"servers: [a]":                                  "server must be a mapping",
-		one + "refresh_interval: 100ms":                 "refresh_interval must be at least 1s",
-		one + "group_by: [a, a]":                        "group_by must have different names",
-		one + "web: {listen: ''}":                       "web needs listen or socket",
-		one + "web: {allowed_hosts: ['*']}":             "invalid host",
-		one + "web: {basic_auth_users: {alex: hidden}}": "must be a bcrypt hash",
-		one + "rules: []":                               `unknown field "rules"`,
+		"servers: [a]":                                         "server must be a mapping",
+		one + "refresh_interval: 100ms":                        "refresh_interval must be at least 1s",
+		one + "group_by: [a, a]":                               "group_by must have different names",
+		one + "web: {listen: ''}":                              "web needs listen or socket",
+		one + "web: {allowed_hosts: ['*']}":                    "invalid host",
+		one + "web: {basic_auth_users: {alex: hidden}}":        "must be a bcrypt hash",
+		one + "actions: a":                                     "actions must be a list",
+		one + "actions: [{url: 'http://b'}]":                   "name is required",
+		one + "actions: [{name: b}]":                           "url is required",
+		one + "actions: [{name: b, url: 'http://hidden:x@b'}]": "must not hold credentials",
+		one + "actions: [{name: b, url: 'http://b'}, {name: b, url: 'http://c'}]":                `ba-action "b" is defined twice`,
+		one + "read_only: true\nactions: [{name: b, url: 'https://b', tls: {ca_file: missing}}]": `ba-action "b": open `,
+		one + "actions: [{name: b, url: 'http://b'}]":                                            "actions needs accounts, or basic_auth_users in web",
+		one + "rules: []": `unknown field "rules"`,
 	} {
 		code, stdout, stderr := check(content)
 		if code != 1 || stdout != "" || !strings.Contains(stderr, want) || strings.Contains(stderr, "hidden") {

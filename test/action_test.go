@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bealerted/bealerted/internal/action"
+	"github.com/bealerted/bealerted/internal/approval"
 )
 
 // site is a server with alerts, that also receives some, a data source and the target of requests.
@@ -533,7 +534,7 @@ func TestActionApproval(t *testing.T) {
 	})
 	b.waitMetric(`ba_action_approval_waiting{action="a"} 1`)
 	time.Sleep(1200 * time.Millisecond) // It remains the same one, and nothing runs.
-	if got := b.actions()["a"].Approval; got == nil || *got != *first || runs() != 0 {
+	if got := b.actions()["a"].Approval; got == nil || got.ID != first.ID || !got.Since.Equal(first.Since) || len(got.Alerts) != 1 || got.Alerts[0]["instance"] != "node-1" || len(got.Reasons) != 1 || runs() != 0 {
 		t.Errorf("%d runs, %v", runs(), got)
 	}
 
@@ -611,6 +612,92 @@ func TestActionApproval(t *testing.T) {
 	b.reload()
 	if got := b.waitAction("a", "waiting 1/2 trial"); got.History[0].Detail != "it would wait for an approval" || runs() != 1 {
 		t.Errorf("trial: %+v", got)
+	}
+}
+
+func TestDashboardApprovals(t *testing.T) {
+	s := newSite(t, stuck)
+	path, runs := script(t, "")
+	users := func(names ...string) string {
+		var all []string
+		for _, one := range names {
+			name, role, _ := strings.Cut(one, " ")
+			all = append(all, fmt.Sprintf("{name: %s, password_hash: %q, role: %s}", name, hashed(t, "one"), role))
+		}
+		return "accounts: {users: [" + strings.Join(all, ", ") + "]}\n"
+	}
+	acting := startAction(t, users("board editor", "reader viewer")+s.config(`  - {name: a, title: Restart it, approval: true, runs: 3, wait: 1s, when: [{matchers: [alertname=QueueStuck]}], command: [`+path+"]}\n"))
+	acting.user, acting.passwd = "board", "one"
+	fake := newProjects(t, map[string]string{"/": "{}"})
+	config := func(account, more string) string {
+		return users("ann editor", "bob viewer") + more + fmt.Sprintf("servers: [{name: main, url: %q}]\nactions:\n  - {name: web-1, url: %q, basic_auth: {username: %s, password: one}}\n  - {name: gone, url: %q}\n", s.URL, acting.url, account, fake.URL)
+	}
+	b := startBoard(t, config("board", ""))
+	b.user, b.passwd = "ann", "one"
+	waiting := func() []approval.Waiting { return b.page().Actions.Waiting }
+	waitFor(t, "the run", func() bool { return len(waiting()) == 1 })
+	one := waiting()[0]
+	if one.Server != "web-1" || one.Title != "Restart it" || one.Does != "act.sh" || one.Alerts[0]["instance"] != "node-1" || strings.Join(one.Reasons, "") != `alertname="QueueStuck": QueueStuck (node-1)` || one.Since.IsZero() {
+		t.Errorf("waiting: %+v", one)
+	}
+	if got := fmt.Sprint(b.page().Actions.Servers); got != "[{web-1 } {gone it does not answer like ba-action: check its address}]" {
+		t.Errorf("servers: %s", got)
+	}
+	answer := func(server, id string, approve bool) string {
+		status, text := b.post("approvals", fmt.Sprintf(`{"server":%q,"id":%q,"approve":%t}`, server, id, approve))
+		return fmt.Sprintf("%d %s", status, text)
+	}
+	for got, want := range map[string]string{
+		answer("x", one.ID, true):      `400 "unknown ba-action"`,
+		answer("web-1", "", true):      `400 "invalid request: id is required"`,
+		answer("web-1", "other", true): `502 "this run no longer waits: someone answered, or its conditions are no longer met"`,
+		answer("gone", one.ID, true):   `502 "it does not answer like ba-action: check its address"`,
+	} {
+		if got != want {
+			t.Errorf("%s, want %s", got, want)
+		}
+	}
+	b.user = "bob"
+	if got := answer("web-1", one.ID, true); got != `403 "your account can only read"` || runs() != 0 {
+		t.Errorf("a viewer: %s", got)
+	}
+	b.user = "ann"
+	if got := answer("web-1", one.ID, true); got != "200 {}" {
+		t.Errorf("approval: %s", got)
+	}
+	if left := waiting(); len(left) == 1 && left[0].ID == one.ID { // The page is up to date before the answer.
+		t.Errorf("still there: %+v", left)
+	}
+	waitFor(t, "the next one", func() bool { return len(waiting()) == 1 })
+	if got := acting.actions()["a"]; runs() != 1 || got.History[0].By != "ann, through board" {
+		t.Errorf("%d runs: %+v", runs(), got)
+	}
+	if got := answer("web-1", waiting()[0].ID, false); got != "200 {}" || len(waiting()) != 0 {
+		t.Errorf("refusal: %s", got)
+	}
+	if got := acting.actions()["a"]; got.History[0].Result != "refused" || got.History[0].By != "ann, through board" {
+		t.Errorf("refused: %+v", got)
+	}
+
+	// The account of ba-dashboard must be allowed to approve too.
+	acting.configure(users("board editor", "reader viewer") + s.config(`  - {name: a, title: Other, approval: true, when: [{query: up}], command: [`+path+"]}\n"))
+	b.configure(config("reader", ""))
+	b.reload()
+	waitFor(t, "another one", func() bool { all := waiting(); return len(all) == 1 && all[0].Title == "Other" })
+	if got := answer("web-1", waiting()[0].ID, true); got != `502 "ba-action refuses the account of this program: it needs the role editor"` {
+		t.Errorf("a viewer of ba-action: %s", got)
+	}
+	b.configure(config("board", "read_only: true\n"))
+	b.reload()
+	if got := answer("web-1", waiting()[0].ID, true); got != `403 "this ba-dashboard is read-only"` || runs() != 1 {
+		t.Errorf("read-only: %s", got)
+	}
+	acting.stop()
+	waitFor(t, "the outage", func() bool {
+		return len(waiting()) == 0 && strings.Contains(b.page().Actions.Servers[0].Error, "connection refused")
+	})
+	if strings.Contains(b.logs.String(), "password") {
+		t.Errorf("logs: %s", b.logs)
 	}
 }
 

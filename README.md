@@ -81,13 +81,17 @@ servers:
     basic_auth: { username: dashboard, password_file: password.txt }
 refresh_interval: 15s
 group_by: [alertname] # the labels that make a card
-read_only: false # true refuses to change the silences
+read_only: false # true refuses to change the silences, and to approve anything
+actions: # optional: the ba-action whose runs can be approved here; it needs accounts
+  - name: main
+    url: http://localhost:8886
+    basic_auth: { username: dashboard, password_file: action.txt } # an account of ba-action, with the role editor
 accounts: # optional: who can log in
   session_duration: 7d
   users:
     - name: alice
       password_hash: HASH_OF_ALICE # htpasswd -nBC 10 alice
-      role: editor # changes the silences; a viewer, the default, only reads
+      role: editor # changes the silences, and approves; a viewer, the default, only reads
 web:
   listen: localhost:8881
 ```
@@ -115,6 +119,9 @@ In the image, the file has the same path, and needs `listen: ":8881"`: see the
 - A silence is created, changed or ended on one or several servers at once. The page tells which one
   refused, and only asks this one again. If the page has accounts or passwords, the author is the person who is
   logged in.
+- With `actions`, the runs of `ba-action` that wait for an approval are above the alerts, with a button to
+  approve and another to refuse, for the users with the role `editor`. `ba-action` writes who did it, such as
+  `alice, through dashboard`. If it does not answer, the page says it, and the rest works as before.
 - With `accounts`, the page has a form to log in, and a button to log out. The sessions are only in
   memory: a restart asks to log in again. Programs, such as the Prometheus that reads `/metrics`,
   send the name and the password of an account with HTTP basic authentication. Use HTTPS, here or on
@@ -607,7 +614,8 @@ ba-action run --config ba-action.yml # then open http://localhost:8886
 - An action never runs without end. After `runs` runs, it waits until its conditions have not been
   met for `reset_after`, even if they come and go. If the last run failed, or if the conditions are still met
   after `wait`, bealerted receives the alert `ActionFailed`, with the label `action`. This alert never starts an action.
-- With `approval`, the action waits for a user with the role `editor`, who approves or refuses on the page. bealerted receives the
+- With `approval`, the action waits for a user with the role `editor`, who approves or refuses on the page, or on
+  the one of `ba-dashboard`. bealerted receives the
   alert `ActionToApprove` until then. The conditions must still be met at this time. After a refusal, the action does not
   ask again until its conditions have not been met for `reset_after`.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.

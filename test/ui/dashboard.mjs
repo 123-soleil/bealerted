@@ -377,6 +377,70 @@ try {
       // The browser reports each answer 401.
       page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p)))
     },
+    async 'actions: approve, refuse, an outage'() {
+      const [port, acting] = [await freePort(), await freePort()]
+      const ran = path.join(directory, 'ran')
+      file('act.sh', `#!/bin/sh\necho run >> ${ran}\n`)
+      fs.chmodSync(path.join(directory, 'act.sh'), 0o755)
+      const one = (name, title, alertname) => `  - {name: ${name}, title: ${JSON.stringify(title)}, approval: true, wait: 1h, when: [{matchers: [alertname=${alertname}]}], command: [${path.join(directory, 'act.sh')}, hidden-argument]}\n`
+      await start('action', 'ba-action', acting, '--config', file('ba-action.yml', `servers: [{name: paris, url: "http://127.0.0.1:${paris}"}]
+refresh_interval: 1s
+accounts: {users: [{name: board, password_hash: "${hash}", role: editor}]}
+actions:
+${one('restart', 'Restart the worker', 'QueueStuck')}${one('strange', attack, 'Strange')}web: {listen: "127.0.0.1:${acting}"}
+`))
+      await start('approvals', 'ba-dashboard', port, '--config', file('approvals.yml', servers('').replace(`127.0.0.1:${board}`, `127.0.0.1:${port}`) + `accounts:
+  users:
+    - {name: alice, password_hash: "${hash}", role: editor}
+    - {name: bob, password_hash: "${hash}"}
+actions: [{name: main, url: "http://127.0.0.1:${acting}", basic_auth: {username: board, password: secret}}]
+`))
+      const logIn = async name => {
+        await has('Password')
+        await fill('Name', name, 'dialog')
+        await fill('Password', 'secret', 'dialog')
+        await click('Log in', 'dialog')
+      }
+      const count = n => page.until(`document.querySelectorAll('.approval').length === ${n}`)
+      const press = name => page.js(`document.querySelector(${JSON.stringify(`[aria-label="${name}"]`)}).click()`)
+      await page.go(`http://127.0.0.1:${port}/`)
+      await logIn('bob')
+      await count(2)
+      await has('Restart the worker')
+      await has(attack) // As a text.
+      await hasNot('hidden-argument')
+      assert.equal(await page.js(`document.querySelectorAll('.approval button').length`), 0) // Bob only reads.
+      await click('Log out', '#controls')
+      await logIn('alice')
+      await page.until(`document.querySelectorAll('.approval .actions button').length === 4`)
+      await shot('approvals')
+      await page.size(375, 700)
+      assert(await page.js('document.documentElement.scrollWidth <= innerWidth'))
+      await shot('approvals-narrow')
+      await page.size(1400, 900)
+      await press('Approve Restart the worker')
+      await has('Run Restart the worker?')
+      await click('Cancel', 'dialog')
+      await sleep(300)
+      assert.equal(fs.existsSync(ran), false)
+      await press('Approve Restart the worker')
+      await click('Run', 'dialog')
+      await has('Restart the worker is approved.')
+      await count(1)
+      await press('Refuse ' + attack.replaceAll('"', '\\"'))
+      await click('Refuse', 'dialog')
+      await count(0)
+      for (let i = 0; i < 100 && !fs.existsSync(ran); i++) await sleep(50)
+      assert.equal(fs.readFileSync(ran, 'utf8'), 'run\n')
+      const known = await (await fetch(`http://127.0.0.1:${acting}/api/ba-action/v1/actions`, { headers: { Authorization: 'Basic ' + btoa('board:secret') } })).json()
+      assert.deepEqual(known.actions.map(a => a.history[0].by), ['alice, through board', 'alice, through board'])
+      await page.until(`!document.body.innerText.includes('ActionToApprove')`) // It tells bealerted that they are over.
+      children.action.kill()
+      await has('The ba-action main does not answer.')
+      await has('QueueStuck') // The alerts do not need it.
+      children.approvals.kill()
+      page.problems.splice(0, page.problems.length, ...page.problems.filter(p => !/401|NetworkError|can.t establish/.test(p)))
+    },
     async 'ba-dashboard stops'() {
       await visit('')
       await has('12 alerts')

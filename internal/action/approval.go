@@ -26,6 +26,9 @@ type Approval struct {
 	// what it did not show.
 	ID    string    `json:"id"`
 	Since time.Time `json:"since"`
+	// Reasons are what the conditions find now, and Alerts the labels of the alerts among them.
+	Reasons []string            `json:"reasons"`
+	Alerts  []map[string]string `json:"alerts"`
 }
 
 // Answer is what someone decides.
@@ -140,6 +143,16 @@ func (e *entry) approvalNotice(c *Config) watch.Finding {
 	}
 	return watch.Finding{Known: true, Notice: c.notice(approvalName, e, e.action.Title+" waits for an approval",
 		"It would run "+e.action.does()+". "+strings.Join(reasons(e.conditions), "; "))}
+}
+
+// waiting returns the run that waits, with what the conditions find now. The lock must be held.
+func (e *entry) waiting() *Approval {
+	one := *e.request
+	one.Reasons, one.Alerts = reasons(e.conditions), []map[string]string{}
+	for _, alert := range e.input.Alerts {
+		one.Alerts = append(one.Alerts, alert.Labels)
+	}
+	return &one
 }
 
 // notice writes an alert about an action.

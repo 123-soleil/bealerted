@@ -1,12 +1,14 @@
 package dashboard
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/bealerted/bealerted/internal/accounts"
+	"github.com/bealerted/bealerted/internal/approval"
 	"github.com/bealerted/bealerted/internal/document"
 	"github.com/bealerted/bealerted/internal/program"
 	"github.com/bealerted/bealerted/internal/watch"
@@ -20,8 +22,10 @@ type Config struct {
 	watch.Config
 	// GroupBy has the labels that make a card, unless someone chooses others on the page.
 	GroupBy []string
-	// ReadOnly refuses to change the silences.
+	// ReadOnly refuses to change the silences, and to approve anything.
 	ReadOnly bool
+	// Actions are the ba-action whose runs can be approved on the page. There may be none.
+	Actions []approval.Server
 	// Users can log in. It is nil without accounts.
 	Users *accounts.Config
 	Web   webconfig.Section
@@ -36,18 +40,30 @@ func (c *Config) Accounts() *accounts.Config { return c.Users }
 // Summary implements program.Config.
 func (c *Config) Summary() string { return fmt.Sprintf("servers: %d", len(c.Servers)) }
 
+// NeedsUsers implements program.Guarded: otherwise, anyone who can open the page could approve.
+func (c *Config) NeedsUsers() error {
+	if len(c.Actions) > 0 && !c.ReadOnly {
+		return errors.New("actions needs accounts, or basic_auth_users in web: otherwise anyone could approve. With read_only, they are only shown")
+	}
+	return nil
+}
+
+// Check implements program.Config.
+func (c *Config) Check() error { return errors.Join(c.Config.Check(), approval.Check(c.Actions)) }
+
 // Load reads a configuration file.
 func Load(path string) (*Config, error) {
 	c := &Config{}
 	return c, program.ReadFile(path, func(p *document.Parser, directory string, root *yaml.Node) {
-		var groupBy, users, section *yaml.Node
+		var groupBy, actions, users, section *yaml.Node
 		watched := watch.NewSettings()
-		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "accounts": &users, "web": &section}
+		fields := map[string]any{"group_by": &groupBy, "read_only": &c.ReadOnly, "actions": &actions, "accounts": &users, "web": &section}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
 		found := p.Fields(root, "configuration", fields)
 		c.Web = program.WebSection(p, directory, section, defaultListen)
 		c.Users = accounts.Parse(p, users)
+		c.Actions = approval.Parse(p, directory, actions)
 		c.GroupBy = watch.GroupBy(p, groupBy)
 		c.Config = watched.Read(p, directory, root, found, before)
 	})
