@@ -85,12 +85,18 @@ func (r *Rule) apply(b *labels.Builder) (keep bool) {
 			b.Set(r.config.TargetLabel, changed)
 		}
 	case labelMapAll:
+		// A destination may itself be a source. Remove all the old names
+		// before setting the new ones so a later deletion cannot undo a rename.
+		var renamed []labels.Label
 		b.Labels().Range(func(l labels.Label) {
 			if name := r.pattern.ReplaceAllString(l.Name, r.config.Replacement); name != l.Name && model.UTF8Validation.IsValidLabelName(name) {
 				b.Del(l.Name)
-				b.Set(name, l.Value)
+				renamed = append(renamed, labels.Label{Name: name, Value: l.Value})
 			}
 		})
+		for _, l := range renamed {
+			b.Set(l.Name, l.Value)
+		}
 	case keepIfEqual:
 		return equal(values)
 	case dropIfEqual:

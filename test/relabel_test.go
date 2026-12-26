@@ -386,3 +386,11 @@ func TestRelabelReload(t *testing.T) {
 		t.Errorf("sent %s", text)
 	}
 }
+
+func TestRelabelOverlappingNames(t *testing.T) {
+	rules := relabelRules(t, "- {action: labelmap_all, regex: '^', replacement: 'x_'}")
+	got := rules.Apply(map[string]string{"a": "one", "x_a": "two"})
+	if !maps.Equal(got, map[string]string{"x_a": "one", "x_x_a": "two"}) {
+		t.Errorf("renamed labels = %v", got)
+	}
+}

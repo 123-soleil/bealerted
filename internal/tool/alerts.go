@@ -19,6 +19,7 @@ type receiver struct {
 
 // listedAlert is an alert as the server gives it.
 type listedAlert struct {
+	sortKey      string
 	Labels       map[string]string `json:"labels"`
 	Annotations  map[string]string `json:"annotations"`
 	StartsAt     time.Time         `json:"startsAt"`
@@ -33,6 +34,14 @@ type listedAlert struct {
 		InhibitedBy []string `json:"inhibitedBy"`
 		MutedBy     []string `json:"mutedBy"`
 	} `json:"status"`
+}
+
+// Only alerts with the same name need their full label text for sorting.
+func (a *listedAlert) labelKey() string {
+	if a.sortKey == "" {
+		a.sortKey = labelText(a.Labels)
+	}
+	return a.sortKey
 }
 
 func (a *listedAlert) state() string {
@@ -81,13 +90,14 @@ func listAlerts(ctx context.Context, c *call) (int, bool) {
 			}
 		}
 	}
-	list := slices.SortedFunc(maps.Values(found), func(a, b *listedAlert) int {
+	list := slices.Collect(maps.Values(found))
+	list = slices.DeleteFunc(list, func(a *listedAlert) bool { return *state != "" && a.state() != *state })
+	slices.SortFunc(list, func(a, b *listedAlert) int {
 		if order := strings.Compare(a.Labels["alertname"], b.Labels["alertname"]); order != 0 {
 			return order
 		}
-		return strings.Compare(labelText(a.Labels), labelText(b.Labels))
+		return strings.Compare(a.labelKey(), b.labelKey())
 	})
-	list = slices.DeleteFunc(list, func(a *listedAlert) bool { return *state != "" && a.state() != *state })
 	if *output == "json" {
 		return c.json(append([]*listedAlert{}, list...))
 	}

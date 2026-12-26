@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -495,6 +496,26 @@ func TestToolConnection(t *testing.T) {
 		}
 		if code != tt.code || !strings.Contains(stderr, tt.want) || strings.Contains(stdout+stderr, "hidden-password") || strings.Contains(stderr, "\x1b") {
 			t.Errorf("%s: code %d, want %d %q:\n%s", tt.args, code, tt.code, tt.want, stderr)
+		}
+	}
+}
+
+func BenchmarkToolAlerts(b *testing.B) {
+	var alerts []map[string]any
+	for i := range 1000 {
+		id := strconv.Itoa(i)
+		alerts = append(alerts, map[string]any{"fingerprint": id, "labels": map[string]string{"alertname": "Down", "host": id, "region": "west", "team": "db"}})
+	}
+	data, err := json.Marshal([]map[string]any{{"alerts": alerts}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(data) }))
+	b.Cleanup(server.Close)
+	b.ReportAllocs()
+	for b.Loop() {
+		if code, _, stderr := baTool("alerts", "--url", server.URL, "--output", "json"); code != 0 {
+			b.Fatal(stderr)
 		}
 	}
 }
