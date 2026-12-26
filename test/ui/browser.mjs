@@ -59,8 +59,8 @@ export async function open({ width = 1400, height = 900 } = {}) {
   return {
     problems, size, js,
     go: url => send('browsingContext.navigate', { context, url, wait: 'complete' }),
-    async until(expression) {
-      for (let i = 0; i < 150; i++) {
+    async until(expression, timeout = 7500) {
+      for (let elapsed = 0; elapsed < timeout; elapsed += 50) {
         if (await js(expression)) return
         await sleep(50)
       }
@@ -90,7 +90,7 @@ export function tools(page) {
     input.value = ${JSON.stringify(value)}
     input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   })()`)
-  const has = text => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`)
+  const has = (text, timeout) => page.until(`document.body.innerText.includes(${JSON.stringify(text)})`, timeout)
   const hasNot = text => page.until(`!document.body.innerText.includes(${JSON.stringify(text)})`)
   return { click, fill, has, hasNot }
 }

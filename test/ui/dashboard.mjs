@@ -232,8 +232,9 @@ try {
       await sleep(6500)
       assert.equal(await selected(), 'New')
       await has('14 alerts in 7 cards')
-      await sleep(6000)
-      await has('13 alerts in 6 cards')
+      // The 10s grace period begins when a 5s refresh notices the change.
+      // Allow another refresh if the timer fires just before the grace period ends.
+      await has('13 alerts in 6 cards', 17500)
     },
     async 'settings: theme and state of the servers'() {
       await click('', '#controls')
