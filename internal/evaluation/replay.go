@@ -131,11 +131,11 @@ func (r *replay) rule(ctx context.Context, rule *entry) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if err := r.push(ctx, series, log); err != nil {
-			return 0, err
-		}
 		for _, s := range series {
 			samples += len(s.Samples)
+		}
+		if err := r.push(ctx, series, log); err != nil {
+			return 0, err
 		}
 		evaluated += count
 		at = at.Add(time.Duration(count) * g.interval)
@@ -252,20 +252,30 @@ func checkComplete(results ...datasource.Result) error {
 // push writes series in requests of a reasonable size.
 func (r *replay) push(ctx context.Context, series []remotewrite.Series, log *slog.Logger) error {
 	for len(series) > 0 {
-		count, samples := 0, 0
-		for count < len(series) && (count == 0 || samples+len(series[count].Samples) <= maxPush) {
-			samples += len(series[count].Samples)
-			count++
+		var batch []remotewrite.Series
+		samples := 0
+		if len(series[0].Samples) > maxPush {
+			// A single series can exceed the limit when --max-points is large.
+			first := series[0]
+			first.Samples = first.Samples[:maxPush]
+			batch, samples = []remotewrite.Series{first}, maxPush
+			series[0].Samples = series[0].Samples[maxPush:]
+		} else {
+			count := 0
+			for count < len(series) && samples+len(series[count].Samples) <= maxPush {
+				samples += len(series[count].Samples)
+				count++
+			}
+			batch, series = series[:count], series[count:]
 		}
 		err := r.retry(ctx, func() (bool, error) {
-			err := r.writer.Push(ctx, series[:count])
+			err := r.writer.Push(ctx, batch)
 			return remotewrite.IsTemporary(err), err
 		})
 		if err != nil {
 			return err
 		}
 		log.Debug("samples written", "samples", samples)
-		series = series[count:]
 	}
 	return nil
 }

@@ -497,3 +497,30 @@ func TestCLIReplay(t *testing.T) {
 		t.Errorf("series = %s", all)
 	}
 }
+
+func TestReplayLongSeries(t *testing.T) {
+	const points = 10_001
+	values := make([][2]any, points)
+	for i := range values {
+		values[i] = [2]any{replayStart.Unix() + int64(i), "1"}
+	}
+	data, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := newPast(t, "200 "+`{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"host":"a"},"values":`+string(data)+`}]}}`)
+	storage := newStorage(t)
+	_, err = replayRules(t, pastConf("prometheus", server.URL, storage.URL), `groups: [{name: g, interval: 1s, rules: [{record: r, expr: a}]}]`,
+		evaluation.ReplayOptions{From: replayStart, To: replayStart.Add((points - 1) * time.Second), MaxPoints: points})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := storage.all()
+	if len(requests) != 2 || len(eachSample(requests[0])) != 10_000 || len(eachSample(requests[1])) != 1 {
+		t.Fatalf("want batches of 10000 and 1 samples, got %d requests", len(requests))
+	}
+	last := replayStart.Add((points - 1) * time.Second).Sub(evalTime).Milliseconds()
+	if got := eachSample(requests[1])[0]; got != fmt.Sprintf("r{host=a} 1@%d", last) {
+		t.Errorf("last sample = %s", got)
+	}
+}
