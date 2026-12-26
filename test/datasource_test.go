@@ -226,6 +226,25 @@ func TestDatasourceResult(t *testing.T) {
 	})
 }
 
+func TestDatasourceNullResults(t *testing.T) {
+	q := datasource.Query{Expr: "up", Time: evalTime, Interval: time.Minute}
+	for _, kind := range []string{"vector", "matrix"} {
+		for _, result := range []string{"null", "[]"} {
+			body := `{"status":"success","data":{"resultType":"` + kind + `","result":` + result + `}}`
+			c := newClient(t, datasource.Prometheus, answer(t, http.StatusOK, body), nil)
+			var err error
+			if kind == "vector" {
+				_, err = c.Query(t.Context(), q)
+			} else {
+				_, err = c.QueryRange(t.Context(), q, 2)
+			}
+			if (err != nil) != (result == "null") {
+				t.Errorf("%s result %s: %v", kind, result, err)
+			}
+		}
+	}
+}
+
 func TestDatasourceErrors(t *testing.T) {
 	vector := func(series string) string {
 		return `{"status":"success","data":{"resultType":"vector","result":[` + series + `]}}`

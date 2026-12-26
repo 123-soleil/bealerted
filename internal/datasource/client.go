@@ -139,6 +139,10 @@ func decode(body []byte) (response, error) {
 	if parsed.Status != "success" {
 		return parsed, fmt.Errorf("the query failed: status %q: %s", parsed.Status, parsed.Error)
 	}
+	// A missing result is not an empty series list: it cannot resolve alerts.
+	if string(parsed.Data.Result) == "null" {
+		return parsed, errors.New("invalid response: null query result")
+	}
 	return parsed, nil
 }
 
