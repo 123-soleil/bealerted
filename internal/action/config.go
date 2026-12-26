@@ -44,6 +44,8 @@ type Config struct {
 	watch.Config
 	Datasources []datasource.Config
 	Actions     []Action
+	// Limits are common to several actions.
+	Limits []Limit
 	// Incidents is the ba-incident whose maintenances hold the actions. It is nil without one.
 	Incidents *httpclient.Config
 	// Level is the one of the alert about an action that did not work, or an empty text without
@@ -81,10 +83,23 @@ type Action struct {
 	Approval bool
 	// Hours are when the action can run. Without any, it always can.
 	Hours []timeinterval.TimeInterval
+	// Limits are the names of those that the action shares with others.
+	Limits []string
 	// DuringMaintenance lets the action run during the maintenances of ba-incident.
 	DuringMaintenance bool
 	// DryRun only tells what would run.
 	DryRun bool
+}
+
+// Limit is common to the actions that have its name.
+type Limit struct {
+	// Name is unique.
+	Name string
+	// AtOnce is how many of the actions can run at the same time, or 0 without limit.
+	AtOnce int
+	// Runs is how many times they run together at most in Per, or 0 without limit.
+	Runs int
+	Per  time.Duration
 }
 
 // Condition is an alert that fires, or a query that finds something.
@@ -137,11 +152,11 @@ func Load(path string) (*Config, error) {
 			directory = full
 		}
 		p := &parser{Parser: d, directory: directory, config: c}
-		var actions, datasources, incidents, alerts, users, section *yaml.Node
+		var actions, datasources, limits, incidents, alerts, users, section *yaml.Node
 		var external string
 		watched := watch.NewSettings()
 		fields := map[string]any{
-			"actions": &actions, "datasources": &datasources, "incidents": &incidents, "alerts": &alerts, "dry_run": &p.dryRun, "external_url": &external, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
+			"actions": &actions, "datasources": &datasources, "limits": &limits, "incidents": &incidents, "alerts": &alerts, "dry_run": &p.dryRun, "external_url": &external, "storage_path": &c.StoragePath, "accounts": &users, "web": &section,
 		}
 		maps.Copy(fields, watched.Fields())
 		before := p.Count()
@@ -150,6 +165,7 @@ func Load(path string) (*Config, error) {
 		c.Users = accounts.Parse(d, users)
 		c.Config = watched.Read(d, directory, root, found, before)
 		c.Datasources = datasource.Section(d, directory, datasources)
+		p.limits(limits)
 		p.incidents(incidents)
 		p.alerts(alerts)
 		if external != "" {
@@ -206,6 +222,41 @@ func (p *parser) alerts(n *yaml.Node) {
 	}
 }
 
+func (p *parser) limits(n *yaml.Node) {
+	defer func() { p.Context = "" }()
+	for _, item := range p.Items(n, "limits") {
+		p.Context = ""
+		if name := p.Peek(item, "name"); name != "" {
+			p.Context = fmt.Sprintf("limit %q", name)
+		}
+		var l Limit
+		var per document.Duration
+		found := p.Fields(item, "limit", map[string]any{"name": &l.Name, "at_once": &l.AtOnce, "runs": &l.Runs, "per": &per})
+		if m := document.Resolve(item); m == nil || m.Kind != yaml.MappingNode {
+			continue
+		}
+		l.Per = time.Duration(per)
+		if p.Required(item, found, "name", l.Name) && slices.ContainsFunc(p.config.Limits, func(other Limit) bool { return other.Name == l.Name }) {
+			p.Errorf(item, "limit %q is defined twice", l.Name)
+		}
+		switch {
+		case found["at_once"] == nil && found["runs"] == nil:
+			p.Errorf(item, "a limit needs at_once, or runs and per")
+		case (found["runs"] == nil) != (found["per"] == nil):
+			p.Errorf(item, "runs and per go together")
+		}
+		for name, value := range map[string]int{"at_once": l.AtOnce, "runs": l.Runs} {
+			if found[name] != nil && value < 1 {
+				p.Errorf(found[name], "%s must be at least 1", name)
+			}
+		}
+		if found["per"] != nil && l.Per < time.Second {
+			p.Errorf(found["per"], "per must be at least 1s")
+		}
+		p.config.Limits = append(p.config.Limits, l)
+	}
+}
+
 func (p *parser) incidents(n *yaml.Node) {
 	if document.IsNull(document.Resolve(n)) {
 		return
@@ -223,12 +274,12 @@ func (p *parser) action(n *yaml.Node) Action {
 	}
 	defer func() { p.Context = "" }()
 	a := Action{Runs: defaultRuns, DryRun: p.dryRun, Directory: p.directory}
-	var when, command, request, hours *yaml.Node
+	var when, command, request, hours, limits *yaml.Node
 	wait, reset, timeout, pending := document.Duration(defaultWait), document.Duration(defaultReset), document.Duration(defaultTimeout), document.Duration(0)
 	trial := false
 	found := p.Fields(n, "action", map[string]any{
 		"name": &a.Name, "title": &a.Title, "when": &when, "for": &pending, "command": &command, "timeout": &timeout, "request": &request,
-		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "approval": &a.Approval, "hours": &hours, "during_maintenance": &a.DuringMaintenance, "dry_run": &trial,
+		"runs": &a.Runs, "wait": &wait, "reset_after": &reset, "approval": &a.Approval, "hours": &hours, "limits": &limits, "during_maintenance": &a.DuringMaintenance, "dry_run": &trial,
 	})
 	if m := document.Resolve(n); m == nil || m.Kind != yaml.MappingNode {
 		return a
@@ -256,6 +307,21 @@ func (p *parser) action(n *yaml.Node) Action {
 	}
 	if a.Hours = alertmanager.TimeIntervals(p.Parser, hours, "hours"); found["hours"] != nil && len(a.Hours) == 0 {
 		p.Errorf(found["hours"], "hours must have at least one time interval")
+	}
+	for _, item := range p.Items(limits, "limits") {
+		var name string
+		if err := item.Decode(&name); err != nil {
+			p.FieldError(item, "limits", err)
+			continue
+		}
+		switch {
+		case !slices.ContainsFunc(p.config.Limits, func(l Limit) bool { return l.Name == name }):
+			p.Errorf(item, "unknown limit %q", name)
+		case slices.Contains(a.Limits, name):
+			p.Errorf(item, "the limit %q is given twice", name)
+		default:
+			a.Limits = append(a.Limits, name)
+		}
 	}
 	if a.DuringMaintenance && p.config.Incidents == nil {
 		p.Errorf(found["during_maintenance"], "during_maintenance needs incidents: without a ba-incident, there is no maintenance")

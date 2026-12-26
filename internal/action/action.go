@@ -53,6 +53,8 @@ const apiPath = "/api/ba-action/v1/"
 const (
 	// stateFile is the name of the data in the storage.
 	stateFile = "actions"
+	// limitsFile has the runs that count in the limits.
+	limitsFile = "limits"
 	// maxHistory is how many runs of each action are kept.
 	maxHistory = 20
 )
@@ -187,6 +189,8 @@ type actions struct {
 	// silent is the last error of ba-incident, for the log.
 	silent   string
 	progress map[string]*progress
+	// used are the runs that count in each limit.
+	used map[string][]*use
 	// totals counts the runs since the start, by action and result.
 	totals  map[[2]string]int
 	content []byte
@@ -323,6 +327,10 @@ func (a *actions) open(c *Config) error {
 		return errors.Join(err, directory.Close())
 	}
 	now := time.Now()
+	used, err := readUsed(directory, now)
+	if err != nil {
+		return errors.Join(err, directory.Close())
+	}
 	for name, p := range known {
 		if p == nil {
 			delete(known, name)
@@ -335,7 +343,7 @@ func (a *actions) open(c *Config) error {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.progress, a.storage, a.storagePath = known, directory, c.StoragePath
+	a.progress, a.used, a.storage, a.storagePath = known, used, directory, c.StoragePath
 	return nil
 }
 
@@ -380,7 +388,7 @@ func (a *actions) use(c *Config, clients *clients) {
 		a.planned = planned{err: "ba-incident has not answered yet"}
 	}
 	a.entries, a.config, a.progress = entries, c, kept
-	if err := a.save(); err != nil {
+	if err := errors.Join(a.trim(time.Now()), a.save()); err != nil {
 		a.Log.Error("the state is not saved", "error", err)
 	}
 }
@@ -497,8 +505,13 @@ func (a *actions) start(e *entry, now time.Time, by string) {
 	if e.action.DryRun {
 		p.LastEnd = now
 	}
-	if err := a.save(); err != nil {
+	uses, err := a.take(e, now)
+	if err == nil {
+		err = a.save()
+	}
+	if err != nil {
 		*p = before
+		a.giveBack(uses)
 		if e.blocked == "" {
 			a.Log.Error("the action does not run: its state cannot be saved, and it could run again without end", "action", e.action.Name, "error", err)
 		}
@@ -526,7 +539,14 @@ func (a *actions) start(e *entry, now time.Time, by string) {
 		} else {
 			a.Log.Error("the action did not work", "action", action.Name, "result", end.result, "detail", end.detail)
 		}
-		if err := a.save(); err != nil { // It is still counted: only its end is missing.
+		var err error
+		for _, one := range uses {
+			one.EndedAt = p.LastEnd
+		}
+		if len(uses) > 0 {
+			err = a.storage.Write(limitsFile, p.LastEnd, a.used)
+		}
+		if err := errors.Join(err, a.save()); err != nil { // It is still counted: only its end is missing.
 			a.Log.Error("the state is not saved", "error", err)
 		}
 		a.render()
@@ -607,7 +627,7 @@ func (e *entry) status(now time.Time) Status {
 	case e.state == Met && (p.Refused || p.Runs >= e.action.Runs):
 		one.State = Stopped
 	case e.state == Met && e.hold.reason != "":
-		one.State, one.Hold = Held, e.hold.reason
+		one.State, one.Hold, one.NextAt = Held, e.hold.reason, e.hold.until
 	case e.state == Met && e.request != nil && e.ready(now):
 		one.State, one.Approval = Asking, e.waiting()
 	case e.state == Met:
