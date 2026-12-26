@@ -210,6 +210,8 @@ func TestDashboardIncidentLost(t *testing.T) {
 		case "proxy":
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = io.WriteString(w, "<html>")
+		case "negative":
+			_, _ = io.WriteString(w, `{"id":-1}`)
 		case "other":
 			_, _ = io.WriteString(w, `{}`)
 		case "saved":
@@ -222,7 +224,7 @@ func TestDashboardIncidentLost(t *testing.T) {
 	waitFor(t, "the first read", func() bool { return b.page().Incidents.Error == "" })
 	for i, test := range []struct{ mode, want string }{
 		{"lost", "nobody knows whether the incident is created"}, {"proxy", "nobody knows whether the incident is created"},
-		{"other", "nobody knows whether the incident is created"}, {"saved", "your change is saved, but"},
+		{"negative", "nobody knows whether the incident is created"}, {"other", "nobody knows whether the incident is created"}, {"saved", "your change is saved, but"},
 	} {
 		mode.Store(test.mode)
 		got := b.newIncident(dashboard.NewIncident{Title: "x", Alerts: []string{"a"}, CreatedBy: "alex"})
@@ -232,4 +234,24 @@ func TestDashboardIncidentLost(t *testing.T) {
 	}
 	mode.Store("old")
 	waitFor(t, "an old version", func() bool { return strings.Contains(b.page().Incidents.Error, "0.14.0 or later") })
+}
+
+func TestDashboardIncidentInvalid(t *testing.T) {
+	s := newSite(t, `{"alertname":"A"}`)
+	var invalid atomic.Bool
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if invalid.Load() {
+			_, _ = io.WriteString(w, `{"incidents":[null]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"incidents":[{"id":1,"title":"Slow","alerts":["a"]}]}`)
+	}))
+	t.Cleanup(fake.Close)
+	b := startBoard(t, fmt.Sprintf("servers: [{name: main, url: %q}]\nincidents: {url: %q}\n", s.URL, fake.URL))
+	waitFor(t, "the first incident", func() bool { return b.openIncidents() == "#1 Slow: 1" })
+	invalid.Store(true)
+	waitFor(t, "a malformed incident", func() bool { return b.page().Incidents.Error != "" || b.openIncidents() == "" })
+	if got := b.openIncidents(); got != "#1 Slow: 1" {
+		t.Errorf("after a malformed reply: %s", got)
+	}
 }

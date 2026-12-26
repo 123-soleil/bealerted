@@ -221,7 +221,12 @@ func readOpen(ctx context.Context, client *httpclient.Client) ([]OpenIncident, e
 	case json.Unmarshal(response.Body, &answer) != nil || answer.Incidents == nil:
 		return nil, errNoIncident
 	}
-	return slices.DeleteFunc(append([]OpenIncident{}, *answer.Incidents...), func(i OpenIncident) bool { return len(i.Alerts) == 0 }), nil
+	for _, one := range *answer.Incidents {
+		if one.ID <= 0 {
+			return nil, errNoIncident
+		}
+	}
+	return slices.DeleteFunc(*answer.Incidents, func(i OpenIncident) bool { return len(i.Alerts) == 0 }), nil
 }
 
 // refused returns the reason that ba-incident gives.
@@ -267,7 +272,7 @@ func (f *incidents) create(ctx context.Context, one NewIncident, person string) 
 		ID    int64
 		Error string
 	}
-	if json.Unmarshal(response.Body, &made) != nil || response.StatusCode == http.StatusOK && made.ID == 0 || response.StatusCode >= http.StatusInternalServerError && made.Error == "" {
+	if json.Unmarshal(response.Body, &made) != nil || response.StatusCode == http.StatusOK && made.ID <= 0 || response.StatusCode >= http.StatusInternalServerError && made.Error == "" {
 		return 0, fmt.Errorf("%w: %s", errLost, response.Status) // A proxy, not ba-incident.
 	}
 	if response.StatusCode != http.StatusOK {
