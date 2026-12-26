@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import { freePort, open, sleep, tools } from './browser.mjs'
+import { freePort, open, sleep, stop, tools } from './browser.mjs'
 
 const programs = path.resolve(process.argv[2] ?? 'bin')
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ba-dashboard-'))
@@ -258,7 +258,7 @@ try {
     async 'a server that stops: its alerts remain, and the page says it'() {
       await visit('')
       await has('13 alerts in 6 cards')
-      children.lyon.kill()
+      await stop(children.lyon)
       await has('lyon does not answer since')
       await has('13 alerts in 6 cards')
       await has('outdated') // Only the certificate: paris still has the queue.
@@ -343,8 +343,7 @@ try {
       // A restart ends the session: what is typed remains, once logged in again.
       await page.js(`document.querySelector('[aria-label="Silence QueueStuck"]').click()`)
       await fill('Comment', 'Typed before', 'dialog')
-      children.accounts.kill()
-      await sleep(300)
+      await stop(children.accounts)
       await run()
       await page.until('document.body.classList.contains("logged-out")')
       assert.equal(await page.js('getComputedStyle(document.getElementById("main")).visibility'), 'hidden')
@@ -460,8 +459,6 @@ actions: [{name: main, url: "http://127.0.0.1:${acting}", basic_auth: {username:
   }
   assert.deepEqual(page.problems, [], 'errors in the console')
 } finally {
-  Object.values(children).forEach(child => child.kill())
-  await page?.close()
-  await sleep(300)
+  await Promise.all([page?.close(), ...Object.values(children).map(stop)])
   fs.rmSync(directory, { recursive: true, force: true })
 }
