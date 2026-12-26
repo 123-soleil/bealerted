@@ -1,7 +1,6 @@
 package alertmanager
 
 import (
-	"errors"
 	htmltemplate "html/template"
 	"net/url"
 	"path/filepath"
@@ -19,8 +18,8 @@ import (
 
 // ownDefaults are the default texts of the channels that Alertmanager does not have.
 // They only use its templates and the functions of Go. The files can replace them.
-const ownDefaults = `
-{{- define "__bealerted_text" }}{{ if .Alerts.Firing }}Firing:
+const ownDefaults = runbookText + `
+{{- define "__bealerted_text" }}{{ template "__runbook" . }}{{ if .Alerts.Firing }}Firing:
 {{ template "__text_alert_list" .Alerts.Firing }}{{ end }}{{ if .Alerts.Resolved }}Resolved:
 {{ template "__text_alert_list" .Alerts.Resolved }}{{ end }}{{ end }}
 {{- define "googlechat.default.text" }}*{{ template "__subject" . }}*
@@ -44,7 +43,7 @@ const ownDefaults = `
 {{- define "feishu.default.color" }}{{ if eq .Status "firing" }}red{{ else }}green{{ end }}{{ end }}
 {{- define "line.default.message" }}{{ template "__bealerted_message" . }}{{ end }}
 {{- define "matrix.default.text" }}{{ template "__bealerted_message" . }}{{ end }}
-{{- define "matrix.default.html" }}<p><b>{{ template "__subject" . }}</b></p>
+{{- define "matrix.default.html" }}<p><b>{{ template "__subject" . }}</b></p>{{ template "__runbook_html" . }}
 {{- if .Alerts.Firing }}<p>Firing:</p><ul>{{ template "__bealerted_html_list" .Alerts.Firing }}</ul>{{ end }}
 {{- if .Alerts.Resolved }}<p>Resolved:</p><ul>{{ template "__bealerted_html_list" .Alerts.Resolved }}</ul>{{ end }}{{ end }}
 {{- define "nextcloudtalk.default.message" }}{{ template "__bealerted_message" . }}{{ end }}
@@ -85,15 +84,16 @@ func newTemplate(patterns []string) (*amtemplate.Template, *template.Template, e
 	)
 	t, err := amtemplate.FromGlobs(patterns, func(text *template.Template, html *htmltemplate.Template) {
 		root = text
-		_, textErr := text.Parse(ownDefaults)
-		_, htmlErr := html.Parse(ownDefaults)
-		defaultErr = errors.Join(textErr, htmlErr)
+		defaultErr = addOwn(text, html)
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	if defaultErr != nil {
 		return nil, nil, defaultErr
+	}
+	if err := addRunbookEmail(t, root); err != nil {
+		return nil, nil, err
 	}
 	// The library requires an address.
 	t.ExternalURL = &url.URL{}

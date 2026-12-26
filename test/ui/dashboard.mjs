@@ -127,6 +127,7 @@ try {
       const links = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
       assert.deepEqual(links.slice(0, 3), ['https://example.com/runbook', 'https://alerts.example.com/paris/#/alerts?filter=%7Balertname%3D%22HighLatency%22%2C+service%3D%22checkout%22%2C+severity%3D%22warning%22%2C+team%3D%22web%22%7D', 'https://example.com/source'])
       await has('Receivers: ops')
+      assert.equal(await page.js(`document.querySelector('.details .actions a.filled').href`), 'https://example.com/runbook')
       await shot('details')
       await click('team: web', '.details')
       await has('3 alerts in 3 cards')

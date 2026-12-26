@@ -31,6 +31,7 @@ import (
 	"github.com/bealerted/bealerted/internal/history"
 	"github.com/bealerted/bealerted/internal/inhibit"
 	"github.com/bealerted/bealerted/internal/notify"
+	"github.com/bealerted/bealerted/internal/recurring"
 	"github.com/bealerted/bealerted/internal/rules"
 	"github.com/bealerted/bealerted/internal/silence"
 	"github.com/bealerted/bealerted/internal/template"
@@ -91,6 +92,7 @@ type Service struct {
 	dispatcher *dispatch.Dispatcher
 	// silences and inhibitor mute alerts. They are nil without dispatcher, as the store.
 	silences  *silence.Store
+	recurring *recurring.Store
 	inhibitor *inhibit.Inhibitor
 	// persistence is nil without storage.
 	persistence *persistence
@@ -138,6 +140,7 @@ func New(options Options, log *slog.Logger) (*Service, error) {
 			return nil, err
 		}
 		s.silences = &silence.Store{}
+		s.recurring = recurring.NewStore(s.silences)
 		s.inhibitor = inhibit.New(files.routing.InhibitRules)
 		s.dispatcher = dispatch.New(files.routing, s.sender(s.channels), s.mutes, log)
 		s.store = alertstore.New(func(alerts []*alert.Alert) {
@@ -434,6 +437,7 @@ func (s *Service) Run(ctx context.Context, reload <-chan os.Signal, listeners ..
 		}
 		wg.Go(func() { s.store.Run(ctx) })
 		wg.Go(func() { s.silences.Run(ctx) })
+		wg.Go(func() { s.runRecurring(ctx) })
 	}
 	s.log.Info("started", "groups", len(s.status().Groups))
 	if s.engine != nil {

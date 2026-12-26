@@ -593,6 +593,7 @@ actions:
     runs: 2 # 1 by default: at most, until the conditions have not been met for reset_after
     wait: 10m # 5m by default: between two runs, and before the action is said to be useless
     reset_after: 2h # 1h by default
+    limits: [machines] # optional: the limits that it shares with other actions
   - name: scale
     when:
       - matchers: ['alertname="TooManyRequests"']
@@ -607,6 +608,11 @@ actions:
         times: [{ start_time: "20:00", end_time: "24:00" }, { start_time: "00:00", end_time: "06:00" }]
         location: Europe/Paris # UTC by default
     during_maintenance: false # true to run even during a maintenance of ba-incident
+limits: # optional: common to the actions that have their name
+  - name: machines
+    at_once: 1 # at the same time
+    runs: 3 # and at most 3 runs that ended less than 1h ago, all actions together
+    per: 1h
 incidents: # optional: a ba-incident, whose maintenances hold the actions about the same labels
   url: http://localhost:8883
   basic_auth: { username: actions, password_file: incident.txt } # an account of ba-incident; viewer is enough
@@ -684,6 +690,10 @@ CMD ["run", "--config", "/etc/ba-action/ba-action.yml"]
 - Outside its `hours`, and during a maintenance about the same labels, an action is `On hold`. If `ba-incident` does not
   answer, or if an alert or a series does not have a label of the maintenance, it waits too, in doubt. After the
   maintenance, `for` starts again. A run that waited for an approval is taken away, and asked again later.
+- An action whose limit is reached is `On hold`, and runs once the limit allows it, if its conditions are still met. The
+  runs are counted on the disk, so neither a restart nor the removal of an action forgets them. A trial
+  (`dry_run`) does not count for the other actions. A run ends with its command: one that asks a machine to restart
+  ends long before the machine is back, so use `runs: 1` and `per: 10m` rather than `at_once`.
 - `wait` must be long enough for the metrics and the alerts to show the effect of the action.
 - The runs are written in `ba-action-data`, next to the file (`storage_path`), before they start: an action
   that restarts the machine does not run in a loop. If the disk refuses, nothing runs.
@@ -776,6 +786,17 @@ ba-tool check --config bealerted.yml
 bealerted run --config bealerted.yml
 ```
 
+If you already use vmalert or Alertmanager, `ba-tool` writes this file from their command, and tells what has no
+equivalent. Run it where the command starts. It never changes an existing file, nor shows a secret:
+
+```sh
+ba-tool migrate --output bealerted.yml vmalert -rule='rules/*.yml' -datasource.url=http://localhost:8428
+ba-tool migrate --output bealerted.yml alertmanager --config.file=alertmanager.yml
+```
+
+To replace both with a single bealerted, write `--` between the two commands. With `--command-file`, they are read in a
+file, such as `/proc/<pid>/cmdline`, so that a password is not typed.
+
 With a route, bealerted also receives the alerts of Prometheus and vmalert, groups them,
 applies your inhibition rules and silences, and notifies the receivers, like Alertmanager. It
 keeps its state in the directory `data`, or the one of `path` in `storage`.
@@ -785,11 +806,35 @@ format of Alertmanager: copy them from your file. Or give this file as it is, al
 the configuration, whose content has priority. Try it first next to your Alertmanager:
 `--log-notifications` logs the notifications instead of sending them.
 
+A receiver can also name another one, used only when one of its channels fails, as the server is
+down or refuses the message:
+
+```yaml
+receivers:
+  - name: team
+    fallback: phone
+    slack_configs: [{api_url: https://hooks.slack.com/services/..., channel: "#alerts"}]
+  - name: phone
+    sms_configs: [{freemobile: {user: "12345678", password_file: sms.key}}]
+```
+
+- The fallback is used at once if the message is refused, and after one minute of failed attempts
+  otherwise. The first receiver is still tried, so that both may get the alert.
+- Its message starts with `[Fallback for team]`, even with your own texts. A webhook has the label
+  `fallback_for` in `routeLabels`, which is `.RouteLabels.fallback_for` in a template.
+- When the first receiver works again, the fallback is only told that the alerts it knows are over.
+- A fallback may have its own. `ba-tool check` refuses a loop. This is not an escalation: nothing
+  happens if nobody answers.
+
 ```sh
 ba-tool check --alertmanager-config alertmanager.yml
 bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
+
+The annotation `runbook_url` of an alert, or `runbook`, is a button in the web interfaces and a line
+or a button of the default notifications, if it is an `http` or `https` address. Your own templates
+do not change.
 
 `ba-tool check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
@@ -808,6 +853,10 @@ ba-tool status
 While it runs, open <http://localhost:8880> to see ba-ui, its web interface.
 <http://localhost:8880/metrics> has the metrics of bealerted. After a change of the
 files, reload them with `SIGHUP` or `curl -X POST http://localhost:8880/-/reload`.
+
+A silence can come back, such as every Sunday from 2:00 to 4:00: see "New recurring silence" in the
+page Silences of ba-ui. Each period is an ordinary silence, created up to 7 days before its start,
+that `amtool` sees and can end.
 
 ## Good to know
 

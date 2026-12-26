@@ -1,4 +1,4 @@
-import { annotated, badge, button, facts, fold, h, labelChips, labelFilter, link, matcherText, search, select, since, time, api } from './lib.js'
+import { annotated, badge, button, facts, fold, h, labelChips, labelFilter, link, matcherText, runbook, search, select, since, time, api } from './lib.js'
 import { routeLink } from './routes.js'
 import { silenceForm } from './silences.js'
 
@@ -72,9 +72,9 @@ function alertItem(page, group, a, addFilter) {
     name: [a.labels.alertname ?? '(no name)', h('small', {}, a.annotations.summary ?? others.map(([k, v]) => `${k}: ${v}`).join(', '))],
     badges: [h('span', {}, since(a.since)), badge(a.state, states[a.state])],
     content: () => h('div', { class: 'details' },
-      page.status.notifications && h('div', { class: 'actions' }, button('Silence', () => silenceForm(page, {
+      h('div', { class: 'actions' }, runbook(a.annotations), page.status.notifications && [button('Silence', () => silenceForm(page, {
         matchers: Object.entries(a.labels).map(([name, value]) => ({ name, op: '=', value })),
-      }), '', 'mute'), !page.status.disabled.includes('route_simulator') && h('a', { class: 'button', href: routeLink(a.labels) }, 'Who is notified')),
+      }), '', 'mute'), !page.status.disabled.includes('route_simulator') && h('a', { class: 'button', href: routeLink(a.labels) }, 'Who is notified')]),
       facts([
         ['Active since', time(a.since)],
         a.value !== undefined && ['Value', String(Number(a.value))],

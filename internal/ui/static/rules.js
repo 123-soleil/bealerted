@@ -1,4 +1,4 @@
-import { annotated, api, badge, count, duration, facts, fold, h, labelChips, search, select, time } from './lib.js'
+import { annotated, api, badge, count, duration, facts, fold, h, labelChips, runbook, search, select, time } from './lib.js'
 
 const states = { firing: 'firing', pending: 'pending', error: 'error-state', inactive: 'inactive', ok: 'ok', waiting: 'muted' }
 
@@ -57,6 +57,7 @@ function ruleItem(page, g, r) {
     name: r.name,
     badges: [r.alerts?.length ? h('span', {}, count(r.alerts.length, 'alert')) : null, ...list.map(s => badge(s, states[s]))],
     content: () => h('div', { class: 'details' },
+      h('div', { class: 'actions' }, runbook(r.annotations)),
       facts([
         ['Query', h('pre', {}, r.query)],
         r.lastError && ['Last error', h('span', { class: 'failure' }, r.lastError)],

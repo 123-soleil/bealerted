@@ -54,6 +54,15 @@ func (c *Config) Receiver(name string) Receiver {
 	return Receiver{Name: name}
 }
 
+// Fallbacks returns a receiver, then those to use one after the other when the previous one fails.
+func (c *Config) Fallbacks(name string) []Receiver {
+	list := []Receiver{c.Receiver(name)}
+	for next := list[0].Fallback; next != ""; next = list[len(list)-1].Fallback {
+		list = append(list, c.Receiver(next))
+	}
+	return list
+}
+
 // Route is a node of the routing tree.
 type Route struct {
 	Receiver string
@@ -171,7 +180,7 @@ func read(own *Sections, name string, data []byte) (*Config, error) {
 	receivers, texts := map[string]bool{}, &templates{}
 	var parsers []*parser // The first one has priority.
 	add := func(s *Sections, p *document.Parser) *parser {
-		one := &parser{Parser: p, sections: s, directory: filepath.Dir(s.file), result: result, templates: texts, receivers: receivers}
+		one := &parser{Parser: p, sections: s, directory: filepath.Dir(s.file), result: result, templates: texts, receivers: receivers, fallbacks: map[string]*yaml.Node{}}
 		parsers = append(parsers, one)
 		return one
 	}
@@ -220,6 +229,9 @@ type parser struct {
 	result    *Config
 	templates *templates
 	receivers map[string]bool
+
+	// fallbacks has where the receivers of this file name another one.
+	fallbacks map[string]*yaml.Node
 }
 
 // file finds the parts in the file of an Alertmanager.
@@ -254,6 +266,9 @@ func merge(parsers []*parser, result *Config) {
 		p.readGlobal(p.sections.nodes["global"])
 		p.readReceivers(p.sections.nodes["receivers"])
 	}
+	for _, p := range parsers {
+		p.checkFallbacks()
+	}
 	for _, p := range slices.Backward(parsers) {
 		if result.ResolveTimeout == 0 || document.Children(p.sections.nodes["global"])["resolve_timeout"] != nil {
 			result.ResolveTimeout = time.Duration(p.global.ResolveTimeout)
@@ -281,6 +296,37 @@ func merge(parsers []*parser, result *Config) {
 		GroupWait: 30 * time.Second, GroupInterval: 5 * time.Minute, RepeatInterval: 4 * time.Hour,
 	}, true)
 	p.Context = ""
+}
+
+// checkFallbacks reports the fallback receivers that could never notify anybody.
+func (p *parser) checkFallbacks() {
+	defer func() { p.Context = "" }()
+	for _, r := range p.result.Receivers {
+		n := p.fallbacks[r.Name]
+		if n == nil {
+			continue
+		}
+		p.Context = fmt.Sprintf("receiver %q", r.Name)
+		switch {
+		case !p.receivers[r.Fallback]:
+			p.Errorf(n, "unknown fallback receiver %q", r.Fallback)
+			continue
+		case len(r.Channels()) == 0:
+			p.Errorf(n, "a receiver without channel cannot fail: it has no use for a fallback")
+		case len(p.result.Receiver(r.Fallback).Channels()) == 0:
+			p.Errorf(n, "the fallback receiver %q has no channel", r.Fallback)
+		}
+		path := []string{r.Name}
+		for next := r.Fallback; next != ""; next = p.result.Receiver(next).Fallback {
+			if slices.Contains(path, next) {
+				if next == r.Name { // Otherwise the loop is reported for its own receivers.
+					p.Errorf(n, "the fallback receivers make a loop: %s", strings.Join(append(path, next), ", then "))
+				}
+				break
+			}
+			path = append(path, next)
+		}
+	}
 }
 
 // chooses returns the index of the file whose part is used: the first one that has it.

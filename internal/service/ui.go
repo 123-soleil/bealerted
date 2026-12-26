@@ -54,7 +54,9 @@ type uiChannel struct {
 }
 
 type uiReceiver struct {
-	Name     string      `json:"name"`
+	Name string `json:"name"`
+	// Fallback is the receiver to use when a channel fails, or is empty.
+	Fallback string      `json:"fallback,omitempty"`
 	Channels []uiChannel `json:"channels"`
 }
 
@@ -157,7 +159,7 @@ func (s *Service) uiStatus(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 		for _, receiver := range routing.Receivers {
-			one := uiReceiver{receiver.Name, []uiChannel{}}
+			one := uiReceiver{receiver.Name, receiver.Fallback, []uiChannel{}}
 			for _, channel := range receiver.Channels() {
 				c := counters[[2]string{receiver.Name, channel.String()}]
 				c.Name, c.SendResolved = channel.String(), channel.SendResolved

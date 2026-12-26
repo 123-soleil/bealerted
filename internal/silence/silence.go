@@ -47,6 +47,17 @@ type Silence struct {
 	Comment   string          `json:"comment"`
 	// Annotations are free texts.
 	Annotations map[string]string `json:"annotations,omitempty"`
+	// Period is nil, unless the silence is one of the periods of a recurring one.
+	Period *Period `json:"period,omitempty"`
+}
+
+// Period tells which recurring silence created a silence.
+type Period struct {
+	Recurring string    `json:"recurring"`
+	RevisedAt time.Time `json:"revisedAt"`
+	// End is when the period is over, even if someone ends the silence before: until then, the
+	// silence must not be forgotten, as it would be created again.
+	End time.Time `json:"end"`
 }
 
 // State returns the state of the silence at a time.
@@ -129,7 +140,23 @@ func (s *Store) cleanup() {
 	}
 }
 
-func (s *Silence) forgotten(now time.Time) bool { return !s.EndsAt.After(now.Add(-retention)) }
+func (s *Silence) forgotten(now time.Time) bool {
+	oldest := now.Add(-retention)
+	return !s.EndsAt.After(oldest) && (s.Period == nil || !s.Period.End.After(oldest))
+}
+
+// Add adds a silence that has its own identifier, unless the store already has it. It tells whether
+// the silence is new.
+func (s *Store) Add(one *Silence) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.index(one.ID) >= 0 {
+		return false
+	}
+	s.silences = append(s.silences, one)
+	s.changed(len(s.silences) - 1)
+	return true
+}
 
 // Since returns the silences that changed after a number of changes, and the current
 // number.
@@ -219,7 +246,7 @@ func (s *Store) Set(silence Silence) (*Silence, error) {
 				// Clients may send back a start rounded down to whole seconds.
 				silence.StartsAt = old.StartsAt
 			}
-			silence.UpdatedAt = after(now, old.UpdatedAt)
+			silence.UpdatedAt, silence.Period = after(now, old.UpdatedAt), old.Period
 			s.silences[i] = &silence
 			s.changed(i)
 			return &silence, nil
@@ -255,8 +282,13 @@ func validate(s *Silence, now time.Time) error {
 	if s.EndsAt.Before(now) {
 		return errors.New("the end of the silence is in the past")
 	}
+	return CheckMatchers(s.Matchers)
+}
+
+// CheckMatchers refuses what would mute too many alerts, or none.
+func CheckMatchers(matchers labels.Matchers) error {
 	useful := false
-	for _, m := range s.Matchers {
+	for _, m := range matchers {
 		if !model.UTF8Validation.IsValidLabelName(m.Name) {
 			return fmt.Errorf("invalid label name %q", m.Name)
 		}

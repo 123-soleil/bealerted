@@ -109,6 +109,7 @@ try {
       const links = await page.js('[...document.querySelectorAll("main dd a")].map(a => a.getAttribute("href"))')
       assert(links.includes('https://example.com/runbook'))
       assert(!links.some(l => l.startsWith('javascript')))
+      assert.equal(await page.js(`[...document.querySelectorAll('.item.open .actions a.filled')].map(a => a.innerText + ' ' + a.href).join()`), 'Runbook https://example.com/runbook')
       await shot('alerts')
     },
     async 'alerts: long lists'() {
@@ -201,6 +202,58 @@ try {
       await click('Create again')
       assert.equal(await page.js('document.querySelector("dialog textarea").value'), 'Maintenance ' + attack)
       await click('Cancel', 'dialog')
+    },
+    async 'silences: recurring'() {
+      const tick = day => page.js(`[...document.querySelectorAll('dialog .targets label')].find(e => e.innerText === '${day}').click()`)
+      await visit(base, 'silences')
+      await click('New recurring silence')
+      await fill('Label', 'backup', 'dialog .matcher')
+      await fill('Value', attack, 'dialog .matcher')
+      await fill('Time zone', 'Europe/Paris', 'dialog')
+      await fill('Created by', 'alex', 'dialog')
+      await fill('Comment', 'Weekly backup', 'dialog')
+      await tick('Sunday') // Without any day.
+      await click('Create', 'dialog')
+      await has('Choose at least one day')
+      await tick('Sunday')
+      await tick('Friday')
+      await shot('recurring-form')
+      await click('Create', 'dialog')
+      await has('The recurring silence is created.')
+      await has('Every Friday, Sunday at 02:00, for 2h (Europe/Paris)')
+      await has('next: ')
+      const list = async () => (await fetch(base + '/api/bealerted/v1/recurring-silences')).json()
+      const [created] = await list()
+      assert.equal(created.schedule, '0 2 * * 5,0')
+      // Its period is an ordinary silence, that can be ended alone.
+      const [period] = await (await fetch(base + '/api/v2/silences?expired=false')).json()
+      assert.deepEqual([period.id, period.comment, period.status.state], [created.silences[0], 'Weekly backup', 'pending'])
+      await click('Friday, Sunday', 'main')
+      await shot('recurring')
+      await click('Edit', '.items')
+      await page.until('document.querySelector("dialog")')
+      assert.deepEqual(await page.js(`[...document.querySelectorAll('dialog .targets input')].filter(e => e.checked).map(e => e.parentElement.innerText)`), ['Friday', 'Sunday'])
+      await fill('Repeat', 'cron', 'dialog')
+      await fill('Cron expression', 'x', 'dialog')
+      await click('Save', 'dialog')
+      await has('invalid schedule')
+      await fill('Repeat', 'month', 'dialog')
+      await fill('Day of the month', '31', 'dialog')
+      await fill('Duration', '1d', 'dialog')
+      await click('Save', 'dialog')
+      await has('On day 31 of every month at 02:00, for 1d (Europe/Paris)')
+      assert.equal((await list())[0].id, created.id)
+      // The silence of the current period is ended: the page must not tell that it is active.
+      await fetch(base + '/api/bealerted/v1/recurring-silences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...created, schedule: '0 0 * * *', duration: '1d' }) })
+      await page.until(`(document.querySelector('[aria-label="Refresh now"]').click(), document.body.innerText.includes('now, until'))`)
+      const [current] = (await list())[0].silences
+      await fetch(base + '/api/v2/silence/' + current, { method: 'DELETE' })
+      await page.until(`(document.querySelector('[aria-label="Refresh now"]').click(), document.body.innerText.includes('ended, for this period'))`)
+      await click('Stop', '.items')
+      await click('Stop', 'dialog')
+      await has('The silence does not come back anymore.')
+      await hasNot('Every day at')
+      assert.deepEqual(await list(), [])
     },
     async 'silences: link of Alertmanager, refused silence'() {
       await visit(base, 'silences/new?filter=%7Balertname%3D%22A%22%2C%20host%21~%22a%5C%5C.b%22%7D&comment=Why')
@@ -408,7 +461,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
     },
     async 'disabled features'() {
       const features = (name, ...list) => file(name, `datasources: [{name: metrics, type: prometheus, url: "${source}"}]\nfeatures: {${list.map(f => f + ': false')}}\n`)
-      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'digests', 'history', 'receiver_tests', 'datasource_checks', 'http_reload', 'route_simulator'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
+      const less = await start('--storage-path', 'less', '--alertmanager-config', routing, '--config', features('less.yml', 'home_page', 'digests', 'history', 'receiver_tests', 'datasource_checks', 'http_reload', 'recurring_silences', 'route_simulator'), file('less-rules.yml', 'groups: [{name: g, rules: [{alert: Quiet, expr: nothing}]}]\n'))
       await page.go(less + '/ba-ui/')
       await has('Alerts/groups') // The next page is the first one.
       assert.deepEqual(await names('nav a'), ['Alerts', 'Rules', 'Silences', 'Data sources', 'Notifiers', 'Status'])
@@ -423,7 +476,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await has('webhook[0]')
       await hasNot('Send a test')
       await visit(less, 'status')
-      await has('datasource_checks, digests, history, home_page, http_reload, receiver_tests, route_simulator')
+      await has('datasource_checks, digests, history, home_page, http_reload, receiver_tests, recurring_silences, route_simulator')
       await hasNot('Reload the configuration')
     },
     async 'notifiers: channels in error'() {
@@ -433,7 +486,7 @@ receivers: [{name: team-web, webhook_configs: [{url: "${source}"}, {url: "${sour
       await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
       const broken = `http://127.0.0.1:${server.address().port}`
       const notifiers = await start('--storage-path', 'notifiers', '--alertmanager-config', file('notifiers.yml', `route: {receiver: ops, group_wait: 1ms, group_interval: 1s, routes: [{matchers: [team="db"], receiver: db}]}
-receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
+receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/hidden"}]}, {name: db, fallback: later, webhook_configs: [{url: "${source}"}]}, {name: later, webhook_configs: [{url: "${source}"}]}, {name: nobody}]
 `))
       await fetch(notifiers + '/api/v2/alerts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '[{"labels":{"alertname":"A"}},{"labels":{"alertname":"B","team":"db"}}]' })
       for (let i = 0; i < 100 && requests < 2; i++) await sleep(50)
@@ -456,6 +509,7 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       await has('sent later')
       await has('Kept for 30d.')
       assert.equal(await page.js('document.body.innerText.includes("hidden")'), false)
+      await has('If a channel fails: later')
       await shot('notifiers-error')
       for (const [label, value, want] of [['State', 'error', ['ops']], ['State', 'ok', ['db']], ['State', 'unused', ['later', 'nobody']], ['State', '', ['ops', 'db', 'later', 'nobody']], ['Search', 'REFUSED', ['ops']], ['Search', 'nothing', []]]) {
         await fill(label, value)
@@ -469,6 +523,8 @@ receivers: [{name: ops, webhook_configs: [{url: "${source}"}, {url: "${broken}/h
       assert.deepEqual(await page.js(`[...document.querySelectorAll('.notifications li')].map(e => [e.querySelectorAll('.bar').length, e.querySelector('.bar-name').innerText])`), [[1, 'ops'], [1, 'db'], [0, 'later']])
       await page.js(`document.querySelector('.notifications li a').click()`)
       await has('Receivers: 1 / 4')
+      await visit(notifiers, 'routes?labels=team%3D%22db%22')
+      await has('If a channel fails')
     },
     async 'notifiers and status'() {
       await visit(base, 'notifiers')

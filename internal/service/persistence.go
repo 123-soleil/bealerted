@@ -13,6 +13,7 @@ import (
 	"github.com/bealerted/bealerted/internal/channels"
 	"github.com/bealerted/bealerted/internal/digest"
 	"github.com/bealerted/bealerted/internal/dispatch"
+	"github.com/bealerted/bealerted/internal/recurring"
 	"github.com/bealerted/bealerted/internal/silence"
 	"github.com/bealerted/bealerted/internal/storage"
 )
@@ -33,13 +34,14 @@ type persistence struct {
 	// read is what the files had at the start.
 	read struct {
 		silences  []*silence.Silence
+		recurring []*recurring.Silence
 		alerts    storedAlerts
 		notifiers []channels.Saved
 		digests   []digest.Run
 		at        time.Time
 	}
 	// silences, alerts and notifiers are nil without dispatcher, and history if there is none.
-	silences, alerts, notifiers, digests, history *savedFile
+	silences, recurring, alerts, notifiers, digests, history *savedFile
 }
 
 // savedFile is the state of a file.
@@ -104,8 +106,11 @@ func (s *Service) openStorage(path string) (*persistence, error) {
 	}
 	p := &persistence{service: s, directory: directory}
 	if s.dispatcher != nil {
-		p.silences = &savedFile{name: "silences"}
-		if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil && !s.options.LogNotifications {
+		p.silences, p.recurring = &savedFile{name: "silences"}, &savedFile{name: "recurring_silences"}
+		if _, err = directory.Read(p.silences.name, &p.read.silences); err == nil {
+			_, err = directory.Read(p.recurring.name, &p.read.recurring)
+		}
+		if err == nil && !s.options.LogNotifications {
 			p.alerts = &savedFile{name: "alerts"}
 			p.read.at, err = directory.Read(p.alerts.name, &p.read.alerts)
 			if err == nil && s.options.NotifierRetention > 0 {
@@ -132,6 +137,10 @@ func (p *persistence) restore() {
 		return
 	}
 	s.silences.Restore(p.read.silences)
+	if known := s.recurring.Merge(p.read.recurring); len(known) < len(p.read.recurring) {
+		s.log.Warn("some recurring silences are old or invalid, they are forgotten", "count", len(p.read.recurring)-len(known))
+	}
+	s.planSilences() // Before the first notification.
 	s.channelSet().Restore(p.read.notifiers)
 	if s.digests != nil {
 		s.digests.Restore(p.read.digests)
@@ -154,7 +163,7 @@ func (p *persistence) restore() {
 		s.engine.KeepFiring(func(labels map[string]string) (time.Time, bool) { return s.store.StartedAt(labelSet(labels)) })
 	}
 	s.log.Info("state restored", "silences", len(p.read.silences), "alerts", len(known)+len(waiting), "notifications", len(p.read.alerts.Notifications))
-	p.read.silences, p.read.alerts, p.read.notifiers, p.read.digests = nil, storedAlerts{}, nil, nil
+	p.read.silences, p.read.recurring, p.read.alerts, p.read.notifiers, p.read.digests = nil, nil, storedAlerts{}, nil, nil
 }
 
 // run stores the state regularly until the context is done.
@@ -174,6 +183,9 @@ func (p *persistence) run(ctx context.Context) {
 		case now := <-ticker.C:
 			if p.silences.hasFailed() {
 				p.saveSilences()
+			}
+			if p.recurring.hasFailed() {
+				p.saveRecurring()
 			}
 			if p.digests != nil && p.digests.hasFailed() {
 				p.saveDigests()
@@ -198,6 +210,7 @@ func (p *persistence) run(ctx context.Context) {
 func (p *persistence) close() {
 	if p.silences != nil {
 		p.saveSilences()
+		p.saveRecurring()
 		p.saveAlerts()
 		p.saveNotifiers()
 		p.saveDigests()
@@ -214,6 +227,13 @@ func (p *persistence) saveSilences() {
 		return
 	}
 	p.save(p.silences, func() any { return p.service.silences.All() })
+}
+
+func (p *persistence) saveRecurring() {
+	if p == nil {
+		return
+	}
+	p.save(p.recurring, func() any { return p.service.recurring.All() })
 }
 
 func (p *persistence) saveAlerts() {
@@ -297,7 +317,7 @@ func (p *persistence) status() []savedStatus {
 		return nil
 	}
 	var list []savedStatus
-	for _, f := range []*savedFile{p.silences, p.alerts, p.notifiers, p.digests, p.history} {
+	for _, f := range []*savedFile{p.silences, p.recurring, p.alerts, p.notifiers, p.digests, p.history} {
 		if f == nil {
 			continue
 		}

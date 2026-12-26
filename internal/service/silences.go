@@ -43,15 +43,39 @@ type apiMatcher struct {
 func newAPISilence(s *silence.Silence, now time.Time) apiSilence {
 	one := apiSilence{
 		ID: s.ID, StartsAt: &postedTime{s.StartsAt}, EndsAt: &postedTime{s.EndsAt}, UpdatedAt: s.UpdatedAt,
-		CreatedBy: &s.CreatedBy, Comment: &s.Comment, Annotations: s.Annotations,
+		CreatedBy: &s.CreatedBy, Comment: &s.Comment, Annotations: s.Annotations, Matchers: newAPIMatchers(s.Matchers),
 	}
 	one.Status.State = s.State(now)
-	for _, m := range s.Matchers {
+	return one
+}
+
+func newAPIMatchers(matchers labels.Matchers) []apiMatcher {
+	var list []apiMatcher
+	for _, m := range matchers {
 		regex := m.Type == labels.MatchRegexp || m.Type == labels.MatchNotRegexp
 		equal := m.Type == labels.MatchEqual || m.Type == labels.MatchRegexp
-		one.Matchers = append(one.Matchers, apiMatcher{&m.Name, &m.Value, &regex, &equal})
+		list = append(list, apiMatcher{&m.Name, &m.Value, &regex, &equal})
 	}
-	return one
+	return list
+}
+
+func readMatchers(list []apiMatcher) (labels.Matchers, error) {
+	var matchers labels.Matchers
+	for i, m := range list {
+		if m.Name == nil || m.Value == nil || m.IsRegex == nil {
+			return nil, fmt.Errorf("matchers[%d]: name, value and isRegex are required", i)
+		}
+		kinds := map[bool]labels.MatchType{false: labels.MatchEqual, true: labels.MatchRegexp}
+		if m.IsEqual != nil && !*m.IsEqual {
+			kinds = map[bool]labels.MatchType{false: labels.MatchNotEqual, true: labels.MatchNotRegexp}
+		}
+		matcher, err := labels.NewMatcher(kinds[*m.IsRegex], *m.Name, *m.Value)
+		if err != nil {
+			return nil, fmt.Errorf("matchers[%d]: %w", i, err)
+		}
+		matchers = append(matchers, matcher)
+	}
+	return matchers, nil
 }
 
 // silence checks what the client sent.
@@ -67,19 +91,9 @@ func (s apiSilence) silence() (silence.Silence, error) {
 	result := silence.Silence{
 		ID: s.ID, StartsAt: s.StartsAt.UTC(), EndsAt: s.EndsAt.UTC(), CreatedBy: *s.CreatedBy, Comment: *s.Comment, Annotations: s.Annotations,
 	}
-	for i, m := range s.Matchers {
-		if m.Name == nil || m.Value == nil || m.IsRegex == nil {
-			return silence.Silence{}, fmt.Errorf("matchers[%d]: name, value and isRegex are required", i)
-		}
-		kinds := map[bool]labels.MatchType{false: labels.MatchEqual, true: labels.MatchRegexp}
-		if m.IsEqual != nil && !*m.IsEqual {
-			kinds = map[bool]labels.MatchType{false: labels.MatchNotEqual, true: labels.MatchNotRegexp}
-		}
-		matcher, err := labels.NewMatcher(kinds[*m.IsRegex], *m.Name, *m.Value)
-		if err != nil {
-			return silence.Silence{}, fmt.Errorf("matchers[%d]: %w", i, err)
-		}
-		result.Matchers = append(result.Matchers, matcher)
+	var err error
+	if result.Matchers, err = readMatchers(s.Matchers); err != nil {
+		return silence.Silence{}, err
 	}
 	return result, nil
 }

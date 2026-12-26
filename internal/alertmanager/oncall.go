@@ -213,6 +213,9 @@ func (p *parser) pagerduty(n *yaml.Node) PagerDuty {
 		p.texts(p.Struct(item, "links", &link, nil), "href", "text")
 		c.Links = append(c.Links, link)
 	}
+	if document.IsNull(document.Resolve(links)) {
+		c.Links = []PagerDutyLink{{Href: use("__runbook_first"), Text: "Runbook"}}
+	}
 	return c
 }
 
@@ -221,7 +224,7 @@ var opsgenieTypes = []string{"team", "teams", "user", "escalation", "schedule"}
 func (p *parser) opsgenie(n *yaml.Node) Opsgenie {
 	c := Opsgenie{
 		SendResolved: true, Message: use("opsgenie.default.message"),
-		Description: use("opsgenie.default.description"), Source: use("opsgenie.default.source"),
+		Description: p.body("opsgenie.default.description"), Source: use("opsgenie.default.source"),
 	}
 	var responders *yaml.Node
 	found := p.channel(n, "opsgenie", &c, &c.HTTP, map[string]any{"responders": &responders},
@@ -256,7 +259,7 @@ var victorOpsFields = []string{"routing_key", "message_type", "state_message", "
 
 func (p *parser) victorops(n *yaml.Node) VictorOps {
 	c := VictorOps{
-		SendResolved: true, MessageType: "CRITICAL", StateMessage: use("victorops.default.state_message"),
+		SendResolved: true, MessageType: "CRITICAL", StateMessage: p.body("victorops.default.state_message"),
 		EntityDisplayName: use("victorops.default.entity_display_name"), MonitoringTool: use("victorops.default.monitoring_tool"),
 	}
 	found := p.channel(n, "victorops", &c, &c.HTTP, nil, "routing_key", "message_type", "state_message", "entity_display_name", "monitoring_tool")
@@ -282,7 +285,7 @@ func (p *parser) victorops(n *yaml.Node) VictorOps {
 func (p *parser) jira(n *yaml.Node) Jira {
 	c := Jira{
 		SendResolved: true, APIType: "auto", Priority: use("jira.default.priority"),
-		Summary: JiraText{Template: use("jira.default.summary")}, Description: JiraText{Template: use("jira.default.description")},
+		Summary: JiraText{Template: use("jira.default.summary")}, Description: JiraText{Template: p.body("jira.default.description")},
 	}
 	var summary, description *yaml.Node
 	found := p.channel(n, "jira", &c, &c.HTTP, map[string]any{"summary": &summary, "description": &description}, "project", "priority", "issue_type")

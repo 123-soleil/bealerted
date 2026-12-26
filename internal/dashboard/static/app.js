@@ -1,4 +1,4 @@
-import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, search, select, selecting, since, startTheme, time } from './lib.js'
+import { annotated, api, badge, button, count, duration, facts, fold, h, hideTip, icon, keepFocus, labelChips, labelFilter, link, matcherText, openSettings, runbook, search, select, selecting, since, startTheme, time } from './lib.js'
 import { approvalNotices } from './approval.js'
 import { approvals } from './approvals.js'
 import { startLogin } from './login.js'
@@ -227,7 +227,8 @@ function line(a, common, inTitle, title, servers, incident) {
       servers && h('small', { class: 'servers' }, servers)],
     badges: [incident && badge('#' + incident.id), a.outdated && badge('outdated', 'pending'), isMuted(a) && badge(a.state), h('span', { title: time(a.startsAt) }, since(a.startsAt))],
     content: () => h('div', { class: 'details' },
-      (canSilence() || canCreateIncident()) && h('div', { class: 'actions' },
+      h('div', { class: 'actions' },
+        runbook(a.annotations),
         canSilence() && button('Silence', () => askSilence({ matchers: equal(a.labels), servers: silencing([a]) }), '', 'mute'),
         canCreateIncident() && !incidentOf(a) && button('Create an incident', () => askIncident([a]), '', 'flag')),
       facts([
