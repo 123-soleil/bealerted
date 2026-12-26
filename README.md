@@ -832,6 +832,10 @@ bealerted run --alertmanager-config alertmanager.yml --log-notifications
 curl http://localhost:8880/api/v2/alerts/groups
 ```
 
+The annotation `runbook_url` of an alert, or `runbook`, is a button in the web interfaces and a line
+or a button of the default notifications, if it is an `http` or `https` address. Your own templates
+do not change.
+
 `ba-tool check` reports every problem with its line and column, and exits with 1 if there
 is one, so that it can run in CI. `run` logs when an alert becomes pending, firing
 or resolved, and sends it to every Alertmanager, until you stop it with Ctrl+C.

@@ -172,6 +172,7 @@ main { flex: 1; width: 100%; padding: 0.75rem; outline: none; }
 .failed-notification { display: grid; gap: 0.3rem; padding: 0.6rem 0.5rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .failed-notification > div:first-child { display: flex; flex-wrap: wrap; gap: 0.6rem; }
 .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-bottom: 0.75rem; }
+.actions:empty { display: none; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.35rem 0.5rem; }
 .chip { max-width: 100%; padding: 0.05rem 0.4rem; border: 1px solid var(--muted-state); border-radius: 4px; background: none; color: var(--muted-state); overflow-wrap: anywhere; text-align: left; }
 button.chip:hover { border-color: var(--primary); color: var(--primary); }

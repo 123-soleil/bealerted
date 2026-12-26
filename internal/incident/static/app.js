@@ -1,5 +1,5 @@
 import { approvalCards, approvalNotices } from './approval.js'
-import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
+import { annotated, api, badge, button, count, dialog, duration, facts, field, fold, fromAPI, h, icon, keepFocus, labelChips, labelFilter, link, matcherChips, matcherText, openSettings, runbook, search, select, selecting, settings, since, startTheme, time, toast } from './lib.js'
 import { startLogin } from './login.js'
 import { silenceForm } from './silenceform.js'
 
@@ -296,7 +296,7 @@ const alertLine = (a, badges, more, servers) => fold(page, 'alert ' + a.id, {
   state: levelClass(a.level),
   name: [a.annotations.summary || nameOf(a.labels), a.annotations.summary && h('small', {}, nameOf(a.labels))],
   badges: [...badges, a.level && levelBadge(a.level), !a.endsAt && h('span', { title: time(a.startsAt) }, since(a.startsAt))],
-  content: () => h('div', { class: 'details' }, more, facts([
+  content: () => h('div', { class: 'details' }, h('div', { class: 'actions' }, runbook(a.annotations)), more, facts([
     ['Active since', time(a.startsAt)],
     a.endsAt && ['Over since', time(a.endsAt)],
     ['Labels', labelChips(a.labels, view === alertsView ? addFilter : undefined)],

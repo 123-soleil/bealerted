@@ -144,7 +144,7 @@ func (p *parser) mattermost(n *yaml.Node) Mattermost {
 	c := Mattermost{SendResolved: true, Username: use("mattermost.default.username")}
 	main := &c.MattermostAttachment
 	*main = MattermostAttachment{
-		Color: use("mattermost.default.color"), Text: use("mattermost.default.text"), Title: use("mattermost.default.title"),
+		Color: use("mattermost.default.color"), Text: p.body("mattermost.default.text"), Title: use("mattermost.default.title"),
 		TitleLink: use("mattermost.default.titlelink"), Fallback: use("mattermost.default.fallback"),
 	}
 	var fields, attachments, props, priority *yaml.Node
@@ -178,7 +178,7 @@ func (p *parser) mattermost(n *yaml.Node) Mattermost {
 }
 
 func (p *parser) webex(n *yaml.Node) Webex {
-	c := Webex{SendResolved: true, Message: use("webex.default.message")}
+	c := Webex{SendResolved: true, Message: p.body("webex.default.message")}
 	p.channel(n, "webex", &c, &c.HTTP, nil, "message", "room_id")
 	c.APIURL = cmp.Or(c.APIURL, p.global.WebexAPIURL)
 	if c.RoomID == "" {
@@ -192,7 +192,7 @@ func (p *parser) webex(n *yaml.Node) Webex {
 
 func (p *parser) wechat(n *yaml.Node) WeChat {
 	c := WeChat{
-		Message: use("wechat.default.message"), ToUser: use("wechat.default.to_user"), ToParty: use("wechat.default.to_party"),
+		Message: p.body("wechat.default.message"), ToUser: use("wechat.default.to_user"), ToParty: use("wechat.default.to_party"),
 		ToTag: use("wechat.default.to_tag"), AgentID: use("wechat.default.agent_id"),
 	}
 	found := p.channel(n, "wechat", &c, &c.HTTP, nil, "corp_id", "agent_id", "to_user", "to_party", "to_tag", "message")
@@ -215,7 +215,7 @@ func (p *parser) wechat(n *yaml.Node) WeChat {
 
 func (p *parser) pushover(n *yaml.Node) Pushover {
 	c := Pushover{
-		SendResolved: true, Title: use("pushover.default.title"), Message: use("pushover.default.message"), URL: use("pushover.default.url"),
+		SendResolved: true, Title: use("pushover.default.title"), Message: p.body("pushover.default.message"), URL: use("pushover.default.url"),
 		Priority: `{{ if eq .Status "firing" }}2{{ else }}0{{ end }}`, Retry: time.Minute, Expire: time.Hour,
 	}
 	found := p.channel(n, "pushover", &c, &c.HTTP, nil, "title", "message", "url", "url_title", "device", "sound", "priority")
@@ -233,7 +233,7 @@ func (p *parser) pushover(n *yaml.Node) Pushover {
 }
 
 func (p *parser) sns(n *yaml.Node) SNS {
-	c := SNS{SendResolved: true, Subject: use("sns.default.subject"), Message: use("sns.default.message")}
+	c := SNS{SendResolved: true, Subject: use("sns.default.subject"), Message: p.body("sns.default.message")}
 	var aws *yaml.Node
 	found := p.channel(n, "sns", &c, &c.HTTP, map[string]any{"sigv4": &aws},
 		"api_url", "topic_arn", "phone_number", "target_arn", "subject", "message")
