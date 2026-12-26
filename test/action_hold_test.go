@@ -164,3 +164,27 @@ func TestActionMaintenanceDoubt(t *testing.T) {
 		t.Errorf("%d runs", runs())
 	}
 }
+
+func TestActionMaintenanceDelay(t *testing.T) {
+	s := newSite(t, stuck)
+	path, _ := script(t, "")
+	end := time.Now().Add(4 * time.Second)
+	data := fmt.Sprintf(`{"maintenances":[{"id":7,"title":"Work","matchers":[{"name":"instance","value":"node-1"}],"startsAt":%q,"endsAt":%q}]}`, before(time.Minute), end.Format(time.RFC3339Nano))
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, data) }))
+	t.Cleanup(fake.Close)
+	config := func(hours string) string {
+		return fmt.Sprintf("incidents: {url: %q}\n", fake.URL) + s.config(`  - {name: a, dry_run: true, when: [{matchers: [alertname=QueueStuck]}], for: 10s, command: [`+path+`]}
+  - {name: b, dry_run: true, when: [{matchers: [alertname=QueueStuck]}], for: 10s, `+hours+`, command: [`+path+"]}\n")
+	}
+	b := startAction(t, config(closed))
+	waitFor(t, "maintenance #7", func() bool { return strings.Contains(b.actions()["a"].Hold, "maintenance #7") })
+	if got := b.waitAction("a", "waiting 0/1"); got.NextAt.Before(end.Add(10 * time.Second)) {
+		t.Errorf("next run %s, want at least 10s after %s", got.NextAt, end)
+	}
+	// The same work also took place outside the hours of b.
+	b.configure(config(open))
+	b.reload()
+	if got := b.waitAction("b", "waiting 0/1"); got.NextAt.Before(end.Add(10 * time.Second)) {
+		t.Errorf("after reopening: next run %s, want at least 10s after %s", got.NextAt, end)
+	}
+}
