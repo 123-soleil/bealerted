@@ -101,6 +101,23 @@ EXPOSE 8884
 ENTRYPOINT ["/usr/bin/ba-status"]
 CMD ["run", "--config", "/etc/ba-status/ba-status.yml"]
 
+FROM base AS ba-inventory
+
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="ba-inventory" \
+      org.opencontainers.image.description="Versions of the services that run, with their updates and known vulnerabilities" \
+      org.opencontainers.image.url="https://bealerted.github.io/docs/ba-inventory.html" \
+      org.opencontainers.image.source="https://github.com/bealerted/bealerted" \
+      org.opencontainers.image.licenses="AGPL-3.0-or-later" \
+      org.opencontainers.image.version="$VERSION"
+
+COPY --from=build /src/bin/ba-inventory /usr/bin/
+COPY --from=build /src/LICENSE /src/bin/THIRD_PARTY_LICENSES.ba-utils /usr/share/doc/ba-inventory/
+
+EXPOSE 8885
+ENTRYPOINT ["/usr/bin/ba-inventory"]
+CMD ["run", "--config", "/etc/ba-inventory/ba-inventory.yml"]
+
 # The last one is the default.
 FROM base AS bealerted
 

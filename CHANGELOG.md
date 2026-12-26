@@ -7,7 +7,7 @@ change the configuration or the behavior: read its notes before an upgrade.
 
 - `ba-inventory`, in development: a page with the version of each service that you run, read at an address
   or in the metrics, and the latest version of its project, on GitHub or at another address.
-  It has a systemd service in the package `ba-utils`. Each update is an alert of a low level in bealerted, or of the one that you choose.
+  It has a systemd service in the package `ba-utils`, and a Docker image. Each update is an alert of a low level in bealerted, or of the one that you choose.
   The known vulnerabilities of the versions that run, from OSV and from the advisories of the projects on GitHub, are shown first, and are an alert of a high level.
 - An alert of `ba-incident` about its backups goes to all the instances of a cluster.
 

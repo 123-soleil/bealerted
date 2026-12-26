@@ -37,8 +37,8 @@ The files of the packages are in `packaging/` and `deploy/`. To build and try th
 
 ```sh
 make build licenses package  # Debian and RPM packages, in dist/
-make image                   # Docker images bealerted:dev, ba-dashboard:dev, ba-display:dev, ba-incident:dev, ba-status:dev
-test/docker/run.sh bealerted:dev ba-dashboard:dev ba-display:dev ba-incident:dev ba-status:dev
+make image                   # Docker images bealerted:dev, ba-dashboard:dev, ba-display:dev, ba-incident:dev, ba-status:dev, ba-inventory:dev
+test/docker/run.sh bealerted:dev ba-dashboard:dev ba-display:dev ba-incident:dev ba-status:dev ba-inventory:dev
 ```
 
 The web interface, in `internal/ui/static`, is plain HTML, CSS and JavaScript, without

@@ -1,0 +1,28 @@
+# ba-inventory with Docker Compose. Put ba-inventory.yml in the directory inventory, readable by
+# the user 65532 of the image, with the services and:
+#
+#   servers: [{name: main, url: "http://bealerted:8880"}]   # optional, for the alerts
+#   web: {listen: ":8885"}   # the default only listens inside the container
+#
+# Then, next to the bealerted of compose.yml:
+#
+#   docker compose -f compose.yml -f ba-inventory.yml up -d
+#
+# Or alone, for servers that are elsewhere:
+#
+#   docker compose -f ba-inventory.yml up -d
+
+services:
+  ba-inventory:
+    image: ghcr.io/bealerted/ba-inventory:latest # better: an exact version
+    restart: unless-stopped
+    # Without accounts in the configuration, whoever reaches this port sees the versions that run
+    # and their known vulnerabilities.
+    ports: ["127.0.0.1:8885:8885"]
+    volumes:
+      # The directory and not the file: a reload would not see a file that is replaced. The file of
+      # a token can be there too.
+      - ./inventory:/etc/ba-inventory:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

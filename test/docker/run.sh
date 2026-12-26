@@ -3,23 +3,25 @@
 # system. It needs Docker, curl and python3.
 #
 #   test/docker/run.sh <image of bealerted> <image of ba-dashboard> <image of ba-display> \
-#       <image of ba-incident> <image of ba-status>
+#       <image of ba-incident> <image of ba-status> <image of ba-inventory>
 set -euo pipefail
 
-IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status>}
-DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status>}
-DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status>}
-INCIDENT_IMAGE=${4:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status>}
-STATUS_IMAGE=${5:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status>}
+IMAGE=${1:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+DASHBOARD_IMAGE=${2:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+DISPLAY_IMAGE=${3:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+INCIDENT_IMAGE=${4:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+STATUS_IMAGE=${5:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
+INVENTORY_IMAGE=${6:?usage: run.sh <bealerted> <ba-dashboard> <ba-display> <ba-incident> <ba-status> <ba-inventory>}
 NAME=bealerted-image-test
 DASHBOARD_NAME=ba-dashboard-image-test
 DISPLAY_NAME=ba-display-image-test
 INCIDENT_NAME=ba-incident-image-test
 STATUS_NAME=ba-status-image-test
+INVENTORY_NAME=ba-inventory-image-test
 # shellcheck source=test/lib.sh
 . "$(dirname "$0")/../lib.sh"
-logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; docker logs "$INCIDENT_NAME"; docker logs "$STATUS_NAME"; }
-trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" "$INCIDENT_NAME" "$STATUS_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" "$INCIDENT_NAME" "$STATUS_NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
+logs() { docker logs "$NAME"; docker logs "$DASHBOARD_NAME"; docker logs "$DISPLAY_NAME"; docker logs "$INCIDENT_NAME"; docker logs "$STATUS_NAME"; docker logs "$INVENTORY_NAME"; }
+trap 'docker rm -f "$NAME" "$DASHBOARD_NAME" "$DISPLAY_NAME" "$INCIDENT_NAME" "$STATUS_NAME" "$INVENTORY_NAME" >/dev/null 2>&1 || true; docker volume rm "$NAME" "$INCIDENT_NAME" "$STATUS_NAME" >/dev/null 2>&1 || true; kill "${RECEIVER:-}" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 step "Image"
 version=$(docker run --rm "$IMAGE" --version)
@@ -27,7 +29,7 @@ version=$(docker run --rm "$IMAGE" --version)
 [ "$(docker run --rm --entrypoint ba-tool "$IMAGE" --version)" = "ba-tool ${version#* }" ] || fail "ba-tool has another version"
 user=$(docker image inspect --format '{{.Config.User}}' "$IMAGE")
 [ "$user" = 65532:65532 ] || fail "the user is $user"
-for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE" "$INCIDENT_IMAGE" "$STATUS_IMAGE"; do
+for name in "$DASHBOARD_IMAGE" "$DISPLAY_IMAGE" "$INCIDENT_IMAGE" "$STATUS_IMAGE" "$INVENTORY_IMAGE"; do
 	title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$name")
 	[ "$(docker run --rm "$name" --version)" = "$title ${version#* }" ] || fail "$name has another version"
 	[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}} {{.Config.User}}' "$name")" = "${version#* } 65532:65532" ] || fail "wrong version or user of $name"
@@ -138,8 +140,23 @@ wait_for "new configuration of ba-status" status_shows '"title":"Renamed"'
 docker restart -t 60 "$STATUS_NAME" >/dev/null
 wait_for "ba-status keeps its corrections" status_shows '"state":"unavailable"'
 
+step "ba-inventory"
+mkdir "$WORK/inventory"
+chmod 0755 "$WORK/inventory"
+inventory_configuration "$API" "$API" >"$WORK/inventory/ba-inventory.yml"
+chmod 0644 "$WORK/inventory/ba-inventory.yml"
+docker run -d --name "$INVENTORY_NAME" --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+	-v "$WORK/inventory:/etc/ba-inventory:ro" "$INVENTORY_IMAGE" >/dev/null
+wait_for "the update is on the page" inventory_shows '"size":"major"'
+wait_for "the alert of the update" notified ServiceUpdateAvailable
+sed 's/title: Here/title: Renamed/' "$WORK/inventory/ba-inventory.yml" >"$WORK/inventory/new"
+chmod 0644 "$WORK/inventory/new"
+mv "$WORK/inventory/new" "$WORK/inventory/ba-inventory.yml"
+docker kill -s HUP "$INVENTORY_NAME" >/dev/null
+wait_for "new configuration of ba-inventory" inventory_shows '"title":"Renamed"'
+
 step "Stop"
-for name in "$STATUS_NAME" "$INCIDENT_NAME" "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
+for name in "$INVENTORY_NAME" "$STATUS_NAME" "$INCIDENT_NAME" "$DISPLAY_NAME" "$DASHBOARD_NAME" "$NAME"; do
 	docker stop -t 60 "$name" >/dev/null
 	code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 	[ "$code" = 0 ] || fail "exit code $code of $name"
