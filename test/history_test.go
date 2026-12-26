@@ -549,3 +549,17 @@ func TestHistoryFullDisk(t *testing.T) {
 		}
 	})
 }
+
+func TestHistoryInvalidLimit(t *testing.T) {
+	h := openHistory(t, "")
+	h.add("F", -time.Minute, time.Hour)
+	h.add("R", -time.Hour, -time.Minute)
+	for _, limit := range []int{0, -1} {
+		for _, firing := range []bool{false, true} {
+			q := history.Query{Limit: limit, Firing: firing, Resolved: !firing}
+			if _, err := h.List(t.Context(), q); err == nil {
+				t.Errorf("accepted limit %d for firing=%t", limit, firing)
+			}
+		}
+	}
+}
