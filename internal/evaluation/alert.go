@@ -388,7 +388,12 @@ func mergeLabels(series, replaced map[string]string) map[string]string {
 			continue
 		}
 		if old := series[name]; old != "" && old != value {
-			labels["exported_"+name] = old
+			// An explicit rule label, even an empty one, takes precedence
+			// regardless of the order in which the map is visited.
+			exported := "exported_" + name
+			if _, explicit := replaced[exported]; !explicit {
+				labels[exported] = old
+			}
 		}
 		labels[name] = value
 	}

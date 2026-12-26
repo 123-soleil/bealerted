@@ -164,6 +164,22 @@ func TestAlertLabels(t *testing.T) {
 	}
 }
 
+func TestExplicitExportedLabel(t *testing.T) {
+	for _, value := range []string{"configured", ""} {
+		rule := newRule(t, &rules.Group{Name: "g"}, rules.Rule{Alert: "A", Labels: labels{"host": "new", "exported_host": value}})
+		// Repeated evaluations of the same input must keep the same alert identity.
+		for i := range 64 {
+			if _, err := evalRule(rule, evalTime.Add(time.Duration(i)*time.Minute), up); err != nil {
+				t.Fatal(err)
+			}
+			alerts := rule.Alerts()
+			if len(alerts) != 1 || alerts[0].Labels["exported_host"] != value {
+				t.Fatalf("exported_host = %q in the rule, got %+v", value, alerts)
+			}
+		}
+	}
+}
+
 func TestAlertEvalErrorsKeepState(t *testing.T) {
 	a, b, c := sample(1, labels{"host": "a"}), sample(1, labels{"host": "b"}), sample(1, labels{"host": "c"})
 	rule := newRule(t, &rules.Group{Name: "g", Limit: ptr(2)}, rules.Rule{Alert: "A"})
