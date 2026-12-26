@@ -33,7 +33,7 @@ type Query struct {
 	Firing, Resolved bool
 	// Cursor is the Next of the previous page, or empty.
 	Cursor string
-	Limit  int
+	Limit  int // Must be positive.
 	// AllFiring gives all the alerts that fire in the first page, even above the limit. None is
 	// then given twice if it ends before the next page.
 	AllFiring bool
@@ -106,6 +106,9 @@ func (q *Query) matches(a *Alert) bool {
 
 // List gives a page of the history.
 func (s *Store) List(ctx context.Context, q Query) (Page, error) {
+	if q.Limit < 1 {
+		return Page{}, errors.New("history page limit must be positive")
+	}
 	from := cursor{firing: true, start: 1<<63 - 1}
 	if q.Cursor != "" {
 		var err error
